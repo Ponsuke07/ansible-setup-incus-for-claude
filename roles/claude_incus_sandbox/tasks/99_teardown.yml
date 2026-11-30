@@ -53,7 +53,8 @@
         incus --project "{{ claude_incus_sandbox_incus_project }}" profile device remove default root || true
       fi
 
-      CURRENT_PROJ=$(incus project list -f csv | awk -F, '$1 ~ /\(current\)/ {gsub(/ \(current\)/, "", $1); print $1}')
+      # The "(current)" marker is translated in non-English locales; force the C locale
+      CURRENT_PROJ=$(LC_ALL=C incus project list -f csv | awk -F, '$1 ~ /\(current\)/ {gsub(/ \(current\)/, "", $1); print $1}')
       if [ "$CURRENT_PROJ" = "{{ claude_incus_sandbox_incus_project }}" ]; then
         incus project switch default
       fi
