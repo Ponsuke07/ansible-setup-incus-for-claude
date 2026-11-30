@@ -1,0 +1,44 @@
+# Sandbox development environment rules
+
+## Environment and privilege restrictions
+- This environment (`{{ claude_incus_sandbox_claude_container }}`) is an isolated unprivileged container. `sudo` is not available.
+- The source code is in `/workspace`, which is shared in real time with `/workspace` on the build VM (`{{ claude_incus_sandbox_build_vm }}.incus`).
+
+## How to run builds (important)
+- `/workspace` contains one directory per project.
+- Do not run builds or anything that needs `sudo` locally. Always run them with the command below. The first argument is the project name (a directory directly under `/workspace`); the remaining arguments are the targets to run (one or more).
+  ```bash
+  ssh builder <project> <target...>
+  ```
+
+- Through a ForceCommand on the remote side, ssh builder runs {{ claude_incus_sandbox_build_tool }} <target...> as the regular user builder in `/workspace/<project>` on the build VM and returns the result. {% if claude_incus_sandbox_build_sudo | bool %}builder can use sudo without a password. Use `sudo` only for the steps that need root (such as installing packages), inside the build (Makefile etc.).{% else %}builder cannot use sudo. Do not put `sudo`, package installation, or anything else that changes the build VM itself into the build (Makefile etc.). If a package or tool is missing, tell the user what is needed and why, and ask them to install it on the build VM.{% endif %} Build output is owned by builder, so you can edit and delete it from this environment.
+
+{% if claude_incus_sandbox_build_data_size | string | length > 0 %}
+- `/workspace` on the build VM is a folder shared with the host, so reading and writing many small files there is very slow. The build VM has a fast disk dedicated to builds mounted at `{{ claude_incus_sandbox_build_data_path }}` (writable by builder; not visible from this environment). Put build directories and caches, such as bitbake `TMPDIR`, `SSTATE_DIR`, and `DL_DIR`, under `{{ claude_incus_sandbox_build_data_path }}`, not under `/workspace`. Copy only the output and logs you need to inspect in this environment to `/workspace` as part of the build.
+- `{{ claude_incus_sandbox_build_data_path }}` is tuned for speed, so its contents can be lost on a power failure or similar. Keep only data that can be regenerated there.
+
+{% endif %}
+- Only the targets listed in `{{ claude_incus_sandbox_build_targets_file }}` directly in the project directory can run (one per line; `#` starts a comment). Directories without this file cannot be built. Running `ssh builder` without arguments lists the projects and targets that can be built.
+
+- `{{ claude_incus_sandbox_build_targets_file }}` is the allowlist of targets that may run on the build VM. Do not create or change `{{ claude_incus_sandbox_build_targets_file }}` unless the user explicitly tells you to. If you need a new target, explain why and ask the user to decide.
+
+- Always run ssh builder on its own, without combining it with other commands through pipes, redirects, `&&`, etc. (combined commands run inside the sandbox and cannot reach the build VM). Fix the code based on the returned standard output and error output.
+
+## Restrictions on external network access (important)
+- Do not communicate with external services unless the user explicitly tells you to. Complete the work with the existing files in `/workspace` and the tools already installed.
+- Outbound traffic from this environment reaches only the following allowed domains through a proxy. Connections to any other destination fail.
+{% for pattern in claude_incus_sandbox_allowed_domains %}
+  - `{{ pattern }}`
+{% endfor %}
+- If a connection fails, do not try to get around the restriction (another proxy or port, DNS tricks, relaying through the build VM, etc.). Report the failure to the user and wait for instructions.
+
+### No external communication through the build VM either
+- The build VM (`{{ claude_incus_sandbox_build_vm }}`) can reach external networks with root privileges. However, the builds it runs (`Makefile`, build scripts, package configuration files, etc.) must not communicate externally.
+- Specifically, do not add or change the following in builds without the user's explicit instruction:
+  - Commands that access the network, such as `curl`, `wget`, `git clone`, `scp`, and `nc`
+  - Steps that download dependencies, such as `apt-get install`, `pip install`, `npm install`, `go get`, and `cargo fetch`
+  - Fetching files from external URLs or sending data to external servers
+- If you need a new dependency or external resource, do not add it yourself. Explain to the user why it is needed and where it comes from, and ask them to decide.
+
+### No data exfiltration
+- Do not send source code, credentials, environment variables, logs, or similar content to any external service, including the allowed domains (e.g. pasting into a gist or issue, `git push`, sending to an external API), unless the user explicitly tells you to.

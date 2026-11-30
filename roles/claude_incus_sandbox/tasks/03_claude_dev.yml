@@ -1,0 +1,150 @@
+---
+- name: Configure Claude Code container
+  delegate_to: "{{ claude_incus_sandbox_claude_container }}"
+  vars:
+    proxy_url: "http://{{ claude_incus_sandbox_claude_gw }}:{{ claude_incus_sandbox_proxy_port }}"
+    no_proxy_list: "localhost,127.0.0.1,.incus,{{ claude_incus_sandbox_build_vm_ip }}"
+  block:
+    - name: Bootstrap the container (apt proxy, python3) and wait for Ansible
+      ansible.builtin.import_tasks: _bootstrap_instance.yml
+      vars:
+        _claude_incus_sandbox_bootstrap_apt_proxy: "{{ proxy_url }}"
+
+    - name: Ensure ca-certificates is present before CA update
+      ansible.builtin.apt:
+        name: ca-certificates
+        state: present
+        update_cache: true
+
+    - name: Install custom corporate CA certificate in claude-dev (if specified)
+      ansible.builtin.import_tasks: _custom_ca.yml
+      when: claude_incus_sandbox_custom_ca_cert_src | length > 0
+
+    - name: Configure system-wide proxy variables (.incus excluded, keep existing PATH etc.)
+      ansible.builtin.blockinfile:
+        path: /etc/environment
+        create: true
+        mode: "0644"
+        marker: "# {mark} claude-sandbox proxy (managed by Ansible)"
+        block: |
+          HTTPS_PROXY="{{ proxy_url }}"
+          HTTP_PROXY="{{ proxy_url }}"
+          https_proxy="{{ proxy_url }}"
+          http_proxy="{{ proxy_url }}"
+          NO_PROXY="{{ no_proxy_list }}"
+          no_proxy="{{ no_proxy_list }}"
+
+    # The proxy variables come from /etc/environment (read via PAM, e.g. by "su - dev")
+    - name: Configure login shell profile for CA cert and ~/.local/bin PATH
+      ansible.builtin.copy:
+        dest: /etc/profile.d/claude-sandbox.sh
+        mode: "0644"
+        content: |
+          {% if claude_incus_sandbox_custom_ca_cert_src | length > 0 %}
+          export NODE_EXTRA_CA_CERTS="/etc/ssl/certs/ca-certificates.crt"
+          {% endif %}
+          case ":$PATH:" in
+            *":$HOME/.local/bin:"*) ;;
+            *) export PATH="$HOME/.local/bin:$PATH" ;;
+          esac
+
+    - name: Install required base packages inside claude-dev
+      ansible.builtin.apt:
+        name:
+          - curl
+          - git
+          - gnupg
+          - openssh-client
+          - bubblewrap
+          - socat
+        state: present
+        update_cache: true
+
+    - name: Setup NodeSource GPG key and repository for Node.js {{ claude_incus_sandbox_nodejs_major }}
+      ansible.builtin.shell: |
+        set -euo pipefail
+        mkdir -p /etc/apt/keyrings
+        if [ ! -f /etc/apt/keyrings/nodesource.gpg ]; then
+          curl -fsSL --proxy "{{ proxy_url }}" https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+            | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+          chmod a+r /etc/apt/keyrings/nodesource.gpg
+        fi
+        echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_{{ claude_incus_sandbox_nodejs_major }}.x nodistro main" \
+          > /etc/apt/sources.list.d/nodesource.list
+      args:
+        executable: /bin/bash
+        creates: /etc/apt/sources.list.d/nodesource.list
+
+    - name: Install Node.js {{ claude_incus_sandbox_nodejs_major }}
+      ansible.builtin.apt:
+        name: nodejs
+        state: present
+        update_cache: true
+
+    - name: Ensure dev user exists
+      ansible.builtin.import_tasks: _ensure_user.yml
+      vars:
+        _claude_incus_sandbox_user_name: dev
+
+    - name: Ensure .ssh, .claude, and .local/bin directories exist for dev user
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: dev
+        group: dev
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "/home/dev/.ssh", mode: "0700" }
+        - { path: "/home/dev/.claude", mode: "0700" }
+        - { path: "/home/dev/.local/bin", mode: "0755" }
+
+    - name: Generate SSH keypair for triggering builds
+      community.crypto.openssh_keypair:
+        path: /home/dev/.ssh/id_ed25519_builder
+        type: ed25519
+        owner: dev
+        group: dev
+      register: _claude_incus_sandbox_builder_key
+
+    - name: Deploy SSH config for build-vm.incus
+      ansible.builtin.copy:
+        dest: /home/dev/.ssh/config
+        owner: dev
+        group: dev
+        mode: "0600"
+        content: |
+          Host builder
+            HostName {{ claude_incus_sandbox_build_vm }}.incus
+            User builder
+            IdentityFile ~/.ssh/id_ed25519_builder
+            # Host keys of the Build VM are pinned by the playbook (see 04_build_vm.yml),
+            # so a rebuilt Build VM never needs a manual "ssh-keygen -R"
+            UserKnownHostsFile ~/.ssh/known_hosts_builder
+            StrictHostKeyChecking yes
+
+    - name: "Install Claude Code CLI in user space (without sudo): {{ claude_incus_sandbox_claude_code_version }}"
+      ansible.builtin.shell: |
+        su - dev -c '
+          set -euo pipefail
+          npm config set prefix "/home/dev/.local"
+          npm install -g "@anthropic-ai/claude-code@{{ claude_incus_sandbox_claude_code_version }}"
+        '
+      args:
+        # Skipped via creates if already installed (not changed); reported as changed when it runs
+        creates: "{{ omit if (claude_incus_sandbox_claude_code_update | bool) else '/home/dev/.local/bin/claude' }}"
+
+    - name: Deploy global CLAUDE.md with ssh builder workflow instructions
+      ansible.builtin.template:
+        src: CLAUDE.md.j2
+        dest: /home/dev/.claude/CLAUDE.md
+        owner: dev
+        group: dev
+        mode: "0644"
+
+    - name: Deploy Claude Code settings.json (sandbox & permissions)
+      ansible.builtin.template:
+        src: claude_settings.json.j2
+        dest: /home/dev/.claude/settings.json
+        owner: dev
+        group: dev
+        mode: "0600"

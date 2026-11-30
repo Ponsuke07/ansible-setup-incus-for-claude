@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+{% if claude_incus_sandbox_claude_language | length > 0 %}
+  "language": {{ claude_incus_sandbox_claude_language | to_json }},
+{% endif %}
+  "env": {
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(ssh builder)",
+      "Bash(ssh builder *)"
+    ],
+    "deny": [
+      "Bash(sudo *)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./secrets/**)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "enableWeakerNestedSandbox": true,
+    "autoAllowBashIfSandboxed": true,
+    "allowUnsandboxedCommands": false,
+    "excludedCommands": [
+      "ssh builder",
+      "ssh builder *"
+    ]
+  }
+}

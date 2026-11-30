@@ -1,0 +1,17 @@
+# Managed by Ansible (tinyproxy for the Claude sandbox {{ claude_incus_sandbox_incus_project }})
+User tinyproxy
+Group tinyproxy
+Port {{ claude_incus_sandbox_proxy_port }}
+Listen {{ claude_incus_sandbox_claude_gw }}
+Timeout 600
+Allow {{ claude_incus_sandbox_claude_subnet }}
+Filter "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}.filter"
+FilterURLs Off
+FilterExtended On
+FilterDefaultDeny Yes
+# Allow CONNECT (HTTPS tunnels) to port 443 only
+ConnectPort 443
+
+{% if claude_incus_sandbox_upstream_proxy | length > 0 %}
+Upstream http {{ claude_incus_sandbox_upstream_proxy | regex_replace('^https?://', '') | regex_replace('/$', '') }}
+{% endif %}

@@ -1,0 +1,7 @@
+---
+# ansible-lint configuration (used by make lint)
+offline: true
+
+exclude_paths:
+  - .git/
+  - .claude/

@@ -1,0 +1,8 @@
+---
+- name: Restart tinyproxy
+  become: true
+  ansible.builtin.systemd:
+    name: "{{ claude_incus_sandbox_tinyproxy_service }}"
+    state: restarted
+    enabled: true
+    daemon_reload: true

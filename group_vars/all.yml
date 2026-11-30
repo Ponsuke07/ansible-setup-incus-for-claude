@@ -1,0 +1,25 @@
+---
+# Environment-specific settings
+# These override the role defaults (roles/claude_incus_sandbox/defaults/main.yml).
+# See README.md for the list of variables and their descriptions.
+
+# Source code location on the host (mounted at /workspace in the container and the Build VM)
+claude_incus_sandbox_project_src: "/srv/claude-workspace"
+
+# Upstream (corporate) HTTP proxy, e.g. "http://proxy.example.com:8080" (empty string if not needed)
+claude_incus_sandbox_upstream_proxy: ""
+
+# Build VM resources (required, no default)
+claude_incus_sandbox_build_cpu: "4"
+claude_incus_sandbox_build_memory: "8GiB"
+claude_incus_sandbox_build_disk_size: "40GiB"
+
+# Let builds use sudo on the Build VM. Set it to true to run this repository's integration
+# test (make integration) through ssh builder; see "Security model" in README.md.
+claude_incus_sandbox_build_sudo: false
+
+# Incus storage pool for the instances' root disks (must already exist)
+claude_incus_sandbox_storage_pool: "default"
+
+# CA certificate for a TLS-intercepting corporate proxy (path on the host)
+# claude_incus_sandbox_custom_ca_cert_src: "/etc/ssl/certs/corp-root-ca.crt"

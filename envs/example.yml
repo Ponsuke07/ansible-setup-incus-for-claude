@@ -1,0 +1,45 @@
+---
+# Variables for one sandbox environment: one claude-dev container and one build VM,
+# typically one environment per project.
+#
+# Copy this file to envs/<name>.yml, adjust the values, and run
+#   ansible-playbook -i inventory.yml site.yml -K -e @envs/<name>.yml
+# Common settings (upstream proxy, storage pool, ...) stay in group_vars/all.yml.
+#
+# Environments on the same host must not share any of the values below. The playbook
+# stops if a bridge or ACL belongs to another environment or a subnet overlaps.
+
+# Incus project of this environment. Also names its tinyproxy instance on the host
+# (claude-sandbox-tinyproxy@<project>) and its firewall rules.
+claude_incus_sandbox_incus_project: "claude-myproject"
+
+# Host directory shared as /workspace with claude-dev and the build VM.
+# Put the project repository in a subdirectory, e.g. /srv/claude-myproject/myproject,
+# and list its build targets in myproject/.builder-targets.
+claude_incus_sandbox_project_src: "/srv/claude-myproject"
+
+# Bridges (names: 15 characters or less) and addresses
+claude_incus_sandbox_build_bridge: "incusbr-mp-bld"
+claude_incus_sandbox_build_cidr: "10.10.111.1/24"
+claude_incus_sandbox_build_gw: "10.10.111.1"
+claude_incus_sandbox_build_vm_ip: "10.10.111.20"
+
+claude_incus_sandbox_claude_bridge: "incusbr-mp-cld"
+claude_incus_sandbox_claude_cidr: "10.10.121.1/24"
+claude_incus_sandbox_claude_gw: "10.10.121.1"
+claude_incus_sandbox_claude_subnet: "10.10.121.0/24"
+
+claude_incus_sandbox_acl_name: "claude-egress-acl-mp"
+
+# Build VM resources (required: the role has no default; the values in
+# group_vars/all.yml are used if they are omitted here)
+claude_incus_sandbox_build_cpu: "4"
+claude_incus_sandbox_build_memory: "8GiB"
+claude_incus_sandbox_build_disk_size: "40GiB"
+
+# Optional per-environment settings
+# claude_incus_sandbox_build_image_alias: "debian/12"  # OS of the build VM (Debian / Ubuntu family)
+# claude_incus_sandbox_build_sudo: true                # let builds use sudo (see defaults/main.yml)
+# claude_incus_sandbox_build_data_size: "200GiB"       # fast ext4 build disk at /build (see defaults/main.yml)
+# claude_incus_sandbox_allowed_domains:              # outbound allowlist of this claude-dev
+#   - '^(.*\.)?anthropic\.com$'

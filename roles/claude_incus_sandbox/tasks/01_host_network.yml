@@ -1,0 +1,272 @@
+---
+- name: Configure Incus daemon to use upstream HTTP proxy for image pulls
+  ansible.builtin.shell: |
+    set -e
+    set_if_diff() {
+      if [ "$(incus config get "$1")" != "$2" ]; then
+        incus config set "$1=$2"
+        echo CHANGED
+      fi
+    }
+    set_if_diff core.proxy_http "{{ claude_incus_sandbox_upstream_proxy }}"
+    set_if_diff core.proxy_https "{{ claude_incus_sandbox_upstream_proxy }}"
+    # core.proxy_ignore_hosts is shared by all environments on the host: add the entries
+    # of this environment that are missing instead of overwriting the others
+    CURRENT=$(incus config get core.proxy_ignore_hosts)
+    MERGED="$CURRENT"
+    IFS=',' read -r -a WANTED <<< "{{ claude_incus_sandbox_upstream_no_proxy }}"
+    for entry in "${WANTED[@]}"; do
+      [ -n "$entry" ] || continue
+      case ",$MERGED," in
+        *",$entry,"*) ;;
+        *) MERGED="${MERGED:+$MERGED,}$entry" ;;
+      esac
+    done
+    if [ "$MERGED" != "$CURRENT" ]; then
+      incus config set core.proxy_ignore_hosts="$MERGED"
+      echo CHANGED
+    fi
+  args:
+    executable: /bin/bash
+  when: claude_incus_sandbox_upstream_proxy | length > 0
+  register: _claude_incus_sandbox_daemon_proxy
+  changed_when: "'CHANGED' in _claude_incus_sandbox_daemon_proxy.stdout"
+
+- name: Allow dnsmasq to read Incus network configs under AppArmor (Ubuntu/Debian fix)
+  become: true
+  ansible.builtin.shell: |
+    set -e
+    if [ -f /etc/apparmor.d/usr.sbin.dnsmasq ] && command -v apparmor_parser >/dev/null 2>&1; then
+      mkdir -p /etc/apparmor.d/local
+      touch /etc/apparmor.d/local/usr.sbin.dnsmasq
+      if ! grep -q "/var/lib/incus/networks/" /etc/apparmor.d/local/usr.sbin.dnsmasq; then
+        cat << 'EOF' >> /etc/apparmor.d/local/usr.sbin.dnsmasq
+    /var/lib/incus/networks/** r,
+    /var/lib/incus/networks/*/dnsmasq.leases rw,
+    /run/incus/** rw,
+    EOF
+        apparmor_parser -r /etc/apparmor.d/usr.sbin.dnsmasq
+        echo CHANGED
+      fi
+    fi
+  register: _claude_incus_sandbox_dnsmasq_apparmor
+  changed_when: "'CHANGED' in _claude_incus_sandbox_dnsmasq_apparmor.stdout"
+
+# Several environments (one Incus project each) can share a host. Stop before creating
+# anything if a bridge subnet overlaps another Incus network.
+- name: Check that the bridge subnets do not overlap other Incus networks
+  ansible.builtin.shell: |
+    set -eo pipefail
+    incus network list -f json | python3 -c '
+    import ipaddress, json, sys
+    own = {"{{ claude_incus_sandbox_build_bridge }}": "{{ claude_incus_sandbox_build_cidr }}",
+           "{{ claude_incus_sandbox_claude_bridge }}": "{{ claude_incus_sandbox_claude_cidr }}"}
+    nets = {n: ipaddress.ip_interface(c).network for n, c in own.items()}
+    errors = []
+    a, b = list(nets.values())
+    if a.overlaps(b):
+        errors.append("the build and claude bridge subnets overlap each other (%s, %s)" % (a, b))
+    for net in json.load(sys.stdin):
+        addr = (net.get("config") or {}).get("ipv4.address", "")
+        if not net.get("managed") or net["name"] in own or addr in ("", "none"):
+            continue
+        other = ipaddress.ip_interface(addr).network
+        for name, mine in nets.items():
+            if mine.overlaps(other):
+                errors.append("%s (%s) overlaps Incus network %s (%s)" % (name, mine, net["name"], other))
+    if errors:
+        sys.exit("ERROR: " + "; ".join(errors) + ". Use different claude_incus_sandbox_*_cidr values.")
+    '
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+# Each bridge records the environment (Incus project) that owns it, so that an
+# environment never silently takes over a bridge of another one with the same name.
+- name: Configure dedicated bridges (build bridge provides .incus DNS)
+  ansible.builtin.shell: |
+    set -e
+    NET="{{ item.name }}"
+    OWNER_KEY="user.claude-incus-sandbox.project"
+    OWNER="{{ claude_incus_sandbox_incus_project }}"
+    if ! incus network show "$NET" >/dev/null 2>&1; then
+      incus network create "$NET" "$OWNER_KEY=$OWNER"
+      echo CHANGED
+    else
+      CURRENT_OWNER=$(incus network get "$NET" "$OWNER_KEY")
+      if [ -n "$CURRENT_OWNER" ] && [ "$CURRENT_OWNER" != "$OWNER" ]; then
+        echo "ERROR: bridge $NET belongs to the environment (Incus project) $CURRENT_OWNER." >&2
+        echo "       Use different bridge names for $OWNER." >&2
+        exit 1
+      fi
+      if [ -z "$CURRENT_OWNER" ]; then
+        incus network set "$NET" "$OWNER_KEY=$OWNER"
+        echo CHANGED
+      fi
+    fi
+    set_if_diff() {
+      if [ "$(incus network get "$NET" "$1")" != "$2" ]; then
+        incus network set "$NET" "$1=$2"
+        echo CHANGED
+      fi
+    }
+    set_if_diff ipv4.address "{{ item.cidr }}"
+    set_if_diff ipv4.nat true
+    set_if_diff ipv6.address none
+    set_if_diff dns.domain "{{ item.domain }}"
+    set_if_diff raw.dnsmasq "{{ item.raw_dnsmasq }}"
+  loop:
+    - name: "{{ claude_incus_sandbox_build_bridge }}"
+      cidr: "{{ claude_incus_sandbox_build_cidr }}"
+      domain: incus
+      raw_dnsmasq: ""
+    # The Claude bridge forwards .incus name resolution to the dnsmasq of the build bridge
+    - name: "{{ claude_incus_sandbox_claude_bridge }}"
+      cidr: "{{ claude_incus_sandbox_claude_cidr }}"
+      domain: claude
+      raw_dnsmasq: "server=/incus/{{ claude_incus_sandbox_build_gw }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _claude_incus_sandbox_bridges
+  changed_when: "'CHANGED' in _claude_incus_sandbox_bridges.stdout"
+
+- name: Install tinyproxy on host
+  become: true
+  environment:
+    http_proxy: "{{ claude_incus_sandbox_upstream_proxy }}"
+    https_proxy: "{{ claude_incus_sandbox_upstream_proxy }}"
+  ansible.builtin.apt:
+    name: tinyproxy
+    state: present
+    update_cache: true
+
+# One tinyproxy instance per environment (claude-sandbox-tinyproxy@<project>), each
+# listening on the gateway of its own Claude bridge with its own allowlist.
+# The package's default tinyproxy.service listens on all addresses on the same port,
+# so it is stopped to avoid a port conflict.
+- name: Stop the package's default tinyproxy service
+  become: true
+  ansible.builtin.systemd:
+    name: tinyproxy
+    state: stopped
+    enabled: false
+
+- name: Remove the allowlist of the former single tinyproxy setup
+  become: true
+  ansible.builtin.file:
+    path: /etc/tinyproxy/allowed_domains
+    state: absent
+
+- name: Deploy systemd template unit for per-environment tinyproxy
+  become: true
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/claude-sandbox-tinyproxy@.service
+    mode: "0644"
+    content: |
+      # Managed by Ansible
+      [Unit]
+      Description=Tinyproxy for the Claude sandbox %i
+      After=network-online.target incus.service
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      ExecStart=/usr/bin/tinyproxy -d -c {{ claude_incus_sandbox_tinyproxy_conf_dir }}/%i.conf
+      # The listen address (bridge gateway) appears only after Incus has started
+      Restart=on-failure
+      RestartSec=5
+
+      [Install]
+      WantedBy=multi-user.target
+  notify: Restart tinyproxy
+
+- name: Ensure tinyproxy configuration directory exists
+  become: true
+  ansible.builtin.file:
+    path: "{{ claude_incus_sandbox_tinyproxy_conf_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Deploy tinyproxy allowlist
+  become: true
+  ansible.builtin.template:
+    src: allowed_domains.j2
+    dest: "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}.filter"
+    mode: "0644"
+  notify: Restart tinyproxy
+
+- name: Deploy tinyproxy configuration
+  become: true
+  ansible.builtin.template:
+    src: tinyproxy.conf.j2
+    dest: "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}.conf"
+    mode: "0644"
+  notify: Restart tinyproxy
+
+- name: Flush handlers so tinyproxy is active before container bootstrap
+  ansible.builtin.meta: flush_handlers
+
+- name: Ensure tinyproxy service is enabled and running
+  become: true
+  ansible.builtin.systemd:
+    name: "{{ claude_incus_sandbox_tinyproxy_service }}"
+    state: started
+    enabled: true
+    daemon_reload: true
+
+- name: Configure Network ACL declaratively (egress allowlist for claude-dev)
+  ansible.builtin.shell: |
+    set -e
+    ACL="{{ claude_incus_sandbox_acl_name }}"
+    OWNER_KEY="user.claude-incus-sandbox.project"
+    OWNER="{{ claude_incus_sandbox_incus_project }}"
+    if ! incus network acl show "$ACL" >/dev/null 2>&1; then
+      incus network acl create "$ACL"
+    else
+      CURRENT_OWNER=$(incus network acl get "$ACL" "$OWNER_KEY")
+      if [ -n "$CURRENT_OWNER" ] && [ "$CURRENT_OWNER" != "$OWNER" ]; then
+        echo "ERROR: network ACL $ACL belongs to the environment (Incus project) $CURRENT_OWNER." >&2
+        echo "       Use a different claude_incus_sandbox_acl_name for $OWNER." >&2
+        exit 1
+      fi
+    fi
+    BEFORE=$(incus network acl show "$ACL")
+    incus network acl edit "$ACL" << 'EOF'
+    description: "Egress allowlist for {{ claude_incus_sandbox_claude_container }} (managed by Ansible)"
+    config:
+      user.claude-incus-sandbox.project: "{{ claude_incus_sandbox_incus_project }}"
+    ingress: []
+    egress:
+      - action: allow
+        description: "SSH to {{ claude_incus_sandbox_build_vm }}"
+        destination: "{{ claude_incus_sandbox_build_vm_ip }}"
+        protocol: tcp
+        destination_port: "22"
+        state: enabled
+      - action: allow
+        description: "Host tinyproxy"
+        destination: "{{ claude_incus_sandbox_claude_gw }}"
+        protocol: tcp
+        destination_port: "{{ claude_incus_sandbox_proxy_port }}"
+        state: enabled
+    EOF
+    if [ "$BEFORE" != "$(incus network acl show "$ACL")" ]; then
+      echo CHANGED
+    fi
+  register: _claude_incus_sandbox_acl
+  changed_when: "'CHANGED' in _claude_incus_sandbox_acl.stdout"
+
+- name: Attach Network ACL to isolated Claude bridge (default egress reject)
+  ansible.builtin.shell: |
+    set -e
+    NET="{{ claude_incus_sandbox_claude_bridge }}"
+    set_if_diff() {
+      if [ "$(incus network get "$NET" "$1")" != "$2" ]; then
+        incus network set "$NET" "$1=$2"
+        echo CHANGED
+      fi
+    }
+    set_if_diff security.acls "{{ claude_incus_sandbox_acl_name }}"
+    set_if_diff security.acls.default.egress.action reject
+  register: _claude_incus_sandbox_acl_attach
+  changed_when: "'CHANGED' in _claude_incus_sandbox_acl_attach.stdout"

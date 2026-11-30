@@ -1,0 +1,271 @@
+---
+- name: Wait for Incus VM agent to respond on host
+  ansible.builtin.shell: |
+    for i in $(seq 1 60); do
+      incus --project {{ claude_incus_sandbox_incus_project }} exec {{ claude_incus_sandbox_build_vm }} -- true >/dev/null 2>&1 && exit 0
+      sleep 2
+    done
+    exit 1
+  changed_when: false
+
+- name: Configure Build VM
+  delegate_to: "{{ claude_incus_sandbox_build_vm }}"
+  block:
+    - name: Bootstrap the Build VM (apt proxy, python3) and wait for Ansible
+      ansible.builtin.import_tasks: _bootstrap_instance.yml
+      vars:
+        _claude_incus_sandbox_bootstrap_apt_proxy: "{{ claude_incus_sandbox_upstream_proxy }}"
+
+    - name: Install build packages, SSH server, and CA certificates
+      ansible.builtin.apt:
+        name:
+          - build-essential
+          - openssh-server
+          - sudo
+          - ca-certificates
+          - cloud-guest-utils
+        state: present
+        update_cache: true
+
+    # Grow the root partition and file system to the size of the (possibly enlarged) disk
+    - name: Grow the root file system to the full disk
+      ansible.builtin.shell: |
+        set -eo pipefail
+        SRC=$(findmnt -no SOURCE /)
+        NAME=$(basename "$SRC")
+        if [ ! -e "/sys/class/block/$NAME/partition" ]; then
+          echo "root file system is not on a partition ($SRC); skipping" >&2
+          exit 0
+        fi
+        DISK="/dev/$(lsblk -no PKNAME "$SRC")"
+        PART=$(cat "/sys/class/block/$NAME/partition")
+        BEFORE=$(df --output=size -B1 / | tail -n 1)
+        rc=0; out=$(growpart "$DISK" "$PART" 2>&1) || rc=$?
+        if [ "$rc" -ne 0 ] && ! printf '%s' "$out" | grep NOCHANGE >/dev/null; then
+          printf '%s\n' "$out" >&2
+          exit 1
+        fi
+        case "$(findmnt -no FSTYPE /)" in
+          ext2|ext3|ext4) resize2fs "$SRC" >/dev/null 2>&1 ;;
+          xfs) xfs_growfs / >/dev/null ;;
+          btrfs) btrfs filesystem resize max / >/dev/null ;;
+        esac
+        if [ "$(df --output=size -B1 / | tail -n 1)" != "$BEFORE" ]; then
+          echo CHANGED
+        fi
+      args:
+        executable: /bin/bash
+      register: _claude_incus_sandbox_growfs
+      changed_when: "'CHANGED' in _claude_incus_sandbox_growfs.stdout"
+
+    - name: Install custom corporate CA certificate in Build VM (if specified)
+      ansible.builtin.import_tasks: _custom_ca.yml
+      when: claude_incus_sandbox_custom_ca_cert_src | length > 0
+
+    - name: Set system-wide upstream proxy on Build VM (keep existing PATH etc.)
+      ansible.builtin.blockinfile:
+        path: /etc/environment
+        create: true
+        mode: "0644"
+        marker: "# {mark} claude-sandbox proxy (managed by Ansible)"
+        state: "{{ (claude_incus_sandbox_upstream_proxy | length > 0) | ternary('present', 'absent') }}"
+        block: |
+          HTTPS_PROXY="{{ claude_incus_sandbox_upstream_proxy }}"
+          HTTP_PROXY="{{ claude_incus_sandbox_upstream_proxy }}"
+          https_proxy="{{ claude_incus_sandbox_upstream_proxy }}"
+          http_proxy="{{ claude_incus_sandbox_upstream_proxy }}"
+          NO_PROXY="localhost,127.0.0.1,.incus"
+          no_proxy="localhost,127.0.0.1,.incus"
+
+    # So that sshd can start even if host keys are missing (e.g. after restoring a snapshot),
+    # generate only the missing keys before the config check (sshd -t)
+    - name: Ensure systemd drop-in directory for ssh.service exists
+      ansible.builtin.file:
+        path: /etc/systemd/system/ssh.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Generate missing SSH host keys before sshd starts
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/ssh.service.d/10-hostkeys.conf
+        mode: "0644"
+        content: |
+          # Managed by Ansible
+          [Service]
+          ExecStartPre=
+          ExecStartPre=/usr/bin/ssh-keygen -A
+          ExecStartPre=/usr/sbin/sshd -t
+
+    - name: Ensure SSH service is enabled and running
+      ansible.builtin.systemd:
+        name: ssh
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    # Read the host keys directly from the Build VM over Incus (not over SSH)
+    # and pin them for "ssh builder" in claude-dev
+    - name: Read SSH host public keys of Build VM
+      ansible.builtin.shell: cat /etc/ssh/ssh_host_*_key.pub
+      register: _claude_incus_sandbox_build_hostkeys
+      changed_when: false
+
+    - name: Pin Build VM host keys in claude-dev for ssh builder
+      delegate_to: "{{ claude_incus_sandbox_claude_container }}"
+      ansible.builtin.copy:
+        dest: /home/dev/.ssh/known_hosts_builder
+        owner: dev
+        group: dev
+        mode: "0644"
+        content: |
+          {% for line in _claude_incus_sandbox_build_hostkeys.stdout_lines %}
+          {{ claude_incus_sandbox_build_vm }}.incus {{ (line.split())[0] }} {{ (line.split())[1] }}
+          {% endfor %}
+
+    - name: Ensure builder user exists
+      ansible.builtin.import_tasks: _ensure_user.yml
+      vars:
+        _claude_incus_sandbox_user_name: builder
+
+    # Format the build data disk with ext4 if it is empty, mount it through /etc/fstab (by
+    # UUID, nofail so that the VM still boots without it), grow the file system to the volume
+    # size, and hand the mount point to builder. An existing file system is never reformatted.
+    # When the fstab entry changes (e.g. new mount options) the disk is unmounted and mounted
+    # again, because options such as data= cannot be changed by a remount.
+    - name: Format, mount, and grow the build data disk
+      when: claude_incus_sandbox_build_data_size | string | length > 0
+      ansible.builtin.shell: |
+        set -eo pipefail
+        MP="{{ claude_incus_sandbox_build_data_path }}"
+        DEV=""
+        for i in $(seq 1 30); do
+          for link in /dev/disk/by-id/*incus_builddata; do
+            if [ -e "$link" ]; then DEV=$(readlink -f "$link"); break 2; fi
+          done
+          sleep 1
+        done
+        if [ -z "$DEV" ]; then
+          echo "The build data disk (/dev/disk/by-id/*incus_builddata) was not found in the Build VM." >&2
+          echo "If the volume was just attached, restart the Build VM and run the playbook again." >&2
+          exit 1
+        fi
+        FSTYPE=$(blkid -p -o value -s TYPE "$DEV" || true)
+        if [ -z "$FSTYPE" ]; then
+          if [ -n "$(blkid -p -o value -s PTTYPE "$DEV" || true)" ]; then
+            echo "$DEV has a partition table but no file system; refusing to format it." >&2
+            exit 1
+          fi
+          # -m 0: no blocks reserved for root (the disk holds only build data)
+          mkfs.ext4 -q -m 0 -L builddata "$DEV"
+          udevadm settle
+          FSTYPE=ext4
+          echo CHANGED
+        elif [ "$FSTYPE" != ext4 ]; then
+          echo "$DEV already has a $FSTYPE file system; the build data disk must be ext4." >&2
+          echo "Delete the volume {{ claude_incus_sandbox_build_data_volume }} to start over with an empty one." >&2
+          exit 1
+        fi
+        UUID=$(blkid -p -o value -s UUID "$DEV")
+        OPTS="{{ claude_incus_sandbox_build_data_mount_options }},nofail,x-systemd.device-timeout=30s"
+        LINE="UUID=$UUID $MP ext4 $OPTS 0 2"
+        mkdir -p "$MP"
+        if ! grep -qxF "$LINE" /etc/fstab; then
+          awk -v mp="$MP" '!($2 == mp && $1 !~ /^#/)' /etc/fstab > /etc/fstab.new
+          echo "$LINE" >> /etc/fstab.new
+          mv /etc/fstab.new /etc/fstab
+          systemctl daemon-reload
+          if mountpoint -q "$MP" && ! umount "$MP"; then
+            echo "Could not unmount $MP to apply the new mount options (in use?)." >&2
+            echo "Restart the Build VM, or stop the build and run the playbook again." >&2
+            exit 1
+          fi
+          echo CHANGED FSTAB_CHANGED
+        fi
+        if ! mountpoint -q "$MP"; then
+          mount "$MP"
+          echo CHANGED
+        fi
+        BEFORE=$(df --output=size -B1 "$MP" | tail -n 1)
+        out=$(resize2fs "$DEV" 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
+        if [ "$(df --output=size -B1 "$MP" | tail -n 1)" != "$BEFORE" ]; then
+          echo CHANGED
+        fi
+        if [ "$(stat -c %U:%G "$MP")" != "builder:builder" ]; then
+          chown builder:builder "$MP"
+          echo CHANGED
+        fi
+      args:
+        executable: /bin/bash
+      register: _claude_incus_sandbox_build_data_mount
+      changed_when: "'CHANGED' in _claude_incus_sandbox_build_data_mount.stdout"
+
+    # Users created by useradd get "!" (locked) in the password field. When sshd runs with
+    # UsePAM no, locked users cannot log in even with public key authentication, so set the
+    # password field to "*" (password login disabled, but not locked)
+    - name: Unlock builder account for public key login (password login stays disabled)
+      ansible.builtin.shell: |
+        set -eo pipefail
+        if getent shadow builder | cut -d: -f2 | grep '^!' >/dev/null; then
+          usermod -p '*' builder
+          echo CHANGED
+        fi
+      args:
+        executable: /bin/bash
+      register: _claude_incus_sandbox_builder_unlock
+      changed_when: "'CHANGED' in _claude_incus_sandbox_builder_unlock.stdout"
+
+    - name: Deploy restricted build wrapper script
+      ansible.builtin.template:
+        src: run-build.sh.j2
+        dest: /usr/local/bin/run-build.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Allow builder to use sudo without a password (preserve proxy env)
+      when: claude_incus_sandbox_build_sudo | bool
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/builder
+        mode: "0440"
+        validate: "visudo -cf %s"
+        content: |
+          Defaults:builder env_keep += "HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy"
+          # Builds run as builder; steps that need root use sudo inside the build
+          builder ALL=(ALL:ALL) NOPASSWD: ALL
+
+    - name: Do not allow builder to use sudo
+      when: not (claude_incus_sandbox_build_sudo | bool)
+      ansible.builtin.file:
+        path: /etc/sudoers.d/builder
+        state: absent
+
+    - name: Authorize Claude container SSH key with ForceCommand
+      ansible.posix.authorized_key:
+        user: builder
+        state: present
+        key: "{{ _claude_incus_sandbox_builder_key.public_key }}"
+        key_options: 'command="/usr/local/bin/run-build.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty'
+
+- name: Create (or refresh) clean baseline snapshot of Build VM
+  when: claude_incus_sandbox_build_snapshot | bool
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_incus_sandbox_incus_project }}"
+    VM="{{ claude_incus_sandbox_build_vm }}"
+    if incus --project "$P" snapshot list "$VM" -f csv | grep "^clean-baseline," >/dev/null; then
+      {# A changed /etc/fstab (data disk added) must be in the snapshot, or restoring it would drop the mount #}
+      {% if (claude_incus_sandbox_build_refresh_snapshot | bool)
+            or ('FSTAB_CHANGED' in (_claude_incus_sandbox_build_data_mount.stdout | default(''))) %}
+      incus --project "$P" snapshot delete "$VM" clean-baseline
+      {% else %}
+      exit 0
+      {% endif %}
+    fi
+    # The VM is running, so flush recent writes (host keys etc.) to disk before taking the snapshot
+    incus --project "$P" exec "$VM" -- sync
+    incus --project "$P" snapshot create "$VM" clean-baseline
+    echo CHANGED
+  args:
+    executable: /bin/bash
+  register: _claude_incus_sandbox_snapshot
+  changed_when: "'CHANGED' in _claude_incus_sandbox_snapshot.stdout"

@@ -1,0 +1,155 @@
+---
+# Check sudo (become) first. A wrong or missing sudo password otherwise fails
+# in the middle of the play with a hard-to-read error such as
+# "Duplicate become password prompt encountered waiting for become success".
+- name: Verify that sudo (become) works on the host
+  tags:
+    - always
+  block:
+    - name: Run a no-op command with sudo
+      become: true
+      ansible.builtin.command: /usr/bin/true
+      changed_when: false
+  rescue:
+    - name: Explain how to fix the sudo (become) failure
+      ansible.builtin.fail:
+        msg: >-
+          sudo (become) failed on the host: {{ ansible_failed_result.msg | default('unknown error') }}.
+          Re-run ansible-playbook with -K (--ask-become-pass) and enter the sudo password
+          of the user running the playbook. If the password is correct, check that this
+          user can use sudo (run "sudo -v" on the host).
+
+- name: Run teardown tasks when requested
+  ansible.builtin.import_tasks: 99_teardown.yml
+  when: claude_incus_sandbox_state == "absent"
+  tags:
+    - never
+    - teardown
+
+- name: Provision sandbox environment
+  when: claude_incus_sandbox_state == "present"
+  block:
+    - name: Check that the Build VM resources are set
+      ansible.builtin.assert:
+        that:
+          - claude_incus_sandbox_build_cpu is defined
+          - claude_incus_sandbox_build_cpu | string | length > 0
+          - claude_incus_sandbox_build_memory is defined
+          - claude_incus_sandbox_build_memory | string | length > 0
+          - claude_incus_sandbox_build_disk_size is defined
+          - claude_incus_sandbox_build_disk_size | string | length > 0
+        fail_msg: >-
+          Set the Build VM resources claude_incus_sandbox_build_cpu (e.g. "4"),
+          claude_incus_sandbox_build_memory (e.g. "8GiB") and claude_incus_sandbox_build_disk_size
+          (e.g. "40GiB") in group_vars/all.yml or in the envs/ file of this environment.
+          They have no default.
+        quiet: true
+
+    - name: Check the build data disk settings
+      when: claude_incus_sandbox_build_data_size | string | length > 0
+      ansible.builtin.assert:
+        that:
+          - claude_incus_sandbox_build_data_path is match('^/[^/]')
+          - claude_incus_sandbox_build_data_path is not match('^/workspace(/|$)')
+          - claude_incus_sandbox_build_data_path is not search('\s')
+          - claude_incus_sandbox_build_data_mount_options is not search('\s')
+          - claude_incus_sandbox_build_data_io_cache in ['none', 'writeback', 'unsafe']
+        fail_msg: >-
+          claude_incus_sandbox_build_data_path must be an absolute path other than / and
+          outside /workspace, without spaces (now: {{ claude_incus_sandbox_build_data_path }});
+          claude_incus_sandbox_build_data_mount_options must not contain spaces;
+          claude_incus_sandbox_build_data_io_cache must be none, writeback, or unsafe.
+        quiet: true
+
+    # Stop if the workspace mount source of existing instances differs from project_src.
+    # Running with a changed project_src would silently switch the mount source to another
+    # directory, making the contents of /workspace appear to have vanished
+    - name: Get workspace source of existing instances
+      ansible.builtin.shell: |
+        set -eo pipefail
+        P="{{ claude_incus_sandbox_incus_project }}"
+        if ! incus project show "$P" >/dev/null 2>&1; then
+          exit 0
+        fi
+        for inst in "{{ claude_incus_sandbox_build_vm }}" "{{ claude_incus_sandbox_claude_container }}"; do
+          if incus --project "$P" info "$inst" >/dev/null 2>&1; then
+            echo "$inst=$(incus --project "$P" config device get "$inst" workspace source 2>/dev/null || true)"
+          fi
+        done
+      args:
+        executable: /bin/bash
+      register: _claude_incus_sandbox_ws_sources
+      changed_when: false
+
+    - name: Refuse to switch workspace source of existing instances silently
+      vars:
+        _claude_incus_sandbox_ws_mismatch: >-
+          {{ _claude_incus_sandbox_ws_sources.stdout_lines
+             | reject('match', '^[^=]+=' ~ (claude_incus_sandbox_project_src | regex_replace('/+$', '') | regex_escape) ~ '/*$')
+             | list }}
+      ansible.builtin.assert:
+        that:
+          - (_claude_incus_sandbox_ws_mismatch | length == 0) or (claude_incus_sandbox_allow_workspace_switch | bool)
+        fail_msg: >-
+          The workspace mount source of existing instances differs from claude_incus_sandbox_project_src
+          ({{ claude_incus_sandbox_project_src }}): {{ _claude_incus_sandbox_ws_mismatch | join(', ') }}.
+          Continuing would switch the mount source, and the contents of /workspace would appear to change.
+          If the setting is wrong, fix claude_incus_sandbox_project_src.
+          To switch intentionally, run with -e claude_incus_sandbox_allow_workspace_switch=true.
+        quiet: true
+
+    - name: Ensure workspace directory exists on host
+      ansible.builtin.file:
+        path: "{{ claude_incus_sandbox_project_src }}"
+        state: directory
+        mode: "0755"
+      register: _claude_incus_sandbox_workspace
+
+    - name: Resolve UID for dev/builder users (default to workspace owner)
+      ansible.builtin.set_fact:
+        _claude_incus_sandbox_uid: >-
+          {{ (claude_incus_sandbox_host_uid | string | length > 0)
+             | ternary(claude_incus_sandbox_host_uid, _claude_incus_sandbox_workspace.uid) }}
+
+    # With UID 0, the play would try to delete root in the image and create dev / builder as UID 0
+    - name: Validate resolved UID for dev/builder users
+      ansible.builtin.assert:
+        that:
+          - _claude_incus_sandbox_uid | string is match('^[0-9]+$')
+          - _claude_incus_sandbox_uid | int > 0
+        fail_msg: >-
+          The UID for the dev / builder users resolved to {{ _claude_incus_sandbox_uid }}.
+          If {{ claude_incus_sandbox_project_src }} is owned by root,
+          set claude_incus_sandbox_host_uid to a regular user's UID (e.g. 1000).
+        quiet: true
+
+    - name: 00. Initialize dedicated Incus project and profile
+      ansible.builtin.import_tasks: 00_project.yml
+
+    - name: 01. Configure host proxy, dedicated bridges, DNS, and Network ACL
+      ansible.builtin.import_tasks: 01_host_network.yml
+
+    - name: 01b. Configure host firewall for Docker and UFW coexistence
+      ansible.builtin.import_tasks: 01b_host_firewall.yml
+      when: claude_incus_sandbox_manage_host_firewall | bool
+
+    - name: 02. Provision Incus container and VM inside project
+      ansible.builtin.import_tasks: 02_instances.yml
+
+    - name: Register Incus instances as in-memory targets
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        ansible_connection: community.general.incus
+        ansible_incus_host: "{{ item }}"
+        ansible_incus_project: "{{ claude_incus_sandbox_incus_project }}"
+        ansible_user: root
+      loop:
+        - "{{ claude_incus_sandbox_claude_container }}"
+        - "{{ claude_incus_sandbox_build_vm }}"
+      changed_when: false
+
+    - name: 03. Provision Claude Code container
+      ansible.builtin.import_tasks: 03_claude_dev.yml
+
+    - name: 04. Provision Build VM and SSH ForceCommand
+      ansible.builtin.import_tasks: 04_build_vm.yml

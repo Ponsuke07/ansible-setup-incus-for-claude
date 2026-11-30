@@ -1,0 +1,7 @@
+---
+# Environment-specific values are set in group_vars/all.yml
+- name: Setup Claude Code Incus Sandbox & Isolated Build VM
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: claude_incus_sandbox

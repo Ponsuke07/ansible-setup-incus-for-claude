@@ -1,0 +1,9 @@
+# Targets that `ssh builder ansible-setup-incus-for-claude <target...>` may run
+# on build-vm (as root), one per line. "#" starts a comment.
+build
+help
+lint
+syntax
+integration
+integration-teardown
+clean

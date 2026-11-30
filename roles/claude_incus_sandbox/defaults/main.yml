@@ -1,0 +1,125 @@
+---
+# State control: "present" to provision, "absent" (with --tags teardown) to destroy
+claude_incus_sandbox_state: "present"
+
+# Incus project and storage settings
+claude_incus_sandbox_incus_socket: "unix:/var/lib/incus/unix.socket"
+claude_incus_sandbox_incus_project: "claude-sandbox"
+claude_incus_sandbox_storage_pool: "default"
+claude_incus_sandbox_allow_host_mounts: true
+
+# Instance names, image, and mount settings
+claude_incus_sandbox_claude_container: "claude-dev"
+claude_incus_sandbox_build_vm: "build-vm"
+claude_incus_sandbox_project_src: "/tmp/claude-workspace"
+claude_incus_sandbox_image_alias: "ubuntu/24.04"
+# Image of the Build VM (Debian / Ubuntu family). Defaults to the image of claude-dev;
+# set it to build on another OS than the one Claude Code runs on.
+claude_incus_sandbox_build_image_alias: "{{ claude_incus_sandbox_image_alias }}"
+claude_incus_sandbox_nodejs_major: "22"
+
+# Resource limits
+claude_incus_sandbox_claude_cpu: "4"
+claude_incus_sandbox_claude_memory: "8GiB"
+# Build VM resources have no default: set claude_incus_sandbox_build_cpu,
+# claude_incus_sandbox_build_memory and claude_incus_sandbox_build_disk_size (root disk,
+# e.g. "40GiB"; it can only grow) in group_vars/all.yml or the envs/ file of the environment
+
+# Build data disk of the Build VM: a custom block volume (Incus storage volume) formatted
+# and mounted at claude_incus_sandbox_build_data_path, for build output that needs fast
+# local I/O (e.g. bitbake TMPDIR / SSTATE_DIR / DL_DIR). /workspace is shared from the
+# host (virtiofs), which is slow for builds that create many small files.
+# Empty size (default) = no data disk. The size can only grow.
+# The volume is not part of the VM's snapshots, so make restore-baseline keeps its
+# contents (build caches survive); teardown deletes it.
+claude_incus_sandbox_build_data_size: ""
+claude_incus_sandbox_build_data_path: "/build"
+claude_incus_sandbox_build_data_pool: "{{ claude_incus_sandbox_storage_pool }}"
+claude_incus_sandbox_build_data_volume: "{{ claude_incus_sandbox_build_vm }}-data"
+# The data disk holds only rebuildable data, so it trades crash safety for speed: a power
+# loss or host crash can corrupt it (recover with: reformat, i.e. delete the volume).
+# - ext4 mount options: no atime updates, writeback journaling (data blocks are not
+#   ordered before metadata), no write barriers, journal commit every 60 s
+# - io.cache of the Incus disk device: "unsafe" ignores flush requests on the host
+#   (Incus VM disk option: "none", "writeback", or "unsafe")
+# Use "defaults" / "none" to get the usual crash-safe behavior.
+claude_incus_sandbox_build_data_mount_options: "noatime,data=writeback,barrier=0,commit=60"
+claude_incus_sandbox_build_data_io_cache: "unsafe"
+
+# Let builder use sudo without a password. When false (default), builds cannot change the
+# Build VM itself; set the Build VM up from the host instead (e.g. another Ansible playbook
+# over SSH as root, see scripts/build-vm-add-ssh-key.sh). Enable it only for projects whose
+# builds need root (e.g. this repository's integration test).
+claude_incus_sandbox_build_sudo: false
+
+# Take the clean-baseline snapshot of the Build VM (make restore-baseline uses it)
+claude_incus_sandbox_build_snapshot: true
+
+# Dedicated bridges (names must be 15 characters or less due to Linux IFNAMSIZ)
+claude_incus_sandbox_build_bridge: "incusbr-sbx-bld"
+claude_incus_sandbox_build_cidr: "10.10.110.1/24"
+claude_incus_sandbox_build_gw: "10.10.110.1"
+claude_incus_sandbox_build_vm_ip: "10.10.110.20"
+
+claude_incus_sandbox_claude_bridge: "incusbr-sbx-cld"
+claude_incus_sandbox_claude_cidr: "10.10.120.1/24"
+claude_incus_sandbox_claude_gw: "10.10.120.1"
+claude_incus_sandbox_claude_subnet: "10.10.120.0/24"
+
+# Network ACL and host tinyproxy settings
+claude_incus_sandbox_acl_name: "claude-egress-acl"
+claude_incus_sandbox_proxy_port: 8888
+# Each environment (Incus project) runs its own tinyproxy instance on the host
+claude_incus_sandbox_tinyproxy_service: "claude-sandbox-tinyproxy@{{ claude_incus_sandbox_incus_project }}"
+claude_incus_sandbox_tinyproxy_conf_dir: "/etc/tinyproxy/claude-sandbox"
+
+# ssh builder <project> <target...> runs, as the regular builder user,
+#   cd /workspace/<project> && <claude_incus_sandbox_build_tool> <target...>
+# A project is a directory directly under /workspace that contains the targets file below,
+# which lists the targets allowed for that project (one per line, "#" starts a comment).
+# Adding or changing a project needs no playbook run.
+claude_incus_sandbox_build_tool: "/usr/bin/make"
+claude_incus_sandbox_build_targets_file: ".builder-targets"
+
+# If the workspace mount source of existing instances differs from claude_incus_sandbox_project_src,
+# the playbook stops with an error by default. Set to true only when intentionally switching the mount source
+claude_incus_sandbox_allow_workspace_switch: false
+
+# UID of the dev user (container) and the builder user (VM)
+# If empty, the owner UID of claude_incus_sandbox_project_src is detected and used
+claude_incus_sandbox_host_uid: ""
+
+# Claude Code response language ("language" in ~/.claude/settings.json), e.g. "japanese". Not set if empty
+claude_incus_sandbox_claude_language: ""
+
+# Claude Code CLI version and update control
+# If true, reinstall claude_incus_sandbox_claude_code_version on every playbook run
+claude_incus_sandbox_claude_code_version: "latest"
+claude_incus_sandbox_claude_code_update: false
+
+# If true, recreate the clean-baseline snapshot of the Build VM
+# (use after changing the Build VM configuration)
+claude_incus_sandbox_build_refresh_snapshot: false
+
+# Upstream (corporate) HTTP proxy and custom CA certificate (leave empty if not needed)
+claude_incus_sandbox_upstream_proxy: ""
+claude_incus_sandbox_upstream_no_proxy: "localhost,127.0.0.1,.incus,{{ claude_incus_sandbox_build_cidr }},{{ claude_incus_sandbox_claude_cidr }}"
+claude_incus_sandbox_custom_ca_cert_src: ""
+
+# Host firewall coexistence settings (UFW / Docker)
+claude_incus_sandbox_manage_host_firewall: true
+claude_incus_sandbox_fw_comment: "claude-incus-sbx-{{ claude_incus_sandbox_incus_project }}"
+
+# Teardown options
+claude_incus_sandbox_teardown_unset_daemon_proxy: false
+
+# List of FQDN regular expressions allowed for outbound traffic
+claude_incus_sandbox_allowed_domains:
+  - '^(.*\.)?anthropic\.com$'
+  - '^(.*\.)?claude\.ai$'
+  - '^(.*\.)?claude\.com$'
+  - '^(.*\.)?github\.com$'
+  - '^(.*\.)?githubusercontent\.com$'
+  - '^(.*\.)?npmjs\.org$'
+  - '^(.*\.)?nodesource\.com$'
+  - '^(.*\.)?ubuntu\.com$'

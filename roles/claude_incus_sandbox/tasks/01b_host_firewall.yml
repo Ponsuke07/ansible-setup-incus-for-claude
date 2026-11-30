@@ -1,0 +1,146 @@
+---
+- name: Ensure IPv4 packet forwarding is enabled in kernel
+  become: true
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_forward
+    value: "1"
+    sysctl_set: true
+    state: present
+    reload: true
+
+- name: Check if UFW is active on host
+  become: true
+  ansible.builtin.shell: |
+    set -o pipefail
+    command -v ufw >/dev/null 2>&1 && ufw status | grep "^Status: active" >/dev/null
+  args:
+    executable: /bin/bash
+  register: _claude_incus_sandbox_ufw_active
+  failed_when: false
+  changed_when: false
+
+- name: Configure UFW rules for Incus sandbox bridges (when UFW is active)
+  become: true
+  when: _claude_incus_sandbox_ufw_active.rc == 0
+  block:
+    - name: Allow claude-dev to reach host tinyproxy via UFW
+      community.general.ufw:
+        rule: allow
+        direction: in
+        interface: "{{ claude_incus_sandbox_claude_bridge }}"
+        to_ip: "{{ claude_incus_sandbox_claude_gw }}"
+        to_port: "{{ claude_incus_sandbox_proxy_port }}"
+        proto: tcp
+        comment: "{{ claude_incus_sandbox_fw_comment }}"
+
+    - name: Allow DNS (UDP/TCP 53) on dedicated bridges via UFW
+      community.general.ufw:
+        rule: allow
+        direction: in
+        interface: "{{ item }}"
+        to_port: "53"
+        comment: "{{ claude_incus_sandbox_fw_comment }}"
+      loop:
+        - "{{ claude_incus_sandbox_claude_bridge }}"
+        - "{{ claude_incus_sandbox_build_bridge }}"
+
+    - name: Allow DHCP (UDP 67) on dedicated bridges via UFW
+      community.general.ufw:
+        rule: allow
+        direction: in
+        interface: "{{ item }}"
+        to_port: "67"
+        proto: udp
+        comment: "{{ claude_incus_sandbox_fw_comment }}"
+      loop:
+        - "{{ claude_incus_sandbox_claude_bridge }}"
+        - "{{ claude_incus_sandbox_build_bridge }}"
+
+    - name: Allow routed SSH from claude bridge to build-vm via UFW
+      community.general.ufw:
+        rule: allow
+        route: true
+        interface_in: "{{ claude_incus_sandbox_claude_bridge }}"
+        interface_out: "{{ claude_incus_sandbox_build_bridge }}"
+        to_ip: "{{ claude_incus_sandbox_build_vm_ip }}"
+        to_port: "22"
+        proto: tcp
+        comment: "{{ claude_incus_sandbox_fw_comment }}"
+
+    - name: Allow outbound traffic from build bridge via UFW
+      community.general.ufw:
+        rule: allow
+        route: true
+        interface_in: "{{ claude_incus_sandbox_build_bridge }}"
+        comment: "{{ claude_incus_sandbox_fw_comment }}"
+
+- name: Check if iptables DOCKER-USER chain exists (Docker coexistence)
+  become: true
+  ansible.builtin.shell: |
+    command -v iptables >/dev/null 2>&1 && iptables -nL DOCKER-USER >/dev/null 2>&1
+  register: _claude_incus_sandbox_docker_chain
+  failed_when: false
+  changed_when: false
+
+- name: Configure DOCKER-USER chain and persistence (when Docker is present)
+  become: true
+  when: _claude_incus_sandbox_docker_chain.rc == 0
+  block:
+    - name: Deploy idempotent DOCKER-USER firewall helper script
+      ansible.builtin.copy:
+        dest: "/usr/local/sbin/incus-fw-{{ claude_incus_sandbox_incus_project }}.sh"
+        owner: root
+        group: root
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          set -euo pipefail
+          COMMENT="{{ claude_incus_sandbox_fw_comment }}"
+          CLD_BR="{{ claude_incus_sandbox_claude_bridge }}"
+          BLD_BR="{{ claude_incus_sandbox_build_bridge }}"
+          BLD_IP="{{ claude_incus_sandbox_build_vm_ip }}"
+
+          iptables -nL DOCKER-USER >/dev/null 2>&1 || exit 0
+
+          while iptables -S DOCKER-USER | grep -F -- "--comment ${COMMENT}" >/dev/null 2>&1; do
+            RULE=$(iptables -S DOCKER-USER | grep -F -- "--comment ${COMMENT}" | sed -n '1{s/^-A /-D /;p}')
+            eval "iptables ${RULE}"
+          done
+
+          iptables -I DOCKER-USER 1 -o "${CLD_BR}" -m conntrack --ctstate RELATED,ESTABLISHED \
+            -m comment --comment "${COMMENT}" -j ACCEPT
+          iptables -I DOCKER-USER 1 -o "${BLD_BR}" -m conntrack --ctstate RELATED,ESTABLISHED \
+            -m comment --comment "${COMMENT}" -j ACCEPT
+          iptables -I DOCKER-USER 1 -i "${BLD_BR}" ! -o "${CLD_BR}" \
+            -m comment --comment "${COMMENT}" -j ACCEPT
+          iptables -I DOCKER-USER 1 -i "${CLD_BR}" -o "${BLD_BR}" -d "${BLD_IP}" -p tcp --dport 22 \
+            -m comment --comment "${COMMENT}" -j ACCEPT
+
+    - name: Apply DOCKER-USER rules immediately
+      ansible.builtin.command: "/usr/local/sbin/incus-fw-{{ claude_incus_sandbox_incus_project }}.sh"
+      changed_when: false
+
+    - name: Install systemd service so rules survive host reboot or Docker restart
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/incus-fw-{{ claude_incus_sandbox_incus_project }}.service"
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Incus Sandbox DOCKER-USER Firewall Rules ({{ claude_incus_sandbox_incus_project }})
+          After=network-online.target docker.service incus.service
+          PartOf=docker.service
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/usr/local/sbin/incus-fw-{{ claude_incus_sandbox_incus_project }}.sh
+
+          [Install]
+          WantedBy=multi-user.target docker.service
+
+    - name: Enable firewall persistence unit
+      ansible.builtin.systemd:
+        name: "incus-fw-{{ claude_incus_sandbox_incus_project }}.service"
+        daemon_reload: true
+        enabled: true
+        state: started

@@ -1,0 +1,154 @@
+---
+- name: Guard against accidentally deleting the 'default' Incus project
+  ansible.builtin.assert:
+    that:
+      - claude_incus_sandbox_incus_project | length > 0
+      - claude_incus_sandbox_incus_project != "default"
+    fail_msg: "Refusing to teardown the 'default' Incus project!"
+
+- name: 1. Stop and delete all instances inside {{ claude_incus_sandbox_incus_project }}
+  ansible.builtin.shell: |
+    set -e
+    if incus project show "{{ claude_incus_sandbox_incus_project }}" >/dev/null 2>&1; then
+      for inst in $(incus --project "{{ claude_incus_sandbox_incus_project }}" list -c n -f csv); do
+        incus --project "{{ claude_incus_sandbox_incus_project }}" delete "$inst" --force
+      done
+    fi
+  changed_when: false
+
+- name: 2. Delete custom volumes (build data disk), cached images and root device in project, then delete project
+  ansible.builtin.shell: |
+    set -eo pipefail
+    if incus project show "{{ claude_incus_sandbox_incus_project }}" >/dev/null 2>&1; then
+      # Custom storage volumes (e.g. the build data disk) outlive their instance and would
+      # block the project deletion. They hold only build data, so delete them as well.
+      for pool in $(incus storage list -f csv -c n); do
+        incus --project "{{ claude_incus_sandbox_incus_project }}" storage volume list "$pool" -f csv -c tn \
+          | awk -F, '$1 == "custom" {print $2}' \
+          | while read -r vol; do
+              incus --project "{{ claude_incus_sandbox_incus_project }}" storage volume delete "$pool" "custom/$vol"
+            done
+      done
+
+      for img in $(incus --project "{{ claude_incus_sandbox_incus_project }}" image list -c f -f csv); do
+        incus --project "{{ claude_incus_sandbox_incus_project }}" image delete "$img" || true
+      done
+
+      if incus --project "{{ claude_incus_sandbox_incus_project }}" profile device show default | grep "^root:" >/dev/null; then
+        incus --project "{{ claude_incus_sandbox_incus_project }}" profile device remove default root || true
+      fi
+
+      CURRENT_PROJ=$(incus project list -f csv | awk -F, '$1 ~ /\(current\)/ {gsub(/ \(current\)/, "", $1); print $1}')
+      if [ "$CURRENT_PROJ" = "{{ claude_incus_sandbox_incus_project }}" ]; then
+        incus project switch default
+      fi
+
+      incus project delete "{{ claude_incus_sandbox_incus_project }}"
+    fi
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: 3. Stop tinyproxy before removing the bridge IP it listens on
+  become: true
+  block:
+    - name: Stop and disable the tinyproxy instance of this environment
+      ansible.builtin.systemd:
+        name: "{{ claude_incus_sandbox_tinyproxy_service }}"
+        state: stopped
+        enabled: false
+      failed_when: false
+
+    - name: Remove the tinyproxy configuration and allowlist of this environment
+      ansible.builtin.file:
+        path: "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}.{{ item }}"
+        state: absent
+      loop:
+        - conf
+        - filter
+
+- name: 3b. Clean up host firewall rules (UFW, DOCKER-USER, and systemd unit)
+  become: true
+  when: claude_incus_sandbox_manage_host_firewall | bool
+  block:
+    - name: Disable and remove DOCKER-USER persistence systemd unit
+      ansible.builtin.systemd:
+        name: "incus-fw-{{ claude_incus_sandbox_incus_project }}.service"
+        state: stopped
+        enabled: false
+      failed_when: false
+
+    - name: Remove persistence unit and helper script files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "/etc/systemd/system/incus-fw-{{ claude_incus_sandbox_incus_project }}.service"
+        - "/usr/local/sbin/incus-fw-{{ claude_incus_sandbox_incus_project }}.sh"
+
+    - name: Reload systemd daemon
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Remove matching rules from iptables DOCKER-USER chain
+      ansible.builtin.shell: |
+        set -eo pipefail
+        if command -v iptables >/dev/null 2>&1 && iptables -nL DOCKER-USER >/dev/null 2>&1; then
+          while iptables -S DOCKER-USER | grep -F -- "--comment {{ claude_incus_sandbox_fw_comment }}" >/dev/null 2>&1; do
+            RULE=$(iptables -S DOCKER-USER | grep -F -- "--comment {{ claude_incus_sandbox_fw_comment }}" | sed -n '1{s/^-A /-D /;p}')
+            eval "iptables ${RULE}"
+          done
+        fi
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Remove matching UFW rules by comment tag
+      ansible.builtin.shell: |
+        set -eo pipefail
+        if command -v ufw >/dev/null 2>&1; then
+          nums=$(ufw status numbered | grep -F "# {{ claude_incus_sandbox_fw_comment }}" | sed -E 's/^\[ *([0-9]+)\].*/\1/' | sort -rn || true)
+          for n in $nums; do
+            ufw --force delete "$n"
+          done
+        fi
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+- name: 4. Detach ACL from isolated bridge and delete dedicated bridges
+  ansible.builtin.shell: |
+    set -e
+    if incus network show "{{ claude_incus_sandbox_claude_bridge }}" >/dev/null 2>&1; then
+      incus network unset "{{ claude_incus_sandbox_claude_bridge }}" security.acls || true
+      incus network unset "{{ claude_incus_sandbox_claude_bridge }}" security.acls.default.egress.action || true
+      incus network delete "{{ claude_incus_sandbox_claude_bridge }}"
+    fi
+
+    if incus network show "{{ claude_incus_sandbox_build_bridge }}" >/dev/null 2>&1; then
+      incus network delete "{{ claude_incus_sandbox_build_bridge }}"
+    fi
+  changed_when: false
+
+- name: 5. Delete dedicated Network ACL
+  ansible.builtin.shell: |
+    set -e
+    if incus network acl show "{{ claude_incus_sandbox_acl_name }}" >/dev/null 2>&1; then
+      incus network acl delete "{{ claude_incus_sandbox_acl_name }}"
+    fi
+  changed_when: false
+
+- name: 6. Unset Incus daemon upstream proxy settings (optional)
+  ansible.builtin.shell: |
+    set -e
+    incus config unset core.proxy_http || true
+    incus config unset core.proxy_https || true
+    incus config unset core.proxy_ignore_hosts || true
+  when: claude_incus_sandbox_teardown_unset_daemon_proxy | bool
+  changed_when: false
+
+- name: Display teardown summary
+  ansible.builtin.debug:
+    msg:
+      - "Teardown complete for Incus project '{{ claude_incus_sandbox_incus_project }}'."
+      - "Host source directory '{{ claude_incus_sandbox_project_src }}' was preserved."

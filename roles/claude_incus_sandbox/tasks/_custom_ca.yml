@@ -1,0 +1,15 @@
+---
+# Shared: install the custom (corporate) CA certificate into the OS trust store
+# (imported with delegate_to set; requires the ca-certificates package).
+- name: Copy custom CA certificate
+  ansible.builtin.copy:
+    src: "{{ claude_incus_sandbox_custom_ca_cert_src }}"
+    dest: /usr/local/share/ca-certificates/custom-proxy-ca.crt
+    mode: "0644"
+  register: _claude_incus_sandbox_custom_ca
+
+# Update immediately instead of using a handler: later tasks use HTTPS through the proxy
+- name: Update OS trust store  # noqa: no-handler
+  ansible.builtin.command: update-ca-certificates
+  when: _claude_incus_sandbox_custom_ca.changed
+  changed_when: true

@@ -1,0 +1,25 @@
+---
+# Shared: create the sandbox user with the workspace UID (imported with delegate_to set).
+# If the image already has a user with that UID (e.g. a default "ubuntu" user), it is
+# replaced. Fails if the user already exists with a different UID.
+# Variables:
+#   _claude_incus_sandbox_user_name  name of the user to create (dev or builder)
+- name: "Ensure sandbox user (replaces an image user with the same UID): {{ _claude_incus_sandbox_user_name ~ ' UID ' ~ _claude_incus_sandbox_uid }}"
+  ansible.builtin.shell: |
+    set -eo pipefail
+    USER_NAME="{{ _claude_incus_sandbox_user_name }}"
+    if ! id -u "$USER_NAME" >/dev/null 2>&1; then
+      EXISTING_USER=$(getent passwd {{ _claude_incus_sandbox_uid }} | cut -d: -f1 || true)
+      if [ -n "$EXISTING_USER" ] && [ "$EXISTING_USER" != "$USER_NAME" ]; then
+        userdel -r "$EXISTING_USER" || true
+      fi
+      useradd -m -u {{ _claude_incus_sandbox_uid }} -s /bin/bash "$USER_NAME"
+      echo CHANGED
+    elif [ "$(id -u "$USER_NAME")" != "{{ _claude_incus_sandbox_uid }}" ]; then
+      echo "$USER_NAME user exists with UID $(id -u "$USER_NAME"), expected {{ _claude_incus_sandbox_uid }}" >&2
+      exit 1
+    fi
+  args:
+    executable: /bin/bash
+  register: _claude_incus_sandbox_user_result
+  changed_when: "'CHANGED' in _claude_incus_sandbox_user_result.stdout"

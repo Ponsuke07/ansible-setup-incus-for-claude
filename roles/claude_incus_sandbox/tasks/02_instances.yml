@@ -1,0 +1,146 @@
+---
+# Incus cannot shrink a disk. Stop with an explanation instead of the raw Incus error when
+# the root disk size was lowered for an existing Build VM.
+- name: Refuse to shrink the root disk of an existing Build VM
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_incus_sandbox_incus_project }}"
+    VM="{{ claude_incus_sandbox_build_vm }}"
+    WANT="{{ claude_incus_sandbox_build_disk_size }}"
+    to_bytes() {
+      case "$1" in
+        *iB) numfmt --from=iec-i "${1%B}" ;;
+        *B) numfmt --from=si "${1%B}" ;;
+        *) numfmt --from=si "$1" ;;
+      esac
+    }
+    if ! incus project show "$P" >/dev/null 2>&1 || ! incus --project "$P" info "$VM" >/dev/null 2>&1; then
+      exit 0
+    fi
+    CUR=$(incus --project "$P" config device get "$VM" root size 2>/dev/null || true)
+    if [ -n "$CUR" ] && [ "$(to_bytes "$WANT")" -lt "$(to_bytes "$CUR")" ]; then
+      echo "The root disk of $VM is $CUR; claude_incus_sandbox_build_disk_size ($WANT) is smaller." >&2
+      echo "Incus cannot shrink a disk. To use a smaller root disk, delete the Build VM" >&2
+      echo "(incus --project $P delete --force $VM) and run the playbook again;" >&2
+      echo "otherwise set claude_incus_sandbox_build_disk_size to $CUR or more." >&2
+      exit 1
+    fi
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Create or grow the build data volume of the Build VM
+  when: claude_incus_sandbox_build_data_size | string | length > 0
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_incus_sandbox_incus_project }}"
+    POOL="{{ claude_incus_sandbox_build_data_pool }}"
+    VOL="{{ claude_incus_sandbox_build_data_volume }}"
+    WANT="{{ claude_incus_sandbox_build_data_size }}"
+    to_bytes() {
+      case "$1" in
+        *iB) numfmt --from=iec-i "${1%B}" ;;
+        *B) numfmt --from=si "${1%B}" ;;
+        *) numfmt --from=si "$1" ;;
+      esac
+    }
+    if ! incus --project "$P" storage volume show "$POOL" "custom/$VOL" >/dev/null 2>&1; then
+      incus --project "$P" storage volume create "$POOL" "$VOL" --type=block size="$WANT"
+      echo CHANGED
+      exit 0
+    fi
+    CTYPE=$(incus --project "$P" storage volume show "$POOL" "custom/$VOL" | sed -n 's/^content_type: *//p')
+    if [ "$CTYPE" != "block" ]; then
+      echo "Storage volume $VOL in pool $POOL exists but is not a block volume (content_type: $CTYPE)." >&2
+      exit 1
+    fi
+    CUR=$(incus --project "$P" storage volume get "$POOL" "custom/$VOL" size)
+    if [ "$(to_bytes "$WANT")" -lt "$(to_bytes "$CUR")" ]; then
+      echo "The build data volume $VOL is $CUR; claude_incus_sandbox_build_data_size ($WANT) is smaller." >&2
+      echo "Incus cannot shrink a volume. Set claude_incus_sandbox_build_data_size to $CUR or more." >&2
+      exit 1
+    elif [ "$(to_bytes "$WANT")" -gt "$(to_bytes "$CUR")" ]; then
+      if ! incus --project "$P" storage volume set "$POOL" "custom/$VOL" size="$WANT"; then
+        echo "Growing $VOL failed. If the storage driver cannot grow a volume in use, stop the" >&2
+        echo "Build VM (incus --project $P stop {{ claude_incus_sandbox_build_vm }}) and run the playbook again." >&2
+        exit 1
+      fi
+      echo CHANGED
+    fi
+  args:
+    executable: /bin/bash
+  register: _claude_incus_sandbox_build_data_volume
+  changed_when: "'CHANGED' in _claude_incus_sandbox_build_data_volume.stdout"
+
+- name: Create Build VM on Incus with static IP
+  community.general.lxd_container:
+    url: "{{ claude_incus_sandbox_incus_socket }}"
+    project: "{{ claude_incus_sandbox_incus_project }}"
+    name: "{{ claude_incus_sandbox_build_vm }}"
+    type: virtual-machine
+    state: started
+    source:
+      type: image
+      mode: pull
+      server: https://images.linuxcontainers.org
+      protocol: simplestreams
+      alias: "{{ claude_incus_sandbox_build_image_alias }}"
+    config:
+      limits.cpu: "{{ claude_incus_sandbox_build_cpu }}"
+      limits.memory: "{{ claude_incus_sandbox_build_memory }}"
+    # The build data disk (device "builddata", only when claude_incus_sandbox_build_data_size
+    # is set) is part of this definition for the same reason as the root disk below.
+    # Inside the VM it appears as /dev/disk/by-id/*incus_builddata (04_build_vm.yml mounts it).
+    devices: >-
+      {{ _claude_incus_sandbox_build_vm_devices
+         | combine(_claude_incus_sandbox_build_data_device
+                   if (claude_incus_sandbox_build_data_size | string | length > 0) else {}) }}
+  vars:
+    _claude_incus_sandbox_build_vm_devices:
+      eth0:
+        type: nic
+        network: "{{ claude_incus_sandbox_build_bridge }}"
+        ipv4.address: "{{ claude_incus_sandbox_build_vm_ip }}"
+      workspace:
+        type: disk
+        source: "{{ claude_incus_sandbox_project_src }}"
+        path: /workspace
+      # Root disk with the configured size. It must be part of this definition: a root
+      # device added outside of it would be removed again on the next run.
+      root:
+        type: disk
+        path: /
+        pool: "{{ claude_incus_sandbox_storage_pool }}"
+        size: "{{ claude_incus_sandbox_build_disk_size }}"
+    _claude_incus_sandbox_build_data_device:
+      builddata:
+        type: disk
+        pool: "{{ claude_incus_sandbox_build_data_pool }}"
+        source: "{{ claude_incus_sandbox_build_data_volume }}"
+        io.cache: "{{ claude_incus_sandbox_build_data_io_cache }}"
+
+- name: Create Claude Code unprivileged container on Incus
+  community.general.lxd_container:
+    url: "{{ claude_incus_sandbox_incus_socket }}"
+    project: "{{ claude_incus_sandbox_incus_project }}"
+    name: "{{ claude_incus_sandbox_claude_container }}"
+    state: started
+    source:
+      type: image
+      mode: pull
+      server: https://images.linuxcontainers.org
+      protocol: simplestreams
+      alias: "{{ claude_incus_sandbox_image_alias }}"
+    config:
+      security.nesting: "true"
+      limits.cpu: "{{ claude_incus_sandbox_claude_cpu }}"
+      limits.memory: "{{ claude_incus_sandbox_claude_memory }}"
+    devices:
+      eth0:
+        type: nic
+        network: "{{ claude_incus_sandbox_claude_bridge }}"
+      workspace:
+        type: disk
+        source: "{{ claude_incus_sandbox_project_src }}"
+        path: /workspace
+        shift: "true"

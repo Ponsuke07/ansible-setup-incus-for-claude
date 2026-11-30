@@ -1,0 +1,21 @@
+---
+# Shared first steps for claude-dev and the Build VM (imported with delegate_to set).
+# Variables:
+#   _claude_incus_sandbox_bootstrap_apt_proxy  proxy URL for apt ("" for none)
+- name: Bootstrap apt proxy and python3 via raw (minimal image support)
+  ansible.builtin.raw: |
+    set -e
+    for i in $(seq 1 30); do ip route | grep -q default && break; sleep 1; done
+    {% if _claude_incus_sandbox_bootstrap_apt_proxy | length > 0 %}
+    printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' \
+      "{{ _claude_incus_sandbox_bootstrap_apt_proxy }}" "{{ _claude_incus_sandbox_bootstrap_apt_proxy }}" \
+      > /etc/apt/apt.conf.d/99proxy
+    {% endif %}
+    if ! command -v python3 >/dev/null 2>&1; then
+      apt-get update && apt-get install -y python3
+    fi
+  changed_when: false
+
+- name: Wait for Ansible connection over Incus
+  ansible.builtin.wait_for_connection:
+    timeout: 60
