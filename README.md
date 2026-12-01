@@ -297,6 +297,7 @@ The defaults are in `roles/claude_incus_sandbox/defaults/main.yml`. Override the
 | `claude_incus_sandbox_build_data_mount_options` | `noatime,data=writeback,barrier=0,commit=60` | ext4 mount options of the build data disk (`nofail` etc. are added). Fast but not safe against power loss |
 | `claude_incus_sandbox_build_data_io_cache` | `unsafe` | Incus `io.cache` of the build data disk (`none` / `writeback` / `unsafe`) |
 | `claude_incus_sandbox_build_image_alias` | same as `claude_incus_sandbox_image_alias` | Image of build-vm (Debian / Ubuntu family), to build on another OS than claude-dev |
+| `claude_incus_sandbox_build_extra_config` | `{}` | Extra Incus config keys of build-vm, merged over `limits.cpu` / `limits.memory` (e.g. `{"security.secureboot": "false"}` to boot a self-built, unsigned kernel). Changes to boot-related keys take effect after build-vm restarts |
 | `claude_incus_sandbox_build_sudo` | `false` | Allow builder passwordless sudo. With `false`, builds cannot change build-vm itself. Needed to run this repository's integration test |
 | `claude_incus_sandbox_build_snapshot` | `true` | Take the `clean-baseline` snapshot of build-vm (used by `make restore-baseline`). `false` in the integration test to save space |
 | `claude_incus_sandbox_manage_host_firewall` | `true` | Configure coexistence with UFW / Docker (DOCKER-USER chain) |

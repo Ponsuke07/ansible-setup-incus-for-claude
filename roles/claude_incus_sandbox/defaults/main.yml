@@ -16,6 +16,9 @@ claude_incus_sandbox_image_alias: "ubuntu/24.04"
 # Image of the Build VM (Debian / Ubuntu family). Defaults to the image of claude-dev;
 # set it to build on another OS than the one Claude Code runs on.
 claude_incus_sandbox_build_image_alias: "{{ claude_incus_sandbox_image_alias }}"
+# Extra Incus instance config keys for the Build VM, merged over limits.cpu / limits.memory,
+# e.g. {"security.secureboot": "false"} to boot a self-built (unsigned) kernel.
+claude_incus_sandbox_build_extra_config: {}
 claude_incus_sandbox_nodejs_major: "22"
 
 # Resource limits

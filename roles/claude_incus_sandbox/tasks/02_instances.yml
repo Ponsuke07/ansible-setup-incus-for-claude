@@ -85,9 +85,11 @@
       server: https://images.linuxcontainers.org
       protocol: simplestreams
       alias: "{{ claude_incus_sandbox_build_image_alias }}"
-    config:
-      limits.cpu: "{{ claude_incus_sandbox_build_cpu }}"
-      limits.memory: "{{ claude_incus_sandbox_build_memory }}"
+    # claude_incus_sandbox_build_extra_config is merged over the resource limits
+    config: >-
+      {{ {'limits.cpu': claude_incus_sandbox_build_cpu | string,
+          'limits.memory': claude_incus_sandbox_build_memory | string}
+         | combine(claude_incus_sandbox_build_extra_config) }}
     # The build data disk (device "builddata", only when claude_incus_sandbox_build_data_size
     # is set) is part of this definition for the same reason as the root disk below.
     # Inside the VM it appears as /dev/disk/by-id/*incus_builddata (04_build_vm.yml mounts it).
