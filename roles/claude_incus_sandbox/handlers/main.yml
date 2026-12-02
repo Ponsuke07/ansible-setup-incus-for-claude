@@ -1,8 +1,13 @@
 ---
+# Restarts every tinyproxy instance of this environment (claude-dev and, when the Build VM
+# egress is restricted, the Build VM); the list is set in 01_host_network.yml
 - name: Restart tinyproxy
   become: true
   ansible.builtin.systemd:
-    name: "{{ claude_incus_sandbox_tinyproxy_service }}"
+    name: "{{ item.service }}"
     state: restarted
     enabled: true
     daemon_reload: true
+  loop: "{{ _claude_incus_sandbox_tinyproxy_instances }}"
+  loop_control:
+    label: "{{ item.service }}"

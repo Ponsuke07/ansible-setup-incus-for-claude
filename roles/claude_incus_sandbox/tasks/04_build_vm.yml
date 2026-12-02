@@ -10,11 +10,37 @@
 
 - name: Configure Build VM
   delegate_to: "{{ claude_incus_sandbox_build_vm }}"
+  vars:
+    # Restricted egress: everything goes through the Build VM tinyproxy on the build bridge
+    # gateway (which forwards to the upstream proxy, if any). Otherwise: the upstream proxy, if any
+    _claude_incus_sandbox_build_proxy_url: >-
+      {{ ('http://' ~ claude_incus_sandbox_build_gw ~ ':' ~ claude_incus_sandbox_proxy_port)
+         if claude_incus_sandbox_build_restrict_egress | bool
+         else claude_incus_sandbox_upstream_proxy }}
   block:
     - name: Bootstrap the Build VM (apt proxy, python3) and wait for Ansible
       ansible.builtin.import_tasks: _bootstrap_instance.yml
       vars:
-        _claude_incus_sandbox_bootstrap_apt_proxy: "{{ claude_incus_sandbox_upstream_proxy }}"
+        _claude_incus_sandbox_bootstrap_apt_proxy: "{{ _claude_incus_sandbox_build_proxy_url }}"
+
+    # The bootstrap writes the apt proxy only when there is one; manage the file here so
+    # that switching the proxy (or removing it) is reflected and reported as a change
+    - name: Configure the apt proxy of the Build VM
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/99proxy
+        mode: "0644"
+        content: |
+          Acquire::http::Proxy "{{ _claude_incus_sandbox_build_proxy_url }}";
+          Acquire::https::Proxy "{{ _claude_incus_sandbox_build_proxy_url }}";
+      when: _claude_incus_sandbox_build_proxy_url | length > 0
+      register: _claude_incus_sandbox_build_apt_proxy
+
+    - name: Remove the apt proxy of the Build VM (no proxy)
+      ansible.builtin.file:
+        path: /etc/apt/apt.conf.d/99proxy
+        state: absent
+      when: _claude_incus_sandbox_build_proxy_url | length == 0
+      register: _claude_incus_sandbox_build_apt_proxy_absent
 
     - name: Install build packages, SSH server, and CA certificates
       ansible.builtin.apt:
@@ -24,6 +50,8 @@
           - sudo
           - ca-certificates
           - cloud-guest-utils
+          # nc -X connect: SSH through the Build VM tinyproxy (ssh_via_proxy_hosts)
+          - netcat-openbsd
         state: present
         update_cache: true
 
@@ -62,20 +90,47 @@
       ansible.builtin.import_tasks: _custom_ca.yml
       when: claude_incus_sandbox_custom_ca_cert_src | length > 0
 
-    - name: Set system-wide upstream proxy on Build VM (keep existing PATH etc.)
+    - name: Set system-wide proxy on Build VM (keep existing PATH etc.)
       ansible.builtin.blockinfile:
         path: /etc/environment
         create: true
         mode: "0644"
         marker: "# {mark} claude-sandbox proxy (managed by Ansible)"
-        state: "{{ (claude_incus_sandbox_upstream_proxy | length > 0) | ternary('present', 'absent') }}"
+        state: "{{ (_claude_incus_sandbox_build_proxy_url | length > 0) | ternary('present', 'absent') }}"
         block: |
-          HTTPS_PROXY="{{ claude_incus_sandbox_upstream_proxy }}"
-          HTTP_PROXY="{{ claude_incus_sandbox_upstream_proxy }}"
-          https_proxy="{{ claude_incus_sandbox_upstream_proxy }}"
-          http_proxy="{{ claude_incus_sandbox_upstream_proxy }}"
+          HTTPS_PROXY="{{ _claude_incus_sandbox_build_proxy_url }}"
+          HTTP_PROXY="{{ _claude_incus_sandbox_build_proxy_url }}"
+          https_proxy="{{ _claude_incus_sandbox_build_proxy_url }}"
+          http_proxy="{{ _claude_incus_sandbox_build_proxy_url }}"
           NO_PROXY="localhost,127.0.0.1,.incus"
           no_proxy="localhost,127.0.0.1,.incus"
+      register: _claude_incus_sandbox_build_env_proxy
+
+    # With restricted egress, SSH (e.g. git clone over SSH) reaches only the listed hosts,
+    # tunneled through the Build VM tinyproxy (HTTP CONNECT, limited by its allowlist and
+    # claude_incus_sandbox_build_connect_ports)
+    - name: Route SSH to the listed hosts through the Build VM tinyproxy
+      ansible.builtin.copy:
+        dest: /etc/ssh/ssh_config.d/60-claude-sandbox-proxy.conf
+        mode: "0644"
+        content: |
+          # Managed by Ansible: SSH through the Build VM tinyproxy (restricted egress)
+          {% for pattern in claude_incus_sandbox_build_ssh_via_proxy_hosts %}
+          Host {{ pattern }}
+            ProxyCommand /usr/bin/nc -X connect -x {{ claude_incus_sandbox_build_gw }}:{{ claude_incus_sandbox_proxy_port }} %h %p
+          {% endfor %}
+      when:
+        - claude_incus_sandbox_build_restrict_egress | bool
+        - claude_incus_sandbox_build_ssh_via_proxy_hosts | length > 0
+      register: _claude_incus_sandbox_build_ssh_proxy
+
+    - name: Remove the SSH proxy configuration (no hosts, or unrestricted egress)
+      ansible.builtin.file:
+        path: /etc/ssh/ssh_config.d/60-claude-sandbox-proxy.conf
+        state: absent
+      when: not (claude_incus_sandbox_build_restrict_egress | bool)
+            or claude_incus_sandbox_build_ssh_via_proxy_hosts | length == 0
+      register: _claude_incus_sandbox_build_ssh_proxy_absent
 
     # So that sshd can start even if host keys are missing (e.g. after restoring a snapshot),
     # generate only the missing keys before the config check (sshd -t)
@@ -253,9 +308,14 @@
     P="{{ claude_incus_sandbox_incus_project }}"
     VM="{{ claude_incus_sandbox_build_vm }}"
     if incus --project "$P" snapshot list "$VM" -f csv | grep "^clean-baseline," >/dev/null; then
-      {# A changed /etc/fstab (data disk added) must be in the snapshot, or restoring it would drop the mount #}
+      {# A changed /etc/fstab (data disk added) or proxy setting must be in the snapshot, or restoring it would revert them #}
       {% if (claude_incus_sandbox_build_refresh_snapshot | bool)
-            or ('FSTAB_CHANGED' in (_claude_incus_sandbox_build_data_mount.stdout | default(''))) %}
+            or ('FSTAB_CHANGED' in (_claude_incus_sandbox_build_data_mount.stdout | default('')))
+            or (_claude_incus_sandbox_build_apt_proxy is changed)
+            or (_claude_incus_sandbox_build_apt_proxy_absent is changed)
+            or (_claude_incus_sandbox_build_env_proxy is changed)
+            or (_claude_incus_sandbox_build_ssh_proxy is changed)
+            or (_claude_incus_sandbox_build_ssh_proxy_absent is changed) %}
       incus --project "$P" snapshot delete "$VM" clean-baseline
       {% else %}
       exit 0

@@ -52,20 +52,25 @@
 - name: 3. Stop tinyproxy before removing the bridge IP it listens on
   become: true
   block:
-    - name: Stop and disable the tinyproxy instance of this environment
+    - name: Stop and disable the tinyproxy instances of this environment (claude-dev, Build VM)
       ansible.builtin.systemd:
-        name: "{{ claude_incus_sandbox_tinyproxy_service }}"
+        name: "{{ item }}"
         state: stopped
         enabled: false
       failed_when: false
+      loop:
+        - "{{ claude_incus_sandbox_tinyproxy_service }}"
+        - "{{ claude_incus_sandbox_build_tinyproxy_service }}"
 
-    - name: Remove the tinyproxy configuration and allowlist of this environment
+    - name: Remove the tinyproxy configurations and allowlists of this environment
       ansible.builtin.file:
-        path: "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}.{{ item }}"
+        path: "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ item }}"
         state: absent
       loop:
-        - conf
-        - filter
+        - "{{ claude_incus_sandbox_incus_project }}.conf"
+        - "{{ claude_incus_sandbox_incus_project }}.filter"
+        - "{{ claude_incus_sandbox_incus_project }}-build.conf"
+        - "{{ claude_incus_sandbox_incus_project }}-build.filter"
 
 - name: 3b. Clean up host firewall rules (UFW, DOCKER-USER, and systemd unit)
   become: true
@@ -130,12 +135,14 @@
     fi
   changed_when: false
 
-- name: 5. Delete dedicated Network ACL
+- name: 5. Delete dedicated Network ACLs (claude-dev, Build VM)
   ansible.builtin.shell: |
     set -e
-    if incus network acl show "{{ claude_incus_sandbox_acl_name }}" >/dev/null 2>&1; then
-      incus network acl delete "{{ claude_incus_sandbox_acl_name }}"
-    fi
+    for acl in "{{ claude_incus_sandbox_acl_name }}" "{{ claude_incus_sandbox_build_acl_name }}"; do
+      if incus network acl show "$acl" >/dev/null 2>&1; then
+        incus network acl delete "$acl"
+      fi
+    done
   changed_when: false
 
 - name: 6. Unset Incus daemon upstream proxy settings (optional)

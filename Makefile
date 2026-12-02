@@ -23,7 +23,8 @@
 #
 # Notes:
 #   - Accesses external networks such as pip, Ansible Galaxy, apt, and the Incus image
-#     server (outbound traffic from build-vm is not restricted).
+#     server. When the outbound traffic of build-vm is restricted (the default), these
+#     domains must be in claude_incus_sandbox_build_allowed_domains of the outer environment.
 #   - The integration test changes the state of build-vm itself (Incus, tinyproxy,
 #     firewall, etc.). Afterwards, run make restore-baseline on the host to revert it.
 #   - Integration test targets can only run inside build-vm. The integration test changes
@@ -224,6 +225,8 @@ endif
 ifeq ($(IT_ENVS),2)
 	@bash tests/check_idempotent.sh $(LOG_DIR)/integration-env2-2nd.log
 endif
+	@echo "=== Egress check ($$(date +%T)) ==="
+	@SUDO="$(SUDO)" bash tests/check_egress.sh $(IT_VARS_FILE)
 
 # Show the state of the integration test environment (for debugging; changes nothing)
 IT_CONTAINER := claude-dev

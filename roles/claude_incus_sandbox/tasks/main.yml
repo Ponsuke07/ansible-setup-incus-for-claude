@@ -61,6 +61,26 @@
           claude_incus_sandbox_build_data_io_cache must be none, writeback, or unsafe.
         quiet: true
 
+    # These values are written into the tinyproxy configuration and ssh_config as they are
+    - name: Check the proxy settings of the Build VM and the upstream bypass list
+      ansible.builtin.assert:
+        that:
+          - claude_incus_sandbox_build_connect_ports | length > 0
+          - claude_incus_sandbox_build_connect_ports | map('string') | select('match', '^[0-9]+$') | list | length
+            == claude_incus_sandbox_build_connect_ports | length
+          - claude_incus_sandbox_build_connect_ports | map('int') | select('ge', 1) | select('le', 65535) | list | length
+            == claude_incus_sandbox_build_connect_ports | length
+          - claude_incus_sandbox_upstream_bypass_domains | select('match', '^[A-Za-z0-9.-]+$') | list | length
+            == claude_incus_sandbox_upstream_bypass_domains | length
+          - claude_incus_sandbox_build_ssh_via_proxy_hosts | select('match', '^[A-Za-z0-9.*?-]+$') | list | length
+            == claude_incus_sandbox_build_ssh_via_proxy_hosts | length
+        fail_msg: >-
+          claude_incus_sandbox_build_connect_ports must be a non-empty list of port numbers (1-65535);
+          claude_incus_sandbox_upstream_bypass_domains must hold domain names (letters, digits, "." and "-");
+          claude_incus_sandbox_build_ssh_via_proxy_hosts must hold ssh_config Host patterns
+          (letters, digits, ".", "-", "*" and "?").
+        quiet: true
+
     # Stop if the workspace mount source of existing instances differs from project_src.
     # Running with a changed project_src would silently switch the mount source to another
     # directory, making the contents of /workspace appear to have vanished

@@ -3,14 +3,14 @@
 An Ansible playbook that builds a sandbox for Claude Code: Claude Code runs in an isolated Incus container, and builds are delegated to a separate VM.
 
 - **claude-dev** (unprivileged container): runs Claude Code. Its only outbound traffic is to allowed domains through tinyproxy on the host. `sudo` is not available.
-- **build-vm** (VM): on `ssh builder`, runs only allowed builds as the regular user `builder`. By default builder cannot use sudo, so builds cannot change build-vm itself (`claude_incus_sandbox_build_sudo` allows it). build-vm can run another OS than claude-dev (`claude_incus_sandbox_build_image_alias`).
+- **build-vm** (VM): on `ssh builder`, runs only allowed builds as the regular user `builder`. By default its outbound traffic, too, reaches only allowed domains, through a second tinyproxy (`claude_incus_sandbox_build_allowed_domains`). By default builder cannot use sudo, so builds cannot change build-vm itself (`claude_incus_sandbox_build_sudo` allows it). build-vm can run another OS than claude-dev (`claude_incus_sandbox_build_image_alias`).
 - Both instances mount the same host directory as `/workspace`.
 
 ## Architecture
 
 ```
 Host
-├── tinyproxy (one per environment; listens on the claude bridge gateway :8888)
+├── tinyproxy (two per environment; on the claude / build bridge gateways :8888)
 │     rejects everything but the allowed domains ──► (upstream proxy) ──► Internet
 │
 ├── incusbr-sbx-cld ── claude-dev (unprivileged container)
@@ -19,7 +19,9 @@ Host
 │       └─ allowed: build-vm :22 (ssh builder → ForceCommand runs builds only)
 │
 ├── incusbr-sbx-bld ── build-vm (VM)
-│     outbound through NAT (unrestricted)
+│     Network ACL: egress rejected by default (claude_incus_sandbox_build_restrict_egress)
+│       └─ allowed: tinyproxy :8888 (build allowlist)
+│     DNS of both bridges: local names only (no forwarding to external resolvers)
 │
 └── claude_incus_sandbox_project_src ──► mounted at /workspace in both instances
 ```
@@ -62,6 +64,7 @@ ansible-playbook -i inventory.yml site.yml --tags teardown -e claude_incus_sandb
 | The two dedicated bridges and the Network ACL | Deleted |
 | UFW rules (with the comment `claude_incus_sandbox_fw_comment`) | Deleted |
 | Rules in the iptables DOCKER-USER chain, and the systemd unit / script that reapplies them | Deleted |
+| The Network ACL of the build bridge and the Build VM tinyproxy (`claude-sandbox-tinyproxy@<Incus project>-build`) | Deleted |
 | tinyproxy, and the per-environment tinyproxy (systemd unit `claude-sandbox-tinyproxy@<Incus project>`; configuration and allowlist in `/etc/tinyproxy/claude-sandbox/`) | The environment's tinyproxy is stopped and disabled, and its configuration and allowlist are deleted. **The package and the unit template (`/etc/systemd/system/claude-sandbox-tinyproxy@.service`) remain** |
 | The package's default `tinyproxy.service` is stopped and disabled (its port would clash with the per-environment tinyproxy) | **Not reverted** |
 | Incus daemon proxy settings (`core.proxy_*`, when `claude_incus_sandbox_upstream_proxy` is set) | **Not reverted by default**. With `-e claude_incus_sandbox_teardown_unset_daemon_proxy=true` they are unset (previous values are not restored) |
@@ -252,7 +255,7 @@ With this repository under `claude_incus_sandbox_project_src` (`/workspace/ansib
 | `make lint` | `yamllint`, `ansible-lint`, and the template syntax check (`make templates`) |
 | `make templates` | Parse `roles/*/templates/*.j2` with Jinja2 (ansible-lint does not check template contents) |
 | `make syntax` | `ansible-playbook --syntax-check` |
-| `make integration` | Install Incus in build-vm, build one environment (`tests/integration_vars.yml`) with the playbook, run it again, and check that nothing is changed or failed (idempotency). With `make integration IT_ENVS=2` it also builds a second environment (`tests/integration_env2.yml` on top of the first) and checks that it does not change the first one (two nested VMs) |
+| `make integration` | Install Incus in build-vm, build one environment (`tests/integration_vars.yml`) with the playbook, run it again, check that nothing is changed or failed (idempotency), and check the egress restrictions of the nested environment (`tests/check_egress.sh`: no direct connection from build-vm, allowed / refused domains through its tinyproxy, no resolution of external names, permissions of the tinyproxy configuration). With `make integration IT_ENVS=2` it also builds a second environment (`tests/integration_env2.yml` on top of the first) and checks that it does not change the first one (two nested VMs) |
 | `make integration-teardown` | Tear down the environments created by the integration test |
 | `make restore-baseline` | **Run on the host.** Restore build-vm to the `clean-baseline` snapshot and wait for sshd (refuses to run inside build-vm) |
 | `make integration-status` | Show the state of the integration test environment (for investigation) |
@@ -263,6 +266,18 @@ Pass the targets as arguments, e.g. `ssh builder ansible-setup-incus-for-claude 
 Notes:
 
 - The tests download tools and dependencies from pip, Ansible Galaxy, apt, and the Incus image server, so build-vm accesses external networks.
+- When the outbound traffic of build-vm is restricted (the default), the environment that runs the tests needs these domains in `claude_incus_sandbox_build_allowed_domains`, in addition to the apt repositories (Ubuntu / Debian):
+
+  ```yaml
+  - '^pypi\.org$'                       # pip
+  - '^files\.pythonhosted\.org$'
+  - '^galaxy\.ansible\.com$'             # Ansible Galaxy (API)
+  - '^ansible-galaxy-ng\.s3\.dualstack\.us-east-1\.amazonaws\.com$'  # Ansible Galaxy (collection tarballs)
+  - '^(.*\.)?images\.linuxcontainers\.org$'  # Incus images and their mirrors
+  - '^deb\.nodesource\.com$'             # Node.js and Claude Code in the nested claude-dev
+  - '^registry\.npmjs\.org$'
+  ```
+
 - The integration test runs `sudo` in build-vm, so it needs `claude_incus_sandbox_build_sudo: true` in the environment that runs it.
 - To leave no root-owned files in `/workspace`, the tests copy the source to `/var/tmp/ansible-test/src` and run there. Logs are kept in `/var/tmp/ansible-test/logs`. The playbook runs with the `ansible.posix.profile_tasks` callback, so the logs show the duration of each task.
 - The integration test creates a VM with the playbook, so build-vm needs nested virtualization (`/dev/kvm`).
@@ -283,6 +298,13 @@ The defaults are in `roles/claude_incus_sandbox/defaults/main.yml`. Override the
 | `claude_incus_sandbox_upstream_proxy` | `""` | Upstream HTTP proxy. Direct connection if empty |
 | `claude_incus_sandbox_custom_ca_cert_src` | `""` | CA certificate of a TLS-intercepting proxy (path on the host) |
 | `claude_incus_sandbox_allowed_domains` | Anthropic, GitHub, npm, NodeSource, Ubuntu | Regular expressions of the FQDNs claude-dev may connect to |
+| `claude_incus_sandbox_build_restrict_egress` | `true` | Restrict the outbound traffic of build-vm to `claude_incus_sandbox_build_allowed_domains` (Network ACL on the build bridge and a dedicated tinyproxy). `false`: unrestricted through NAT |
+| `claude_incus_sandbox_build_allowed_domains` | Ubuntu, Debian | Regular expressions of the FQDNs build-vm may connect to (HTTP, and HTTPS on port 443 only). Add what the builds download (e.g. `pypi.org`, `files.pythonhosted.org`, `galaxy.ansible.com`) |
+| `claude_incus_sandbox_build_connect_ports` | `[443]` | Ports build-vm may open tunnels to (HTTP CONNECT) through its tinyproxy: HTTPS, and the SSH ports of `claude_incus_sandbox_build_ssh_via_proxy_hosts` (e.g. `22`, `29418`). Plain HTTP works on any port |
+| `claude_incus_sandbox_build_ssh_via_proxy_hosts` | `[]` | ssh_config Host patterns (e.g. `*.corp.example`) that SSH in build-vm, such as `git clone` over SSH, reaches through its tinyproxy (`ProxyCommand nc -X connect`). The names must also be in `claude_incus_sandbox_build_allowed_domains` |
+| `claude_incus_sandbox_upstream_bypass_domains` | `[]` | Domains the host tinyproxy instances connect to directly instead of through the upstream proxy (tinyproxy `upstream none`), e.g. `.corp.example` for internal servers. The host must resolve and reach them. Add them to the allowlists too |
+| `claude_incus_sandbox_build_acl_name` | `<claude_incus_sandbox_acl_name>-build` | Name of the Network ACL of the build bridge |
+| `claude_incus_sandbox_dns_local_only` | `true` | The dnsmasq of the bridges resolves only local names (the build bridge only when its egress is restricted) |
 | `claude_incus_sandbox_allow_workspace_switch` | `false` | When the workspace mount source of existing instances differs from `claude_incus_sandbox_project_src`, `false` stops with an error. Set `true` only to switch the mount source on purpose |
 | `claude_incus_sandbox_host_uid` | `""` (detected) | UID of the dev / builder users. If empty, the owner UID of `claude_incus_sandbox_project_src` |
 | `claude_incus_sandbox_claude_language` | `""` | Response language of Claude Code (`language` in `~/.claude/settings.json` in claude-dev), e.g. `japanese`. Not set if empty |
@@ -305,10 +327,33 @@ The defaults are in `roles/claude_incus_sandbox/defaults/main.yml`. Override the
 
 Change the network addresses (`claude_incus_sandbox_*_cidr`, `claude_incus_sandbox_*_gw`, `claude_incus_sandbox_build_vm_ip`) if they overlap existing networks.
 
+### Behind a corporate proxy
+
+Set `claude_incus_sandbox_upstream_proxy` (and `claude_incus_sandbox_custom_ca_cert_src` for a TLS-intercepting proxy). Both tinyproxy instances of the environment forward the allowed requests to the upstream proxy; claude-dev and build-vm never talk to it directly. The tinyproxy configuration files (which hold the upstream proxy URL, including credentials if any) are readable only by root and tinyproxy.
+
+Internal servers that the corporate proxy does not reach (usually in `no_proxy`), reached over HTTP(S) or `git clone` over SSH from build-vm:
+
+```yaml
+claude_incus_sandbox_upstream_bypass_domains:
+  - ".corp.example"                    # tinyproxy connects to these directly, not through the upstream proxy
+claude_incus_sandbox_build_allowed_domains:
+  # ... the Internet domains builds need ...
+  - '^(.*\.)?corp\.example$'           # allow the internal servers
+claude_incus_sandbox_build_connect_ports: [443, 22]   # add 29418 for Gerrit, etc.
+claude_incus_sandbox_build_ssh_via_proxy_hosts:
+  - "*.corp.example"                   # SSH goes through the build-vm tinyproxy (nc -X connect)
+```
+
+- The host resolves the internal names and connects to them, so the host needs the internal DNS and routes. build-vm and claude-dev do not resolve them.
+- SSH keys and host keys for the internal git servers are set up in build-vm by the user (e.g. a read-only deploy key for builder). Do not give claude-dev keys that can push.
+- `ConnectPort` applies to every allowed domain, so adding 22 also lets build-vm open SSH tunnels to the other allowed domains (the upstream proxy may still refuse them).
+
 ## Security model and limitations
 
 - **claude-dev**: outbound traffic is rejected by default with an Incus Network ACL. Only SSH to build-vm and tinyproxy on the host are allowed, and tinyproxy rejects connections to anything but `claude_incus_sandbox_allowed_domains`. The Claude Code sandbox (bubblewrap) is enabled as well.
-- **build-vm traffic is not restricted**: build-vm reaches the Internet freely through NAT and runs the `Makefile` etc. in `/workspace` as builder. In environments with `claude_incus_sandbox_build_sudo: true`, a build can also run commands as root. So Claude could technically communicate with the outside through a build it modified. Only the instructions in CLAUDE.md (an operational control) prevent this, so always review changes to builds.
+- **build-vm traffic**: builds run the `Makefile` etc. in `/workspace`, which Claude can change, as builder (and as root with `claude_incus_sandbox_build_sudo: true`). By default (`claude_incus_sandbox_build_restrict_egress: true`) an Incus Network ACL rejects all egress of the build bridge except the Build VM tinyproxy, which allows only `claude_incus_sandbox_build_allowed_domains`, so a modified build cannot send data to arbitrary servers. Keep that list to the download sites builds need, and avoid general-purpose storage domains (`*.amazonaws.com`, `storage.googleapis.com`, etc.), where anyone can upload. Domains refused by the proxy appear in its log (`journalctl -u claude-sandbox-tinyproxy@<Incus project>-build | grep -i filtered`). With `false`, build-vm reaches the Internet freely through NAT, and only CLAUDE.md (an operational control) keeps builds from communicating externally.
+- **DNS**: with `claude_incus_sandbox_dns_local_only: true` (default), the dnsmasq of the bridges answers only local names (`.incus`, `.claude`) and does not forward other queries, so DNS queries cannot carry data out. Clients reach external hosts through tinyproxy, which resolves names on the host.
+- **No push credentials**: do not put credentials that can write to external services (GitHub SSH keys, tokens) into claude-dev. CLAUDE.md tells Claude never to `git push`; review the commits and push them from the host.
 - **Data leaving through allowed domains**: data can be sent to allowed domains such as GitHub. CLAUDE.md forbids it, but it is not a technical restriction.
 - **Owner of build output**: builds run as builder, so files they create in `/workspace` are owned by builder (the same UID as dev in claude-dev). In environments that allow sudo, files a build creates with `sudo` are owned by root, and claude-dev cannot change or delete them.
 

@@ -33,6 +33,17 @@
         proto: tcp
         comment: "{{ claude_incus_sandbox_fw_comment }}"
 
+    - name: Allow build-vm to reach host tinyproxy via UFW (Build VM egress restricted)
+      community.general.ufw:
+        rule: allow
+        direction: in
+        interface: "{{ claude_incus_sandbox_build_bridge }}"
+        to_ip: "{{ claude_incus_sandbox_build_gw }}"
+        to_port: "{{ claude_incus_sandbox_proxy_port }}"
+        proto: tcp
+        comment: "{{ claude_incus_sandbox_fw_comment }}"
+        delete: "{{ not (claude_incus_sandbox_build_restrict_egress | bool) }}"
+
     - name: Allow DNS (UDP/TCP 53) on dedicated bridges via UFW
       community.general.ufw:
         rule: allow

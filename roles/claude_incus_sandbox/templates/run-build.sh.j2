@@ -20,11 +20,15 @@
 # Note: this file is a Jinja template, so never write "#" right after "{"
 # (it would be parsed as a Jinja comment). Check for arguments with ${ARGS[*]} instead.
 set -euo pipefail
-{% if claude_incus_sandbox_upstream_proxy | length > 0 %}
-export HTTP_PROXY="{{ claude_incus_sandbox_upstream_proxy }}"
-export HTTPS_PROXY="{{ claude_incus_sandbox_upstream_proxy }}"
-export http_proxy="{{ claude_incus_sandbox_upstream_proxy }}"
-export https_proxy="{{ claude_incus_sandbox_upstream_proxy }}"
+{% if claude_incus_sandbox_build_restrict_egress | bool %}
+# Outbound traffic of the Build VM is restricted: only the domains allowed for the Build VM
+# can be reached, through the host tinyproxy on the build bridge gateway
+{% endif %}
+{% if _claude_incus_sandbox_build_proxy_url | length > 0 %}
+export HTTP_PROXY="{{ _claude_incus_sandbox_build_proxy_url }}"
+export HTTPS_PROXY="{{ _claude_incus_sandbox_build_proxy_url }}"
+export http_proxy="{{ _claude_incus_sandbox_build_proxy_url }}"
+export https_proxy="{{ _claude_incus_sandbox_build_proxy_url }}"
 export NO_PROXY="localhost,127.0.0.1,.incus"
 export no_proxy="localhost,127.0.0.1,.incus"
 {% endif %}

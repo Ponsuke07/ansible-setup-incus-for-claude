@@ -76,6 +76,39 @@ claude_incus_sandbox_proxy_port: 8888
 claude_incus_sandbox_tinyproxy_service: "claude-sandbox-tinyproxy@{{ claude_incus_sandbox_incus_project }}"
 claude_incus_sandbox_tinyproxy_conf_dir: "/etc/tinyproxy/claude-sandbox"
 
+# Outbound traffic of the Build VM. true (default): the Build VM reaches only the domains in
+# claude_incus_sandbox_build_allowed_domains, through a second tinyproxy instance of this
+# environment (claude-sandbox-tinyproxy@<project>-build, listening on the build bridge
+# gateway); an Incus Network ACL rejects all other egress of the build bridge.
+# Builds can be changed by Claude, so an unrestricted Build VM would let a prompt injection
+# send data anywhere. false: the Build VM reaches the Internet freely through NAT (former behavior).
+claude_incus_sandbox_build_restrict_egress: true
+# FQDN regular expressions the Build VM may connect to (HTTP, and HTTPS on port 443 only).
+# Add what your builds download (e.g. pypi.org, files.pythonhosted.org, galaxy.ansible.com).
+# Avoid general-purpose storage domains (e.g. *.amazonaws.com, storage.googleapis.com):
+# anyone can upload there, so they also work as a way to send data out.
+claude_incus_sandbox_build_allowed_domains:
+  - '^(.*\.)?ubuntu\.com$'
+  - '^(.*\.)?debian\.org$'
+# Ports the Build VM may open tunnels to (HTTP CONNECT) through its tinyproxy. 443 is HTTPS;
+# add the SSH ports of the git servers listed in claude_incus_sandbox_build_ssh_via_proxy_hosts
+# (e.g. 22, or 29418 for Gerrit). Plain HTTP works on any port without this.
+claude_incus_sandbox_build_connect_ports: [443]
+# ssh_config Host patterns (e.g. "git.corp.example", "*.corp.example") that SSH in the Build VM
+# (e.g. git clone over SSH) reaches through the Build VM tinyproxy (ProxyCommand nc -X connect).
+# The host names must also match claude_incus_sandbox_build_allowed_domains, and the ports
+# must be in claude_incus_sandbox_build_connect_ports. Used only when the egress is restricted.
+claude_incus_sandbox_build_ssh_via_proxy_hosts: []
+claude_incus_sandbox_build_acl_name: "{{ claude_incus_sandbox_acl_name }}-build"
+claude_incus_sandbox_build_tinyproxy_service: "claude-sandbox-tinyproxy@{{ claude_incus_sandbox_incus_project }}-build"
+
+# Let the dnsmasq of the dedicated bridges resolve only local names (.incus / .claude) and
+# not forward other queries to the host's resolver. Clients reach external hosts only
+# through tinyproxy, which resolves names on the host, so they do not need external DNS;
+# forwarding would let DNS queries carry data out. The build bridge is restricted only
+# when claude_incus_sandbox_build_restrict_egress is true.
+claude_incus_sandbox_dns_local_only: true
+
 # ssh builder <project> <target...> runs, as the regular builder user,
 #   cd /workspace/<project> && <claude_incus_sandbox_build_tool> <target...>
 # A project is a directory directly under /workspace that contains the targets file below,
@@ -108,6 +141,13 @@ claude_incus_sandbox_build_refresh_snapshot: false
 claude_incus_sandbox_upstream_proxy: ""
 claude_incus_sandbox_upstream_no_proxy: "localhost,127.0.0.1,.incus,{{ claude_incus_sandbox_build_cidr }},{{ claude_incus_sandbox_claude_cidr }}"
 claude_incus_sandbox_custom_ca_cert_src: ""
+# Domains the host tinyproxy instances connect to directly instead of through the upstream
+# proxy, typically internal servers that the corporate proxy does not reach (no_proxy).
+# Use a leading dot for a whole domain (".corp.example") or a host name
+# ("git.corp.example"); see "upstream none" in tinyproxy.conf(5). The host must be able to
+# resolve and reach them. This does not allow them: add them to the allowlists
+# (claude_incus_sandbox_allowed_domains / claude_incus_sandbox_build_allowed_domains) too.
+claude_incus_sandbox_upstream_bypass_domains: []
 
 # Host firewall coexistence settings (UFW / Docker)
 claude_incus_sandbox_manage_host_firewall: true
