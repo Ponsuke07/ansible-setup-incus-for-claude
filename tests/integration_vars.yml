@@ -1,55 +1,56 @@
 ---
-# Override variables for the integration test inside build-vm (used by make integration)
-# build-vm itself is attached to the outer incusbr-sbx-bld (10.10.110.0/24), so the
-# bridges created inside it must use non-overlapping addresses and names.
+# Override variables for the integration test (used by make integration). The test runs
+# inside a VM of the outer sandbox (work-vm, or build-vm of the former layout), which
+# plays the host: the bridges created inside it must not overlap the outer networks.
 #
 # make integration passes this file with `-e @tests/integration_vars.yml`, so these values
 # always take precedence over group_vars/all.yml (production values). To avoid mixing them up,
-# the Incus project, storage pool, and workspace all use values dedicated to the integration test.
+# the Incus project, storage pool, workspace and state directory all use dedicated values.
 # (The Makefile also reads the project and storage pool names from this file)
 
 claude_incus_sandbox_incus_project: "claude-sandbox-it"
 claude_incus_sandbox_storage_pool: "ansible-it"
 claude_incus_sandbox_project_src: "/var/tmp/ansible-test/workspace"
+claude_incus_sandbox_state_dir: "/var/tmp/ansible-test/state/claude-sandbox-it"
+# Created by make with a dummy skill: checks the read-only skills mount
+claude_incus_sandbox_skills_src: "/var/tmp/ansible-test/skills"
 # The workspace is created by make (as root), so its owner is UID 0. Set the UID explicitly instead of detecting it
 claude_incus_sandbox_host_uid: 1000
 
-claude_incus_sandbox_build_bridge: "incusbr-it-bld"
-claude_incus_sandbox_build_cidr: "10.20.110.1/24"
-claude_incus_sandbox_build_gw: "10.20.110.1"
-claude_incus_sandbox_build_vm_ip: "10.20.110.20"
-
-claude_incus_sandbox_claude_bridge: "incusbr-it-cld"
-claude_incus_sandbox_claude_cidr: "10.20.120.1/24"
-claude_incus_sandbox_claude_gw: "10.20.120.1"
-claude_incus_sandbox_claude_subnet: "10.20.120.0/24"
-
-claude_incus_sandbox_acl_name: "claude-egress-acl-it"
+claude_incus_sandbox_work_bridge: "incusbr-it-wrk"
+claude_incus_sandbox_work_cidr: "10.20.130.1/24"
+claude_incus_sandbox_work_vm_ip: "10.20.130.10"
+claude_incus_sandbox_test_bridge: "incusbr-it-tst"
+claude_incus_sandbox_test_cidr: "10.20.140.1/24"
+claude_incus_sandbox_test_vm_ip: "10.20.140.10"
+claude_incus_sandbox_acl_name: "claude-sandbox-acl-it"
 
 # Use smaller resources for testing
-claude_incus_sandbox_claude_cpu: "2"
-claude_incus_sandbox_claude_memory: "2GiB"
-claude_incus_sandbox_build_cpu: "2"
-claude_incus_sandbox_build_memory: "2GiB"
-claude_incus_sandbox_build_disk_size: "10GiB"
+claude_incus_sandbox_work_cpu: "2"
+claude_incus_sandbox_work_memory: "3GiB"
+claude_incus_sandbox_work_disk_size: "15GiB"
+claude_incus_sandbox_test_cpu: "1"
+claude_incus_sandbox_test_memory: "1GiB"
+claude_incus_sandbox_test_disk_size: "8GiB"
 # Build data disk: created, formatted and mounted in environment 1;
 # environment 2 (integration_env2.yml) runs without it
-claude_incus_sandbox_build_data_size: "1GiB"
+claude_incus_sandbox_work_data_size: "1GiB"
 
-# Snapshots on the dir storage pool are full copies of the VM disk; skip them to save
-# space inside build-vm
-claude_incus_sandbox_build_snapshot: false
+# Snapshots on the dir storage pool are full copies of the VM disk; skip the baseline of
+# work-vm to save space (the clean snapshot of test-vm is always taken)
+claude_incus_sandbox_work_snapshot: false
 
-# Exercise the default (no sudo for builder) inside the integration environments;
-# group_vars/all.yml enables it for the outer build-vm that runs this test
-claude_incus_sandbox_build_sudo: false
+# A USB device that does not exist: usb-list, attach-usb and detach-usb work on the
+# configuration only; any other device is refused
+claude_incus_sandbox_test_usb_devices:
+  - {vid: "ffff", pid: "0001", name: "test device (absent)"}
 
 # Exercise the settings for internal servers (nothing in the test connects to them):
-# SSH of the nested build VM through its tinyproxy, and an extra CONNECT port.
-# claude_incus_sandbox_upstream_bypass_domains is rendered only with an upstream proxy,
-# which the test has when the outer build-vm restricts its egress (HTTPS_PROXY is set).
-claude_incus_sandbox_build_connect_ports: [443, 22]
-claude_incus_sandbox_build_ssh_via_proxy_hosts:
+# SSH through tinyproxy, an extra CONNECT port, and a host the upstream proxy is bypassed for
+# (rendered only with an upstream proxy, which the test has when the outer VM's egress
+# goes through a proxy)
+claude_incus_sandbox_connect_ports: [443, 22]
+claude_incus_sandbox_ssh_via_proxy_hosts:
   - "*.example.invalid"
 claude_incus_sandbox_upstream_bypass_domains:
   - ".example.invalid"

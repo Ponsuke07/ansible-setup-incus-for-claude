@@ -1,0 +1,206 @@
+---
+# Incus cannot shrink a disk. Stop with an explanation instead of the raw Incus error when
+# the root disk size was lowered for an existing instance.
+- name: Refuse to shrink the root disk of an existing instance
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_incus_sandbox_incus_project }}"
+    VM="{{ item.vm }}"
+    WANT="{{ item.size }}"
+    to_bytes() {
+      case "$1" in
+        *iB) numfmt --from=iec-i "${1%B}" ;;
+        *B) numfmt --from=si "${1%B}" ;;
+        *) numfmt --from=si "$1" ;;
+      esac
+    }
+    if ! incus project show "$P" >/dev/null 2>&1 || ! incus --project "$P" info "$VM" >/dev/null 2>&1; then
+      exit 0
+    fi
+    CUR=$(incus --project "$P" config device get "$VM" root size 2>/dev/null || true)
+    if [ -n "$CUR" ] && [ "$(to_bytes "$WANT")" -lt "$(to_bytes "$CUR")" ]; then
+      echo "The root disk of $VM is $CUR; {{ item.var }} ($WANT) is smaller." >&2
+      echo "Incus cannot shrink a disk. To use a smaller root disk, delete $VM" >&2
+      echo "(incus --project $P delete --force $VM) and run the playbook again;" >&2
+      echo "otherwise set {{ item.var }} to $CUR or more." >&2
+      exit 1
+    fi
+  args:
+    executable: /bin/bash
+  loop:
+    - { vm: "{{ claude_incus_sandbox_work_vm }}", size: "{{ claude_incus_sandbox_work_disk_size }}", var: claude_incus_sandbox_work_disk_size }
+    - { vm: "{{ claude_incus_sandbox_test_vm }}", size: "{{ claude_incus_sandbox_test_disk_size }}", var: claude_incus_sandbox_test_disk_size }
+  loop_control:
+    label: "{{ item.vm }}"
+  changed_when: false
+
+- name: Create or grow the build data volume of work-vm
+  when: claude_incus_sandbox_work_data_size | string | length > 0
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_incus_sandbox_incus_project }}"
+    POOL="{{ claude_incus_sandbox_work_data_pool }}"
+    VOL="{{ claude_incus_sandbox_work_data_volume }}"
+    WANT="{{ claude_incus_sandbox_work_data_size }}"
+    to_bytes() {
+      case "$1" in
+        *iB) numfmt --from=iec-i "${1%B}" ;;
+        *B) numfmt --from=si "${1%B}" ;;
+        *) numfmt --from=si "$1" ;;
+      esac
+    }
+    if ! incus --project "$P" storage volume show "$POOL" "custom/$VOL" >/dev/null 2>&1; then
+      incus --project "$P" storage volume create "$POOL" "$VOL" --type=block size="$WANT"
+      echo CHANGED
+      exit 0
+    fi
+    CTYPE=$(incus --project "$P" storage volume show "$POOL" "custom/$VOL" | sed -n 's/^content_type: *//p')
+    if [ "$CTYPE" != "block" ]; then
+      echo "Storage volume $VOL in pool $POOL exists but is not a block volume (content_type: $CTYPE)." >&2
+      exit 1
+    fi
+    CUR=$(incus --project "$P" storage volume get "$POOL" "custom/$VOL" size)
+    if [ "$(to_bytes "$WANT")" -lt "$(to_bytes "$CUR")" ]; then
+      echo "The build data volume $VOL is $CUR; claude_incus_sandbox_work_data_size ($WANT) is smaller." >&2
+      echo "Incus cannot shrink a volume. Set claude_incus_sandbox_work_data_size to $CUR or more." >&2
+      exit 1
+    elif [ "$(to_bytes "$WANT")" -gt "$(to_bytes "$CUR")" ]; then
+      if ! incus --project "$P" storage volume set "$POOL" "custom/$VOL" size="$WANT"; then
+        echo "Growing $VOL failed. If the storage driver cannot grow a volume in use, stop" >&2
+        echo "work-vm (incus --project $P stop {{ claude_incus_sandbox_work_vm }}) and run the playbook again." >&2
+        exit 1
+      fi
+      echo CHANGED
+    fi
+  args:
+    executable: /bin/bash
+  register: _claude_incus_sandbox_work_data_volume
+  changed_when: "'CHANGED' in _claude_incus_sandbox_work_data_volume.stdout"
+
+# Disk devices from the host (virtiofs):
+# - /workspace: the sources (read-write)
+# - /home/dev/.claude: Claude's state (login, memory); outside the VM, so restoring the
+#   snapshot of work-vm keeps it, and the user can review the memory on the host
+# - /etc/claude-code: managed settings and CLAUDE.md, read-only (enforced by the host)
+# - /home/dev/.claude/skills: reviewed skills, read-only (optional)
+- name: Create work-vm
+  community.general.lxd_container:
+    url: "{{ claude_incus_sandbox_incus_socket }}"
+    project: "{{ claude_incus_sandbox_incus_project }}"
+    name: "{{ claude_incus_sandbox_work_vm }}"
+    type: virtual-machine
+    state: started
+    source:
+      type: image
+      mode: pull
+      server: https://images.linuxcontainers.org
+      protocol: simplestreams
+      alias: "{{ claude_incus_sandbox_image_alias }}"
+    config: >-
+      {{ {'limits.cpu': claude_incus_sandbox_work_cpu | string,
+          'limits.memory': claude_incus_sandbox_work_memory | string}
+         | combine(claude_incus_sandbox_work_extra_config) }}
+    # The build data disk (device "workdata") appears inside the VM as
+    # /dev/disk/by-id/*incus_workdata (04_work_vm.yml formats and mounts it)
+    devices: >-
+      {{ _claude_incus_sandbox_work_vm_devices
+         | combine(_claude_incus_sandbox_work_data_device
+                   if (claude_incus_sandbox_work_data_size | string | length > 0) else {})
+         | combine(_claude_incus_sandbox_skills_device
+                   if (claude_incus_sandbox_skills_src | length > 0) else {}) }}
+  vars:
+    _claude_incus_sandbox_work_vm_devices:
+      eth0:
+        type: nic
+        network: "{{ claude_incus_sandbox_work_bridge }}"
+        ipv4.address: "{{ claude_incus_sandbox_work_vm_ip }}"
+      # Root disk with the configured size. It must be part of this definition: a root
+      # device added outside of it would be removed again on the next run.
+      root:
+        type: disk
+        path: /
+        pool: "{{ claude_incus_sandbox_storage_pool }}"
+        size: "{{ claude_incus_sandbox_work_disk_size }}"
+      workspace:
+        type: disk
+        source: "{{ claude_incus_sandbox_project_src }}"
+        path: /workspace
+      claude-home:
+        type: disk
+        source: "{{ claude_incus_sandbox_state_dir }}/claude-home"
+        path: /home/dev/.claude
+      claude-code:
+        type: disk
+        source: "{{ claude_incus_sandbox_state_dir }}/claude-code"
+        path: /etc/claude-code
+        readonly: "true"
+    _claude_incus_sandbox_work_data_device:
+      workdata:
+        type: disk
+        pool: "{{ claude_incus_sandbox_work_data_pool }}"
+        source: "{{ claude_incus_sandbox_work_data_volume }}"
+        io.cache: "{{ claude_incus_sandbox_work_data_io_cache }}"
+    _claude_incus_sandbox_skills_device:
+      skills:
+        type: disk
+        source: "{{ claude_incus_sandbox_skills_src }}"
+        path: /home/dev/.claude/skills
+        readonly: "true"
+
+# test-vm is provisioned once (packages through the allowlist) while it is on the work
+# bridge, then 05_test_vm.yml moves it to the test bridge, which has no egress, and takes
+# the "clean" snapshot. The snapshot marks a provisioned test-vm.
+- name: Check whether test-vm is provisioned (has its clean snapshot)
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_incus_sandbox_incus_project }}"
+    VM="{{ claude_incus_sandbox_test_vm }}"
+    if incus --project "$P" info "$VM" >/dev/null 2>&1; then
+      incus --project "$P" list -c ns -f csv | awk -F, -v n="$VM" '$1 == n { print "state=" $2 }'
+      if incus --project "$P" snapshot list "$VM" -f csv | grep '^clean,' >/dev/null; then
+        echo provisioned
+      fi
+    fi
+  args:
+    executable: /bin/bash
+  register: _claude_incus_sandbox_test_state
+  changed_when: false
+
+- name: Set whether test-vm still needs its first provisioning
+  ansible.builtin.set_fact:
+    _claude_incus_sandbox_test_bootstrap: "{{ 'provisioned' not in _claude_incus_sandbox_test_state.stdout }}"
+
+# A provisioned test-vm is normally stopped (it runs only while a test needs it): the
+# playbook keeps its current state (it neither starts it nor stops a running test).
+- name: Create test-vm
+  community.general.lxd_container:
+    url: "{{ claude_incus_sandbox_incus_socket }}"
+    project: "{{ claude_incus_sandbox_incus_project }}"
+    name: "{{ claude_incus_sandbox_test_vm }}"
+    type: virtual-machine
+    state: >-
+      {{ 'started' if (_claude_incus_sandbox_test_bootstrap
+                       or 'state=RUNNING' in _claude_incus_sandbox_test_state.stdout) else 'stopped' }}
+    source:
+      type: image
+      mode: pull
+      server: https://images.linuxcontainers.org
+      protocol: simplestreams
+      alias: "{{ claude_incus_sandbox_test_image_alias }}"
+    # Self-built kernels are not signed
+    config: >-
+      {{ {'limits.cpu': claude_incus_sandbox_test_cpu | string,
+          'limits.memory': claude_incus_sandbox_test_memory | string,
+          'security.secureboot': 'false'}
+         | combine(claude_incus_sandbox_test_extra_config) }}
+    devices:
+      eth0: >-
+        {{ {'type': 'nic', 'network': claude_incus_sandbox_work_bridge}
+           if _claude_incus_sandbox_test_bootstrap else
+           {'type': 'nic', 'network': claude_incus_sandbox_test_bridge,
+            'ipv4.address': claude_incus_sandbox_test_vm_ip} }}
+      root:
+        type: disk
+        path: /
+        pool: "{{ claude_incus_sandbox_storage_pool }}"
+        size: "{{ claude_incus_sandbox_test_disk_size }}"

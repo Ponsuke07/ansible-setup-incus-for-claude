@@ -1,16 +1,16 @@
-# Managed by Ansible (tinyproxy {{ item.name }} for the Claude sandbox {{ claude_incus_sandbox_incus_project }})
+# Managed by Ansible (tinyproxy of the Claude sandbox {{ claude_incus_sandbox_incus_project }}, for {{ claude_incus_sandbox_work_vm }})
 User tinyproxy
 Group tinyproxy
 Port {{ claude_incus_sandbox_proxy_port }}
-Listen {{ item.listen }}
+Listen {{ _claude_incus_sandbox_work_gw }}
 Timeout 600
-Allow {{ item.allow }}
-Filter "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ item.name }}.filter"
+Allow {{ _claude_incus_sandbox_work_subnet }}
+Filter "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}.filter"
 FilterURLs Off
 FilterExtended On
 FilterDefaultDeny Yes
-# Ports that CONNECT (HTTPS, and SSH tunnels of the Build VM) may reach
-{% for port in item.connect_ports %}
+# Ports that CONNECT (HTTPS, and SSH tunnels to the hosts in claude_incus_sandbox_ssh_via_proxy_hosts) may reach
+{% for port in claude_incus_sandbox_connect_ports %}
 ConnectPort {{ port }}
 {% endfor %}
 

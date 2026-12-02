@@ -1,4 +1,5 @@
 ---
+# work-vm reaches test-vm through the host (routed between the two bridges)
 - name: Ensure IPv4 packet forwarding is enabled in kernel
   become: true
   ansible.posix.sysctl:
@@ -23,26 +24,18 @@
   become: true
   when: _claude_incus_sandbox_ufw_active.rc == 0
   block:
-    - name: Allow claude-dev to reach host tinyproxy via UFW
+    - name: Allow work-vm to reach the host tinyproxy and the dedicated sshd via UFW
       community.general.ufw:
         rule: allow
         direction: in
-        interface: "{{ claude_incus_sandbox_claude_bridge }}"
-        to_ip: "{{ claude_incus_sandbox_claude_gw }}"
-        to_port: "{{ claude_incus_sandbox_proxy_port }}"
+        interface: "{{ claude_incus_sandbox_work_bridge }}"
+        to_ip: "{{ _claude_incus_sandbox_work_gw }}"
+        to_port: "{{ item }}"
         proto: tcp
         comment: "{{ claude_incus_sandbox_fw_comment }}"
-
-    - name: Allow build-vm to reach host tinyproxy via UFW (Build VM egress restricted)
-      community.general.ufw:
-        rule: allow
-        direction: in
-        interface: "{{ claude_incus_sandbox_build_bridge }}"
-        to_ip: "{{ claude_incus_sandbox_build_gw }}"
-        to_port: "{{ claude_incus_sandbox_proxy_port }}"
-        proto: tcp
-        comment: "{{ claude_incus_sandbox_fw_comment }}"
-        delete: "{{ not (claude_incus_sandbox_build_restrict_egress | bool) }}"
+      loop:
+        - "{{ claude_incus_sandbox_proxy_port | string }}"
+        - "{{ claude_incus_sandbox_sshd_port | string }}"
 
     - name: Allow DNS (UDP/TCP 53) on dedicated bridges via UFW
       community.general.ufw:
@@ -52,8 +45,8 @@
         to_port: "53"
         comment: "{{ claude_incus_sandbox_fw_comment }}"
       loop:
-        - "{{ claude_incus_sandbox_claude_bridge }}"
-        - "{{ claude_incus_sandbox_build_bridge }}"
+        - "{{ claude_incus_sandbox_work_bridge }}"
+        - "{{ claude_incus_sandbox_test_bridge }}"
 
     - name: Allow DHCP (UDP 67) on dedicated bridges via UFW
       community.general.ufw:
@@ -64,25 +57,19 @@
         proto: udp
         comment: "{{ claude_incus_sandbox_fw_comment }}"
       loop:
-        - "{{ claude_incus_sandbox_claude_bridge }}"
-        - "{{ claude_incus_sandbox_build_bridge }}"
+        - "{{ claude_incus_sandbox_work_bridge }}"
+        - "{{ claude_incus_sandbox_test_bridge }}"
 
-    - name: Allow routed SSH from claude bridge to build-vm via UFW
+    - name: Allow routed SSH from work-vm to test-vm via UFW
       community.general.ufw:
         rule: allow
         route: true
-        interface_in: "{{ claude_incus_sandbox_claude_bridge }}"
-        interface_out: "{{ claude_incus_sandbox_build_bridge }}"
-        to_ip: "{{ claude_incus_sandbox_build_vm_ip }}"
+        interface_in: "{{ claude_incus_sandbox_work_bridge }}"
+        interface_out: "{{ claude_incus_sandbox_test_bridge }}"
+        from_ip: "{{ claude_incus_sandbox_work_vm_ip }}"
+        to_ip: "{{ claude_incus_sandbox_test_vm_ip }}"
         to_port: "22"
         proto: tcp
-        comment: "{{ claude_incus_sandbox_fw_comment }}"
-
-    - name: Allow outbound traffic from build bridge via UFW
-      community.general.ufw:
-        rule: allow
-        route: true
-        interface_in: "{{ claude_incus_sandbox_build_bridge }}"
         comment: "{{ claude_incus_sandbox_fw_comment }}"
 
 - name: Check if iptables DOCKER-USER chain exists (Docker coexistence)
@@ -93,6 +80,8 @@
   failed_when: false
   changed_when: false
 
+# Docker sets the FORWARD policy to DROP; let the routed SSH from work-vm to test-vm and
+# its replies through
 - name: Configure DOCKER-USER chain and persistence (when Docker is present)
   become: true
   when: _claude_incus_sandbox_docker_chain.rc == 0
@@ -107,9 +96,10 @@
           #!/bin/bash
           set -euo pipefail
           COMMENT="{{ claude_incus_sandbox_fw_comment }}"
-          CLD_BR="{{ claude_incus_sandbox_claude_bridge }}"
-          BLD_BR="{{ claude_incus_sandbox_build_bridge }}"
-          BLD_IP="{{ claude_incus_sandbox_build_vm_ip }}"
+          WORK_BR="{{ claude_incus_sandbox_work_bridge }}"
+          TEST_BR="{{ claude_incus_sandbox_test_bridge }}"
+          WORK_IP="{{ claude_incus_sandbox_work_vm_ip }}"
+          TEST_IP="{{ claude_incus_sandbox_test_vm_ip }}"
 
           iptables -nL DOCKER-USER >/dev/null 2>&1 || exit 0
 
@@ -118,13 +108,9 @@
             eval "iptables ${RULE}"
           done
 
-          iptables -I DOCKER-USER 1 -o "${CLD_BR}" -m conntrack --ctstate RELATED,ESTABLISHED \
+          iptables -I DOCKER-USER 1 -i "${TEST_BR}" -o "${WORK_BR}" -m conntrack --ctstate RELATED,ESTABLISHED \
             -m comment --comment "${COMMENT}" -j ACCEPT
-          iptables -I DOCKER-USER 1 -o "${BLD_BR}" -m conntrack --ctstate RELATED,ESTABLISHED \
-            -m comment --comment "${COMMENT}" -j ACCEPT
-          iptables -I DOCKER-USER 1 -i "${BLD_BR}" ! -o "${CLD_BR}" \
-            -m comment --comment "${COMMENT}" -j ACCEPT
-          iptables -I DOCKER-USER 1 -i "${CLD_BR}" -o "${BLD_BR}" -d "${BLD_IP}" -p tcp --dport 22 \
+          iptables -I DOCKER-USER 1 -i "${WORK_BR}" -o "${TEST_BR}" -s "${WORK_IP}" -d "${TEST_IP}" -p tcp --dport 22 \
             -m comment --comment "${COMMENT}" -j ACCEPT
 
     - name: Apply DOCKER-USER rules immediately

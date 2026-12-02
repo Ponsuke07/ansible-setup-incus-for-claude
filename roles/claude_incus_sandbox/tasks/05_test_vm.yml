@@ -1,0 +1,163 @@
+---
+# First provisioning of test-vm (only while it has no "clean" snapshot): it is on the work
+# bridge, so apt works through tinyproxy. Afterwards it moves to the test bridge (no egress)
+# and the snapshot is taken; later runs do not start or change test-vm.
+- name: Provision test-vm (first run only)
+  when: _claude_incus_sandbox_test_bootstrap | bool
+  block:
+    - name: Wait for the Incus agent of test-vm
+      ansible.builtin.shell: |
+        for i in $(seq 1 90); do
+          incus --project {{ claude_incus_sandbox_incus_project }} exec {{ claude_incus_sandbox_test_vm }} -- true >/dev/null 2>&1 && exit 0
+          sleep 2
+        done
+        exit 1
+      changed_when: false
+
+    - name: Configure test-vm
+      delegate_to: "{{ claude_incus_sandbox_test_vm }}"
+      block:
+        - name: Bootstrap test-vm (apt proxy, python3) and wait for Ansible
+          ansible.builtin.import_tasks: _bootstrap_instance.yml
+          vars:
+            _claude_incus_sandbox_bootstrap_apt_proxy: "{{ _claude_incus_sandbox_proxy_url }}"
+
+        - name: Install the SSH server and sudo in test-vm
+          ansible.builtin.apt:
+            name:
+              - openssh-server
+              - sudo
+              - ca-certificates
+            state: present
+            update_cache: true
+
+        - name: Create dev in test-vm
+          ansible.builtin.user:
+            name: dev
+            shell: /bin/bash
+            create_home: true
+            # "*": public key login works, password login does not
+            password: "*"
+
+        - name: Let dev use sudo without a password in test-vm
+          ansible.builtin.copy:
+            dest: /etc/sudoers.d/dev
+            mode: "0440"
+            validate: "visudo -cf %s"
+            content: |
+              dev ALL=(ALL:ALL) NOPASSWD: ALL
+
+        - name: Authorize the SSH key of work-vm in test-vm
+          ansible.posix.authorized_key:
+            user: dev
+            state: present
+            key: "{{ _claude_incus_sandbox_work_key.public_key }} {{ _claude_incus_sandbox_work_key.comment }}"
+
+        - name: Ensure the SSH server of test-vm is enabled
+          ansible.builtin.systemd:
+            name: ssh
+            state: started
+            enabled: true
+
+        # test-vm has no egress after this; packages come from work-vm (apt-get download, scp)
+        - name: Remove the apt proxy of test-vm
+          ansible.builtin.file:
+            path: /etc/apt/apt.conf.d/99proxy
+            state: absent
+
+        - name: Read the SSH host keys of test-vm
+          ansible.builtin.shell: cat /etc/ssh/ssh_host_*_key.pub
+          register: _claude_incus_sandbox_test_hostkeys
+          changed_when: false
+
+    - name: Keep the SSH host keys of test-vm on the host
+      become: true
+      ansible.builtin.copy:
+        dest: "{{ claude_incus_sandbox_state_dir }}/test/ssh_host_keys.pub"
+        mode: "0644"
+        content: "{{ _claude_incus_sandbox_test_hostkeys.stdout }}\n"
+
+    - name: Move test-vm to the test bridge (no egress) and take the clean snapshot
+      ansible.builtin.shell: |
+        set -eo pipefail
+        P="{{ claude_incus_sandbox_incus_project }}"
+        VM="{{ claude_incus_sandbox_test_vm }}"
+        incus --project "$P" exec "$VM" -- sync
+        incus --project "$P" stop "$VM" --timeout 60 || incus --project "$P" stop "$VM" --force
+        incus --project "$P" config device set "$VM" eth0 network="{{ claude_incus_sandbox_test_bridge }}"
+        incus --project "$P" config device set "$VM" eth0 ipv4.address="{{ claude_incus_sandbox_test_vm_ip }}"
+        incus --project "$P" snapshot create "$VM" clean
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+- name: Read the SSH host keys of test-vm
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ claude_incus_sandbox_state_dir }}/test/ssh_host_keys.pub"
+  register: _claude_incus_sandbox_test_hostkeys_file
+
+# Both host keys are pinned for dev@work-vm: the dedicated sshd of the host (ssh testctl /
+# hostdiag, alias claude-sandbox-host) and test-vm (alias <test-vm>)
+- name: Pin the host keys for dev in work-vm
+  delegate_to: "{{ claude_incus_sandbox_work_vm }}"
+  ansible.builtin.copy:
+    dest: /home/dev/.ssh/known_hosts_sandbox
+    owner: dev
+    group: dev
+    mode: "0644"
+    content: |
+      claude-sandbox-host {{ (_claude_incus_sandbox_host_files.results[1].content | b64decode).split()[:2] | join(' ') }}
+      {% for line in (_claude_incus_sandbox_test_hostkeys_file.content | b64decode).splitlines() if line | trim | length > 0 %}
+      {{ claude_incus_sandbox_test_vm }} {{ line.split()[:2] | join(' ') }}
+      {% endfor %}
+  register: _claude_incus_sandbox_work_known_hosts
+
+# Each key runs only its command; "restrict" turns off forwarding, TTY and the like.
+# The project is part of the forced command, so work-vm cannot pick another environment.
+- name: Authorize the SSH key of work-vm for testctl and hostdiag on the host
+  become: true
+  ansible.builtin.copy:
+    dest: "/etc/ssh/claude-sandbox/{{ claude_incus_sandbox_incus_project }}/authorized_keys/{{ item.user }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      command="{{ item.command }}",restrict {{ _claude_incus_sandbox_work_key.public_key }} {{ _claude_incus_sandbox_work_key.comment }}
+  loop:
+    - user: claude-testctl
+      command: "sudo -n /usr/local/sbin/claude-testctl {{ claude_incus_sandbox_incus_project }}"
+    - user: claude-hostdiag
+      command: "sudo -n /usr/local/sbin/claude-hostdiag"
+  loop_control:
+    label: "{{ item.user }}"
+
+- name: Create (or refresh) the clean-baseline snapshot of work-vm
+  when: claude_incus_sandbox_work_snapshot | bool
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_incus_sandbox_incus_project }}"
+    VM="{{ claude_incus_sandbox_work_vm }}"
+    if incus --project "$P" snapshot list "$VM" -f csv | grep "^clean-baseline," >/dev/null; then
+      {# A changed /etc/fstab, proxy or SSH setting must be in the snapshot, or restoring it would revert them #}
+      {% if (claude_incus_sandbox_work_refresh_snapshot | bool)
+            or ('FSTAB_CHANGED' in (_claude_incus_sandbox_work_data_mount.stdout | default('')))
+            or (_claude_incus_sandbox_work_apt_proxy is changed)
+            or (_claude_incus_sandbox_work_env_proxy is changed)
+            or (_claude_incus_sandbox_work_ssh_proxy is changed)
+            or (_claude_incus_sandbox_work_ssh_proxy_absent is changed)
+            or (_claude_incus_sandbox_work_incus is changed)
+            or (_claude_incus_sandbox_work_known_hosts is changed) %}
+      incus --project "$P" snapshot delete "$VM" clean-baseline
+      {% else %}
+      exit 0
+      {% endif %}
+    fi
+    # The VM is running, so flush recent writes to disk before taking the snapshot
+    incus --project "$P" exec "$VM" -- sync
+    incus --project "$P" snapshot create "$VM" clean-baseline
+    echo CHANGED
+  args:
+    executable: /bin/bash
+  register: _claude_incus_sandbox_snapshot
+  changed_when: "'CHANGED' in _claude_incus_sandbox_snapshot.stdout"

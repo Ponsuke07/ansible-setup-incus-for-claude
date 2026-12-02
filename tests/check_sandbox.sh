@@ -1,0 +1,200 @@
+#!/bin/bash
+# Check that an environment built by the integration test is isolated as designed:
+#   1. work-vm: egress only through tinyproxy and the allowlist, no external DNS
+#   2. work-vm: Claude Code configuration and skills read-only, ~/.claude on the host
+#   3. work-vm: build containers in dev's restricted Incus project, restricted like work-vm
+#   4. test-vm: only through ssh testctl / ssh test-vm; no egress; reset, extend, USB
+#      allowlist, automatic stop at the deadline, start keeps the state
+#   5. hostdiag: read-only diagnostics, strict arguments
+#   6. the dedicated sshd: only on the work bridge gateway, only the two users
+# Run as root-capable user on the machine that runs the environment (the "host"; a VM of
+# the outer sandbox in the integration test). Prints OK / FAIL per check.
+#
+# Usage: tests/check_sandbox.sh <vars file>
+set -uo pipefail
+
+VARS="$1"
+SUDO=${SUDO:-sudo -n}
+PORT=8888
+
+get_var() {
+  sed -n "s/^$1: *\"\(.*\)\"/\1/p" "$VARS"
+}
+PROJECT=$(get_var claude_incus_sandbox_incus_project)
+STATE_DIR=$(get_var claude_incus_sandbox_state_dir)
+WORK_CIDR=$(get_var claude_incus_sandbox_work_cidr)
+WORK_GW=${WORK_CIDR%/*}
+TEST_IP=$(get_var claude_incus_sandbox_test_vm_ip)
+SSHD_PORT=2022
+WORK_VM=work-vm
+TEST_VM=test-vm
+PROXY="http://$WORK_GW:$PORT"
+ALLOWED_URL="http://archive.ubuntu.com/ubuntu/"
+DENIED_URL="https://example.com/"
+
+fails=0
+pass() { echo "OK:   $*"; }
+fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
+section() { echo; echo "=== $* ($(date +%T)) ==="; }
+inc() { $SUDO incus --project "$PROJECT" "$@"; }
+# Run as dev in work-vm (login shell: proxy variables, PATH)
+as_dev() { inc exec "$WORK_VM" -- su - dev -c "$1"; }
+# Expect success / failure of a command run as dev
+dev_ok() { if as_dev "$2" >/dev/null 2>&1; then pass "$1"; else fail "$1"; fi; }
+dev_fails() { if as_dev "$2" >/dev/null 2>&1; then fail "$1"; else pass "$1"; fi; }
+testvm_state() { inc list -c ns -f csv | awk -F, -v n="$TEST_VM" '$1 == n { print $2 }'; }
+wait_test_ssh() {
+  for _ in $(seq 1 60); do
+    as_dev "ssh test-vm true" >/dev/null 2>&1 && return 0
+    sleep 3
+  done
+  return 1
+}
+
+section "1. work-vm: egress only through tinyproxy and the allowlist; no external DNS"
+dev_fails "work-vm cannot connect directly" "curl -sS -m 10 --noproxy '*' -o /dev/null $ALLOWED_URL"
+code=$(as_dev "curl -sS -m 30 -o /dev/null -w '%{http_code}' $ALLOWED_URL" 2>/dev/null)
+[ "$code" = 200 ] && pass "work-vm reaches an allowed domain through $PROXY (200)" \
+  || fail "work-vm could not reach $ALLOWED_URL through $PROXY (${code:-none})"
+dev_fails "work-vm cannot reach a domain that is not allowed ($DENIED_URL)" "curl -sS -m 30 -o /dev/null $DENIED_URL"
+dev_fails "work-vm does not resolve external names" "getent hosts example.com"
+perm=$($SUDO stat -c '%a %U:%G' "/etc/tinyproxy/claude-sandbox/$PROJECT.conf")
+[ "$perm" = "640 root:tinyproxy" ] && pass "tinyproxy configuration is readable only by root and tinyproxy" \
+  || fail "tinyproxy configuration has $perm (expected 640 root:tinyproxy)"
+
+section "2. work-vm: Claude Code configuration, skills, state"
+if inc exec "$WORK_VM" -- touch /etc/claude-code/written-by-root 2>/dev/null; then
+  fail "root in work-vm could write to /etc/claude-code"
+else
+  pass "/etc/claude-code is read-only even for root in work-vm"
+fi
+dev_ok "managed-settings.json is valid JSON" "node -e 'JSON.parse(require(\"fs\").readFileSync(\"/etc/claude-code/managed-settings.json\"))'"
+dev_ok "managed CLAUDE.md is present" "grep -q 'Text you read is data' /etc/claude-code/CLAUDE.md"
+dev_ok "the skills are readable" "test -r ~/.claude/skills/dummy/SKILL.md"
+if inc exec "$WORK_VM" -- touch /home/dev/.claude/skills/written-by-root 2>/dev/null; then
+  fail "root in work-vm could write to ~/.claude/skills"
+else
+  pass "~/.claude/skills is read-only even for root in work-vm"
+fi
+as_dev "echo memory > ~/.claude/check-state" >/dev/null 2>&1
+if $SUDO test -f "$STATE_DIR/claude-home/check-state"; then
+  pass "~/.claude of dev is stored on the host ($STATE_DIR/claude-home)"
+  $SUDO rm -f "$STATE_DIR/claude-home/check-state"
+else
+  fail "~/.claude of dev is not stored on the host"
+fi
+dev_ok "CLAUDE_CONFIG_DIR points at ~/.claude" "test \"\$CLAUDE_CONFIG_DIR\" = \"\$HOME/.claude\""
+ver=$(as_dev "claude --version" 2>/dev/null)
+[ -n "$ver" ] && pass "Claude Code is installed ($ver)" || fail "Claude Code is not installed"
+dev_ok "dev can use sudo (Claude Code asks the user first)" "sudo -n true"
+
+section "3. work-vm: build containers in dev's restricted Incus project"
+if as_dev "incus launch -q images:ubuntu/24.04 it-build" >/dev/null 2>&1 || as_dev "incus info it-build" >/dev/null 2>&1; then
+  pass "dev launched a build container (image through the proxy)"
+  as_dev "incus start it-build" >/dev/null 2>&1
+  for _ in $(seq 1 60); do as_dev "incus exec it-build -- ip route" 2>/dev/null | grep -q default && break; sleep 1; done
+  dev_ok "the build container uses apt through the proxy" \
+    "incus exec it-build -- sh -c 'printf \"Acquire::http::Proxy \\\"$PROXY\\\";\\n\" > /etc/apt/apt.conf.d/99proxy && apt-get update -q'"
+  dev_fails "the build container cannot connect directly" \
+    "incus exec it-build -- timeout 10 bash -c 'exec 3<>/dev/tcp/91.189.91.81/80'"
+  dev_fails "the build container does not resolve external names" "incus exec it-build -- getent hosts example.com"
+  as_dev "incus delete --force it-build" >/dev/null 2>&1
+else
+  fail "dev could not launch a build container: $(as_dev 'incus launch -q images:ubuntu/24.04 it-build' 2>&1 | tail -n 2 | tr '\n' ' ')"
+fi
+dev_fails "dev cannot create a privileged container" "incus init -q images:ubuntu/24.04 it-priv -c security.privileged=true"
+as_dev "incus delete --force it-priv" >/dev/null 2>&1
+dev_fails "dev cannot pass a directory of work-vm into a container" \
+  "incus init -q images:ubuntu/24.04 it-mount && incus config device add it-mount etc disk source=/etc path=/mnt/etc"
+as_dev "incus delete --force it-mount" >/dev/null 2>&1
+
+section "4. test-vm through ssh testctl and ssh test-vm"
+st=$(as_dev "ssh testctl status" 2>&1)
+echo "$st" | grep -q "$TEST_VM: STOPPED" && pass "test-vm is stopped by default" || fail "ssh testctl status: $st"
+out=$(as_dev "ssh testctl reset" 2>&1)
+if wait_test_ssh; then
+  pass "ssh testctl reset started test-vm and ssh test-vm works"
+else
+  fail "test-vm not reachable after reset: $out"
+fi
+dev_fails "test-vm cannot reach tinyproxy" "ssh test-vm 'timeout 5 bash -c \"exec 3<>/dev/tcp/$WORK_GW/$PORT\"'"
+dev_fails "test-vm cannot connect to the Internet" "ssh test-vm 'timeout 5 bash -c \"exec 3<>/dev/tcp/91.189.91.81/80\"'"
+dev_fails "test-vm does not resolve external names" "ssh test-vm 'getent hosts example.com'"
+dev_ok "dev can use sudo in test-vm" "ssh test-vm 'sudo -n true'"
+dev_ok "scp to test-vm works" "echo data > /tmp/it-scp && scp -q /tmp/it-scp test-vm:/tmp/it-scp && ssh test-vm 'grep -q data /tmp/it-scp'"
+as_dev "ssh test-vm 'sudo touch /root/dirty'" >/dev/null 2>&1
+as_dev "ssh testctl reset" >/dev/null 2>&1
+wait_test_ssh >/dev/null
+dev_ok "ssh testctl reset restored the clean snapshot" "ssh test-vm 'sudo test ! -e /root/dirty'"
+out=$(as_dev "ssh testctl extend 2" 2>&1)
+echo "$out" | grep -q "in 2 h" && pass "ssh testctl extend 2: $out" || fail "ssh testctl extend 2: $out"
+dev_fails "ssh testctl extend refuses more than the maximum" "ssh testctl extend 1000"
+dev_fails "ssh testctl extend refuses 0" "ssh testctl extend 0"
+out=$(as_dev "ssh testctl usb-list" 2>&1)
+echo "$out" | grep -q "ffff:0001 test device (absent): present on the host: no, attached: no" \
+  && pass "ssh testctl usb-list lists the allowed device" || fail "ssh testctl usb-list: $out"
+dev_ok "ssh testctl attach-usb attaches an allowed device" "ssh testctl attach-usb ffff:0001"
+inc config device list "$TEST_VM" | grep -qx usb-ffff-0001 && pass "test-vm has the USB device" \
+  || fail "test-vm does not have the USB device"
+dev_fails "ssh testctl attach-usb refuses a device that is not allowed" "ssh testctl attach-usb 1d6b:0002"
+for bad in "bash" "status; id" "extend 1;id" "attach-usb ../x" "reset now" "exec $TEST_VM -- id"; do
+  if as_dev "ssh testctl '$bad'" >/dev/null 2>&1; then fail "ssh testctl accepted: $bad"; else pass "ssh testctl refused: $bad"; fi
+done
+# Automatic stop: move the deadline to the past and run the timer's service
+as_dev "ssh test-vm 'echo result > ~/result'" >/dev/null 2>&1
+echo $(( $(date +%s) - 60 )) | $SUDO tee "$STATE_DIR/test/deadline" >/dev/null
+$SUDO systemctl start "claude-sandbox-test-autostop@$PROJECT.service"
+[ "$(testvm_state)" = STOPPED ] && pass "the timer stopped test-vm after its deadline" \
+  || fail "test-vm is $(testvm_state) after its deadline"
+inc config device list "$TEST_VM" | grep -q '^usb-' && fail "the USB device stayed attached after the automatic stop" \
+  || pass "the automatic stop detached the USB device"
+st=$(as_dev "ssh testctl status" 2>&1)
+echo "$st" | grep -q "stopped by the time limit" && pass "ssh testctl status reports the automatic stop" \
+  || fail "ssh testctl status after the automatic stop: $st"
+as_dev "ssh testctl start" >/dev/null 2>&1
+wait_test_ssh >/dev/null
+dev_ok "ssh testctl start kept the results written before the automatic stop" "ssh test-vm 'grep -q result ~/result'"
+dev_ok "ssh testctl stop" "ssh testctl stop"
+[ "$(testvm_state)" = STOPPED ] && pass "test-vm is stopped again" || fail "test-vm is $(testvm_state)"
+
+section "5. hostdiag: read-only diagnostics of the host"
+for d in info dmesg "dmesg 0" journal failed modules pci usb sound input net block drm iommu firmware "kstack 1" hung; do
+  if out=$(as_dev "ssh hostdiag '$d'" 2>&1); then
+    pass "ssh hostdiag $d ($(printf '%s\n' "$out" | wc -l) lines)"
+  else
+    fail "ssh hostdiag $d: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
+  fi
+done
+for bad in "cat /etc/shadow" "dmesg;id" "bash" "dmesg -b" "kstack self" "udev /sys/../etc/shadow" "modinfo ../x"; do
+  if as_dev "ssh hostdiag '$bad'" >/dev/null 2>&1; then fail "ssh hostdiag accepted: $bad"; else pass "ssh hostdiag refused: $bad"; fi
+done
+
+section "6. the dedicated sshd"
+pid=$($SUDO cat "/run/claude-sandbox-sshd-$PROJECT.pid" 2>/dev/null)
+listen=$($SUDO ss -ltnpH | grep "pid=${pid:-none}," | awk '{print $4}' | sort -u | tr '\n' ' ')
+if [ "$listen" = "$WORK_GW:$SSHD_PORT " ]; then
+  pass "the dedicated sshd listens on $WORK_GW:$SSHD_PORT only"
+else
+  fail "the dedicated sshd listens on: ${listen:-nothing}"
+fi
+for user in root dev claude-testctl-x; do
+  if as_dev "ssh -o HostKeyAlias=claude-sandbox-host -o BatchMode=yes -o UserKnownHostsFile=~/.ssh/known_hosts_sandbox \
+             -p $SSHD_PORT -i ~/.ssh/id_ed25519_sandbox $user@$WORK_GW true" >/dev/null 2>&1; then
+    fail "work-vm logged in to the host as $user"
+  else
+    pass "work-vm cannot log in to the host as $user"
+  fi
+done
+dev_fails "work-vm cannot open a shell through testctl" "ssh -tt testctl"
+# A refused forwarding ends ssh at once (255); an accepted one would keep it running (124)
+as_dev "timeout 20 ssh -o ExitOnForwardFailure=yes -N -R 18888:127.0.0.1:22 testctl" >/dev/null 2>&1
+rc=$?
+[ "$rc" = 255 ] && pass "work-vm cannot forward ports through the dedicated sshd" \
+  || fail "remote port forwarding through the dedicated sshd: exit code $rc (expected 255)"
+
+echo
+if [ "$fails" -gt 0 ]; then
+  echo "ERROR: $fails check(s) failed." >&2
+  exit 1
+fi
+echo "Sandbox checks OK"

@@ -1,0 +1,135 @@
+#!/bin/bash
+# Managed by Ansible (Claude sandbox): claude-hostdiag, the forced command of the
+# claude-hostdiag user (run as root through sudo). Read-only diagnostics of the host for
+# investigating Linux driver bugs. work-vm runs "ssh hostdiag <name> [arg]". The name
+# selects a fixed command; the optional argument is checked against a strict pattern and
+# passed as a single argv element (never to a shell).
+# Not offered on purpose: arbitrary files, the user journal, home directories, /etc,
+# DMI serial numbers, process memory or command lines, anything that changes state.
+set -euo pipefail
+
+usage() {
+  cat >&2 << 'EOF'
+usage: ssh hostdiag <name> [arg]
+  info                     kernel version, command line, taint flags, OS release
+  boots                    list of boots in the journal
+  dmesg [boot]             kernel log of a boot (0 = current, -1 = previous, ... -9)
+  journal [boot]           system journal of a boot (last 2000 lines)
+  failed                   failed systemd units
+  modules                  loaded modules (lsmod)
+  modinfo <module>         module information
+  pci                      PCI devices with drivers (lspci -nnk)
+  pci-verbose <slot>       one PCI device in detail (lspci -vvv -s <slot>)
+  usb                      USB devices and topology
+  usb-verbose <vid:pid>    one USB device in detail (lsusb -v -d)
+  sound                    ALSA cards, PCMs and USB audio stream information
+  input                    input / HID devices
+  net                      network interfaces and their drivers
+  block                    block devices (no mount points)
+  drm                      DRM / graphics devices
+  iommu                    IOMMU groups
+  firmware                 firmware load messages of the current boot
+  udev <sysfs path>        udev properties of one device (path under /sys)
+  kstack <pid>             where a process is in the kernel (kernel stack, wchan, state)
+  hung                     processes in uninterruptible sleep (D) with their kernel stacks
+EOF
+  exit 2
+}
+
+read -r -a ARGS <<< "${SSH_ORIGINAL_COMMAND:-}"
+[ "${#ARGS[@]}" -ge 1 ] && [ "${#ARGS[@]}" -le 2 ] || usage
+name=${ARGS[0]}
+arg=${ARGS[1]:-}
+
+# need_arg PATTERN: the command requires an argument that fully matches PATTERN
+need_arg() { [ -n "$arg" ] && [[ "$arg" =~ ^($1)$ ]] || { echo "ERROR: bad or missing argument" >&2; usage; }; }
+# opt_boot: optional boot offset, default 0
+opt_boot() { arg=${arg:-0}; [[ "$arg" =~ ^(0|-[1-9])$ ]] || { echo "ERROR: boot must be 0 or -1 .. -9" >&2; usage; }; }
+no_arg() { [ -z "$arg" ] || { echo "ERROR: $name takes no argument" >&2; usage; }; }
+# kstack /proc/PID: name (comm only, never the command line), state, wchan and kernel stack
+kstack() {
+  echo "pid $(basename "$1") comm=$(cat "$1/comm" 2>/dev/null) $(grep '^State:' "$1/status" 2>/dev/null) wchan=$(cat "$1/wchan" 2>/dev/null)"
+  cat "$1/stack" 2>/dev/null || true
+}
+# show FILE...: print readable files with their names
+show() { local f; for f in "$@"; do [ -r "$f" ] && { echo "== $f"; cat "$f"; }; done; return 0; }
+
+case "$name" in
+  info)
+    no_arg
+    uname -a
+    echo "cmdline: $(cat /proc/cmdline)"
+    echo "tainted: $(cat /proc/sys/kernel/tainted)"
+    grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
+    ;;
+  boots) no_arg; journalctl --list-boots --no-pager ;;
+  dmesg) opt_boot; journalctl -k -b "$arg" --no-pager -o short-monotonic ;;
+  journal) opt_boot; journalctl --system -b "$arg" --no-pager -n 2000 ;;
+  failed) no_arg; systemctl --failed --no-pager ;;
+  modules) no_arg; lsmod ;;
+  modinfo) need_arg '[A-Za-z0-9_-]{1,64}'; modinfo -- "$arg" ;;
+  pci) no_arg; lspci -nnk ;;
+  pci-verbose)
+    need_arg '([0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]'
+    lspci -vvv -nnk -s "$arg"
+    ;;
+  usb) no_arg; lsusb; echo; lsusb -t ;;
+  usb-verbose) need_arg '[0-9a-f]{4}:[0-9a-f]{4}'; lsusb -v -d "$arg" 2>&1 ;;
+  sound)
+    no_arg
+    show /proc/asound/version /proc/asound/cards /proc/asound/devices /proc/asound/pcm
+    show /proc/asound/card*/stream* /proc/asound/card*/usbid /proc/asound/card*/usbbus
+    ;;
+  input) no_arg; show /proc/bus/input/devices ;;
+  net)
+    no_arg
+    ip -br link
+    for d in /sys/class/net/*; do
+      if [ -e "$d/device/driver" ]; then
+        echo "$(basename "$d"): driver $(basename "$(readlink "$d/device/driver")")"
+      fi
+    done
+    ;;
+  block) no_arg; lsblk -o NAME,TYPE,SIZE,TRAN,MODEL,ROTA ;;
+  drm)
+    no_arg
+    for d in /sys/class/drm/*; do
+      line=$(basename "$d")
+      if [ -e "$d/status" ]; then line="$line status=$(cat "$d/status")"; fi
+      if [ -e "$d/device/driver" ]; then line="$line driver=$(basename "$(readlink "$d/device/driver")")"; fi
+      echo "$line"
+    done
+    ;;
+  iommu)
+    no_arg
+    for g in /sys/kernel/iommu_groups/*; do
+      [ -d "$g" ] || continue
+      for dev in "$g"/devices/*; do echo "group $(basename "$g"): $(lspci -nns "$(basename "$dev")")"; done
+    done
+    ;;
+  firmware) no_arg; journalctl -k -b 0 --no-pager -o short-monotonic --grep 'firmware|fw' || true ;;
+  udev)
+    need_arg '/sys/[A-Za-z0-9_.:+/-]{1,200}'
+    real=$(realpath -e -- "$arg")
+    case "$real" in
+      /sys/devices/*) udevadm info --query=all --path="$real" ;;
+      *) echo "ERROR: path must resolve to a device under /sys/devices" >&2; exit 2 ;;
+    esac
+    ;;
+  kstack)
+    need_arg '[1-9][0-9]{0,9}'
+    [ -d "/proc/$arg" ] || { echo "ERROR: no process $arg" >&2; exit 1; }
+    kstack "/proc/$arg"
+    ;;
+  hung)
+    no_arg
+    found=0
+    for d in /proc/[0-9]*; do
+      if [ "$(awk '/^State:/ { print $2 }' "$d/status" 2>/dev/null)" = D ]; then
+        kstack "$d"; echo; found=1
+      fi
+    done
+    [ "$found" = 1 ] || echo "no process in uninterruptible sleep (D)"
+    ;;
+  *) echo "ERROR: diagnostic not allowed: $name" >&2; usage ;;
+esac

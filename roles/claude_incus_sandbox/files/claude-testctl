@@ -1,0 +1,242 @@
+#!/bin/bash
+# Managed by Ansible (Claude sandbox): claude-testctl, the forced command of the
+# claude-testctl user (run as root through sudo). Fixed operations on the test-vm of one
+# environment, for work-vm:
+#
+#   ssh testctl <operation> [arg]      ->  claude-testctl <project>   (SSH_ORIGINAL_COMMAND)
+#   claude-testctl --autostop <project>      (systemd timer: stop test-vm at its deadline)
+#
+# The project is fixed by the forced command; the operation and its optional argument come
+# from SSH_ORIGINAL_COMMAND and are checked against strict patterns. The configuration
+# /etc/claude-incus-sandbox/<project>.conf is parsed, never run.
+set -euo pipefail
+umask 022
+
+die() { echo "ERROR: $*" >&2; exit 2; }
+
+usage() {
+  cat >&2 << 'EOF'
+usage: ssh testctl <operation> [arg]
+  status                   state, attached USB devices, deadline, reason of the last stop
+  start                    start from the state it stopped in (sets the deadline)
+  reset                    restore the clean snapshot and start (before each new test)
+  stop                     detach the USB devices and stop
+  restart                  reboot, keeping the state (e.g. into a newly installed kernel)
+  extend <hours>           move the automatic stop to <hours> from now (needs approval)
+  log                      console log (kernels that do not boot)
+  usb-list                 allowed USB devices: present on the host? attached?
+  attach-usb <vid:pid>     pass an allowed USB device to test-vm
+  detach-usb <vid:pid>     take it back
+EOF
+  exit 2
+}
+
+# ---- arguments and configuration --------------------------------------------------
+AUTOSTOP=false
+if [ "${1:-}" = "--autostop" ]; then
+  AUTOSTOP=true
+  shift
+fi
+[ "$#" -eq 1 ] || die "usage: claude-testctl [--autostop] <project>"
+PROJECT=$1
+[[ "$PROJECT" =~ ^[a-z][a-z0-9-]*$ ]] || die "bad project name"
+
+CONF=/etc/claude-incus-sandbox/$PROJECT.conf
+[ -f "$CONF" ] || die "no configuration for $PROJECT"
+# Accept only a root-owned configuration that nobody else can write
+[ "$(stat -c '%u %a' "$CONF")" = "0 644" ] || [ "$(stat -c '%u %a' "$CONF")" = "0 600" ] \
+  || die "$CONF must be owned by root and writable only by root"
+
+TEST_VM="" STATE_DIR="" DEFAULT_HOURS="" MAX_HOURS=""
+USB_IDS=() USB_NAMES=()
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    ''|'#'*) continue ;;
+  esac
+  key=${line%%=*}
+  value=${line#*=}
+  case "$key" in
+    TEST_VM) [[ "$value" =~ ^[a-z][a-z0-9-]*$ ]] && TEST_VM=$value ;;
+    STATE_DIR) [[ "$value" =~ ^/[A-Za-z0-9._/-]+$ ]] && STATE_DIR=$value ;;
+    DEFAULT_HOURS) [[ "$value" =~ ^[1-9][0-9]{0,3}$ ]] && DEFAULT_HOURS=$value ;;
+    MAX_HOURS) [[ "$value" =~ ^[1-9][0-9]{0,3}$ ]] && MAX_HOURS=$value ;;
+    USB)
+      if [[ "$value" =~ ^([0-9a-f]{4}:[0-9a-f]{4})(\ (.*))?$ ]]; then
+        USB_IDS+=("${BASH_REMATCH[1]}")
+        USB_NAMES+=("${BASH_REMATCH[3]}")
+      fi
+      ;;
+  esac
+done < "$CONF"
+[ -n "$TEST_VM" ] && [ -n "$STATE_DIR" ] && [ -n "$DEFAULT_HOURS" ] && [ -n "$MAX_HOURS" ] \
+  || die "incomplete configuration $CONF"
+
+DEADLINE_FILE=$STATE_DIR/deadline
+LAST_STOP_FILE=$STATE_DIR/last-stop
+mkdir -p "$STATE_DIR"
+
+# One operation at a time (the timer and work-vm may run concurrently)
+exec 9> "$STATE_DIR/.lock"
+flock -w 300 9 || die "another testctl operation is still running"
+
+# ---- helpers -------------------------------------------------------------------------
+inc() { incus --project "$PROJECT" "$@"; }
+state() { inc list -c ns -f csv 2>/dev/null | awk -F, -v n="$TEST_VM" '$1 == n { print $2 }'; }
+now() { date +%s; }
+fmt_time() { date -d "@$1" '+%Y-%m-%d %H:%M:%S %Z'; }
+
+set_deadline() {
+  local hours=$1
+  echo $(( $(now) + hours * 3600 )) > "$DEADLINE_FILE"
+  echo "automatic stop at $(fmt_time "$(cat "$DEADLINE_FILE")") (in $hours h)"
+}
+
+# Names of the USB devices passed to test-vm (devices added by attach-usb)
+usb_devices() { inc config device list "$TEST_VM" 2>/dev/null | grep -E '^usb-[0-9a-f]{4}-[0-9a-f]{4}$' || true; }
+
+detach_all_usb() {
+  local dev
+  for dev in $(usb_devices); do
+    inc config device remove "$TEST_VM" "$dev" >/dev/null
+    echo "detached $dev"
+  done
+}
+
+do_stop() {
+  local reason=$1
+  detach_all_usb
+  if [ "$(state)" = RUNNING ]; then
+    inc stop "$TEST_VM" --timeout 60 2>/dev/null || inc stop "$TEST_VM" --force
+  fi
+  rm -f "$DEADLINE_FILE"
+  echo "$(fmt_time "$(now)"): $reason" > "$LAST_STOP_FILE"
+  echo "$TEST_VM stopped ($reason)"
+}
+
+usb_allowed() {
+  local id
+  for id in "${USB_IDS[@]}"; do
+    [ "$id" = "$1" ] && return 0
+  done
+  return 1
+}
+
+inc info "$TEST_VM" >/dev/null 2>&1 || die "$TEST_VM does not exist in project $PROJECT"
+
+# ---- automatic stop (systemd timer) ------------------------------------------------------
+if [ "$AUTOSTOP" = true ]; then
+  [ "$(state)" = RUNNING ] || exit 0
+  if [ ! -s "$DEADLINE_FILE" ]; then
+    # Started without testctl (e.g. by Incus after a host reboot): give it the default time
+    set_deadline "$DEFAULT_HOURS"
+  elif [ "$(now)" -ge "$(cat "$DEADLINE_FILE")" ]; then
+    do_stop "stopped by the time limit (deadline $(fmt_time "$(cat "$DEADLINE_FILE")"))"
+  fi
+  exit 0
+fi
+
+# ---- operations from work-vm ----------------------------------------------------------------
+read -r -a ARGS <<< "${SSH_ORIGINAL_COMMAND:-}"
+[ "${#ARGS[@]}" -ge 1 ] && [ "${#ARGS[@]}" -le 2 ] || usage
+op=${ARGS[0]}
+arg=${ARGS[1]:-}
+no_arg() { [ -z "$arg" ] || { echo "ERROR: $op takes no argument" >&2; usage; }; }
+usb_arg() {
+  [[ "$arg" =~ ^[0-9a-f]{4}:[0-9a-f]{4}$ ]] || { echo "ERROR: give the USB ID as vid:pid (lowercase hex)" >&2; usage; }
+  usb_allowed "$arg" || die "USB device $arg is not in the allowed list (ssh testctl usb-list)"
+}
+
+case "$op" in
+  status)
+    no_arg
+    st=$(state)
+    echo "$TEST_VM: $st"
+    if [ "$st" = RUNNING ] && [ -s "$DEADLINE_FILE" ]; then
+      left=$(( $(cat "$DEADLINE_FILE") - $(now) ))
+      echo "automatic stop at $(fmt_time "$(cat "$DEADLINE_FILE")") ($(( left / 3600 ))h $(( left % 3600 / 60 ))m left)"
+    fi
+    devs=$(usb_devices | tr '\n' ' ')
+    echo "attached USB devices: ${devs:-none}"
+    if [ -s "$LAST_STOP_FILE" ]; then
+      echo "last stop: $(cat "$LAST_STOP_FILE")"
+    fi
+    ;;
+  start)
+    no_arg
+    if [ "$(state)" = RUNNING ]; then
+      echo "$TEST_VM is already running"
+    else
+      inc start "$TEST_VM"
+      echo "$TEST_VM started (state kept from its last stop)"
+      set_deadline "$DEFAULT_HOURS"
+    fi
+    ;;
+  reset)
+    no_arg
+    detach_all_usb
+    if [ "$(state)" = RUNNING ]; then
+      inc stop "$TEST_VM" --force
+    fi
+    inc snapshot restore "$TEST_VM" clean
+    inc start "$TEST_VM"
+    echo "$TEST_VM restored to the clean snapshot and started"
+    set_deadline "$DEFAULT_HOURS"
+    ;;
+  stop)
+    no_arg
+    do_stop "stopped by ssh testctl stop"
+    ;;
+  restart)
+    no_arg
+    [ "$(state)" = RUNNING ] || die "$TEST_VM is not running (use start)"
+    inc restart "$TEST_VM" --timeout 60 2>/dev/null || inc restart "$TEST_VM" --force
+    echo "$TEST_VM restarted"
+    ;;
+  extend)
+    [[ "$arg" =~ ^[1-9][0-9]{0,3}$ ]] || { echo "ERROR: give the number of hours" >&2; usage; }
+    [ "$arg" -le "$MAX_HOURS" ] || die "at most $MAX_HOURS hours"
+    [ "$(state)" = RUNNING ] || die "$TEST_VM is not running"
+    set_deadline "$arg"
+    ;;
+  log)
+    no_arg
+    inc console "$TEST_VM" --show-log 2>/dev/null || inc info "$TEST_VM" --show-log
+    ;;
+  usb-list)
+    no_arg
+    [ "${#USB_IDS[@]}" -gt 0 ] || { echo "no USB device is allowed for $TEST_VM"; exit 0; }
+    attached=$(usb_devices)
+    for i in "${!USB_IDS[@]}"; do
+      id=${USB_IDS[$i]}
+      present=no
+      lsusb -d "$id" >/dev/null 2>&1 && present=yes
+      att=no
+      grep -qx "usb-${id/:/-}" <<< "$attached" && att=yes
+      echo "$id ${USB_NAMES[$i]:-}: present on the host: $present, attached: $att"
+    done
+    ;;
+  attach-usb)
+    usb_arg
+    dev="usb-${arg/:/-}"
+    if usb_devices | grep -qx "$dev"; then
+      echo "$arg is already attached"
+    else
+      inc config device add "$TEST_VM" "$dev" usb vendorid="${arg%:*}" productid="${arg#*:}" >/dev/null
+      echo "attached $arg to $TEST_VM"
+    fi
+    ;;
+  detach-usb)
+    usb_arg
+    dev="usb-${arg/:/-}"
+    if usb_devices | grep -qx "$dev"; then
+      inc config device remove "$TEST_VM" "$dev" >/dev/null
+      echo "detached $arg from $TEST_VM"
+    else
+      echo "$arg is not attached"
+    fi
+    ;;
+  *)
+    echo "ERROR: operation not allowed: $op" >&2
+    usage
+    ;;
+esac

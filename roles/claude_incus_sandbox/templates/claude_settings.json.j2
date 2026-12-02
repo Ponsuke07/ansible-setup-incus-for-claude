@@ -6,13 +6,22 @@
   "env": {
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
   },
+  "allowManagedPermissionRulesOnly": true,
+  "allowManagedHooksOnly": true,
   "permissions": {
     "allow": [
-      "Bash(ssh builder)",
-      "Bash(ssh builder *)"
+      "Bash(ssh testctl *)",
+      "Bash(ssh hostdiag *)",
+      "Bash(ssh test-vm)",
+      "Bash(ssh test-vm *)",
+      "Bash(scp *)",
+      "Bash(incus *)"
+    ],
+    "ask": [
+      "Bash(sudo *)",
+      "Bash(ssh testctl extend *)"
     ],
     "deny": [
-      "Bash(sudo *)",
       "Read(./.env)",
       "Read(./.env.*)",
       "Read(./secrets/**)"
@@ -20,12 +29,16 @@
   },
   "sandbox": {
     "enabled": true,
-    "enableWeakerNestedSandbox": true,
     "autoAllowBashIfSandboxed": true,
-    "allowUnsandboxedCommands": false,
+    "allowUnsandboxedCommands": true,
     "excludedCommands": [
-      "ssh builder",
-      "ssh builder *"
+      "ssh testctl *",
+      "ssh hostdiag *",
+      "ssh test-vm",
+      "ssh test-vm *",
+      "scp *",
+      "incus *",
+      "sudo *"
     ]
   }
 }

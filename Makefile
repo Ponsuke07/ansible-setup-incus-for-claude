@@ -1,20 +1,20 @@
 # ------------------------------------------------------------------------------
-# Makefile for testing the Ansible playbook on build-vm
+# Makefile for testing the Ansible playbook inside a VM of the sandbox
 #
-# Running `ssh builder ansible-setup-incus-for-claude <target...>` from claude-dev
-# runs `make <target...>` in /workspace/ansible-setup-incus-for-claude on build-vm
-# as the builder user. Only the targets listed in .builder-targets can be run that way.
-# Steps that need root (apt, Incus, the integration test) use sudo, so the environment
-# needs claude_incus_sandbox_build_sudo: true.
+# Run it in work-vm (make <target...>; the steps that need root use sudo, which Claude Code
+# asks the user to approve), or, in the former layout, from claude-dev through
+# `ssh builder ansible-setup-incus-for-claude <target...>` on build-vm (only the targets
+# listed in .builder-targets, with claude_incus_sandbox_build_sudo: true).
 #
 #   make help         : list targets
 #   make build        : lint + syntax check
 #   make lint         : yamllint + ansible-lint + template syntax check
 #   make syntax       : ansible-playbook --syntax-check
-#   make integration  : install Incus in build-vm, build one environment with the playbook
-#                       (two with IT_ENVS=2), run again and verify idempotency (changed=0)
+#   make integration  : install Incus in the VM, build one environment with the playbook
+#                       (two with IT_ENVS=2), run again, verify idempotency (changed=0)
+#                       and check the isolation (tests/check_sandbox.sh)
 #   make integration-teardown : delete the integration test environment with teardown
-#   make restore-baseline     : [run on the host] restore build-vm to the clean-baseline snapshot
+#   make restore-baseline     : [run on the host] restore work-vm to the clean-baseline snapshot
 #   make clean        : delete the work directory (/var/tmp/ansible-test)
 #
 # Choose the targets to run by passing them to ssh builder:
@@ -23,12 +23,12 @@
 #
 # Notes:
 #   - Accesses external networks such as pip, Ansible Galaxy, apt, and the Incus image
-#     server. When the outbound traffic of build-vm is restricted (the default), these
-#     domains must be in claude_incus_sandbox_build_allowed_domains of the outer environment.
-#   - The integration test changes the state of build-vm itself (Incus, tinyproxy,
+#     server: these domains must be in the allowlist of the outer environment (see README.md).
+#   - The integration test changes the state of the VM itself (Incus, tinyproxy, sshd,
 #     firewall, etc.). Afterwards, run make restore-baseline on the host to revert it.
-#   - Integration test targets can only run inside build-vm. The integration test changes
-#     the settings of the machine it runs on (tinyproxy, firewall, etc.), so never run it on the host.
+#   - Integration test targets can only run inside a VM of the sandbox (work-vm, or build-vm
+#     of the former layout). The integration test changes the settings of the machine it
+#     runs on, so never run it on the host.
 #   - The integration test overrides the Incus project, storage pool, and workspace with
 #     dedicated values in tests/integration_vars.yml (production values in group_vars/all.yml are not used).
 #   - To avoid leaving root-owned files in /workspace, the source is copied to
@@ -56,12 +56,12 @@ ANSIBLE_CORE_SPEC ?= ansible-core
 ANSIBLE_LINT_SPEC ?= ansible-lint
 YAMLLINT_SPEC     ?= yamllint
 
-# Extra variables for the integration test (values that do not overlap with build-vm's own network)
+# Extra variables for the integration test (values that do not overlap with the outer networks)
 IT_VARS_FILE := tests/integration_vars.yml
 # Incus project and storage pool names dedicated to the integration test (read from IT_VARS_FILE)
 IT_PROJECT := $(shell sed -n 's/^claude_incus_sandbox_incus_project: *"\(.*\)"/\1/p' $(IT_VARS_FILE))
 IT_STORAGE_POOL := $(shell sed -n 's/^claude_incus_sandbox_storage_pool: *"\(.*\)"/\1/p' $(IT_VARS_FILE))
-# The upstream proxy is inherited from the environment variables set by run-build.sh
+# The upstream proxy is inherited from the proxy variables of the VM
 IT_UPSTREAM_PROXY ?= $(or $(HTTPS_PROXY),$(https_proxy))
 IT_CUSTOM_CA      ?= $(wildcard /usr/local/share/ca-certificates/custom-proxy-ca.crt)
 IT_EXTRA_ARGS := -e @$(IT_VARS_FILE) -e claude_incus_sandbox_upstream_proxy=$(IT_UPSTREAM_PROXY)
@@ -99,7 +99,7 @@ ROOT  = $(SUDO) -E env "PATH=$(PATH)" "ANSIBLE_HOME=$(WORK_DIR)/ansible-home-roo
 
 .PHONY: help build deps sync lint yamllint ansible-lint templates syntax \
         integration incus-ready integration-status integration-teardown \
-        ensure-build-vm restore-baseline clean
+        ensure-sandbox-vm restore-baseline clean
 
 help:
 	@echo "Targets:"
@@ -108,10 +108,10 @@ help:
 	@echo "  lint                  yamllint + ansible-lint + templates"
 	@echo "  templates             Jinja2 syntax check of roles/*/templates/*.j2"
 	@echo "  syntax                ansible-playbook --syntax-check"
-	@echo "  integration           build one environment (IT_ENVS=2: two) inside build-vm and check idempotency"
+	@echo "  integration           build one environment (IT_ENVS=2: two) inside the VM, check idempotency and isolation"
 	@echo "  integration-status    show the state of the integration test environment (for debugging)"
 	@echo "  integration-teardown  delete the integration test environment"
-	@echo "  restore-baseline      [run on the host] restore build-vm to the clean-baseline snapshot"
+	@echo "  restore-baseline      [run on the host] restore work-vm to the clean-baseline snapshot"
 	@echo "  clean                 delete the work directory $(WORK_DIR)"
 
 build: lint syntax
@@ -141,12 +141,13 @@ deps: $(STAMP_COLL)
 	@yamllint --version
 
 # Copy the source to the work directory before testing so that no root-owned
-# files (.ansible cache etc.) are created in /workspace
+# files (.ansible cache etc.) are created in /workspace. group_vars/ (the production values
+# of the environment) is left out: the integration test uses tests/integration_vars.yml only.
 sync: deps
 	mkdir -p $(SRC_DIR) $(LOG_DIR)
-	rsync -a --delete \
+	rsync -a --delete --delete-excluded \
 	  --include='.ansible-lint' --include='.yamllint' \
-	  --exclude='.*' \
+	  --exclude='.*' --exclude='/group_vars/' \
 	  ./ $(SRC_DIR)/
 
 # ---- Static checks ------------------------------------------------------------
@@ -170,29 +171,36 @@ syntax: sync
 	@echo "=== ansible-playbook --syntax-check ==="
 	cd $(SRC_DIR) && ansible-playbook -i inventory.yml site.yml --syntax-check
 
-# ---- Integration test (actually runs the playbook inside build-vm) -------------
+# ---- Integration test (actually runs the playbook inside a VM of the sandbox) ----
 
-# Integration test targets run only inside build-vm (the playbook deploys run-build.sh only to build-vm)
-ensure-build-vm:
-	@if [ ! -x /usr/local/bin/run-build.sh ]; then \
-	  echo "ERROR: this target can only run inside build-vm (run it via ssh builder)." >&2; \
-	  echo "       The integration test changes the settings of the machine it runs on (tinyproxy, firewall, etc.), so it must not run on the host." >&2; \
-	  exit 1; \
-	fi
+# Markers deployed by the playbook only into the sandbox VMs: work-vm, and build-vm of the
+# former layout
+SANDBOX_VM_MARKERS := /etc/claude-sandbox-work-vm /usr/local/bin/run-build.sh
 
-incus-ready: ensure-build-vm deps
-	@echo "=== Prepare Incus inside build-vm ($$(date +%T)) ==="
+# Integration test targets run only inside a VM of the sandbox
+ensure-sandbox-vm:
+	@for m in $(SANDBOX_VM_MARKERS); do [ -e "$$m" ] && exit 0; done; \
+	echo "ERROR: this target can only run inside work-vm (or build-vm of the former layout)." >&2; \
+	echo "       The integration test changes the settings of the machine it runs on (tinyproxy, sshd, firewall, etc.), so it must not run on the host." >&2; \
+	exit 1
+
+incus-ready: ensure-sandbox-vm deps
+	@echo "=== Prepare Incus inside the VM ($$(date +%T)) ==="
 	@if [ ! -e /dev/kvm ]; then \
 	  echo "ERROR: /dev/kvm not found. The integration test creates a VM with the playbook," >&2; \
-	  echo "       so nested virtualization must be enabled on build-vm." >&2; \
-	  echo "       (enable nested=1 for kvm_intel/kvm_amd on the host and restart build-vm)" >&2; \
+	  echo "       so nested virtualization must be enabled on this VM." >&2; \
+	  echo "       (enable nested=1 for kvm_intel/kvm_amd on the host and restart the VM)" >&2; \
 	  exit 1; \
 	fi
-	command -v incus >/dev/null 2>&1 || $(ROOT) apt-get install -y incus qemu-system-x86 ovmf
+	command -v incus >/dev/null 2>&1 || $(ROOT) apt-get install -y incus
+	dpkg -s qemu-system-x86 ovmf >/dev/null 2>&1 || $(ROOT) apt-get install -y qemu-system-x86 ovmf
 	@if ! $(SUDO) incus storage show default >/dev/null 2>&1; then \
 	  echo "Initializing Incus (minimal)"; \
 	  $(SUDO) incus admin init --minimal; \
 	fi
+	@# A dummy skill for the read-only skills mount (claude_incus_sandbox_skills_src)
+	$(SUDO) mkdir -p $(WORK_DIR)/skills/dummy
+	echo "---" | $(SUDO) tee $(WORK_DIR)/skills/dummy/SKILL.md >/dev/null
 	@test -n "$(IT_STORAGE_POOL)" || { echo "ERROR: no storage pool name in $(IT_VARS_FILE)" >&2; exit 1; }
 	@if ! $(SUDO) incus storage show $(IT_STORAGE_POOL) >/dev/null 2>&1; then \
 	  echo "Creating dedicated storage pool for integration test: $(IT_STORAGE_POOL)"; \
@@ -225,25 +233,20 @@ endif
 ifeq ($(IT_ENVS),2)
 	@bash tests/check_idempotent.sh $(LOG_DIR)/integration-env2-2nd.log
 endif
-	@echo "=== Egress check ($$(date +%T)) ==="
-	@SUDO="$(SUDO)" bash tests/check_egress.sh $(IT_VARS_FILE)
+	@echo "=== Isolation checks ($$(date +%T)) ==="
+	@SUDO="$(SUDO)" bash tests/check_sandbox.sh $(IT_VARS_FILE)
 
 # Show the state of the integration test environment (for debugging; changes nothing)
-IT_CONTAINER := claude-dev
 integration-status:
 	@echo "=== Integration status ==="
 	@echo "--- running ansible-playbook / make processes"
 	-@pgrep -af 'ansible-playbook|make' || echo "(none)"
 	-$(SUDO) incus --project $(IT_PROJECT) list
 	-$(SUDO) incus --project $(IT2_PROJECT) list
-	-$(SUDO) incus --project $(IT_PROJECT) exec $(IT_CONTAINER) -- bash -c '\
-	  ls -la /home/dev/.local/bin/ 2>&1; \
-	  echo "--- readlink -f claude"; readlink -f /home/dev/.local/bin/claude 2>&1; \
-	  echo "--- npm global (dev)"; su - dev -c "npm ls -g --depth=0" 2>&1; \
-	  echo "--- which / version (dev)"; su - dev -c "command -v claude; claude --version" 2>&1; \
-	  echo "--- find claude"; find /home/dev /usr/local/bin /usr/bin -maxdepth 4 -name claude 2>/dev/null'
+	-$(SUDO) systemctl --no-pager status 'claude-sandbox-*' 2>&1 | head -n 40
+	-$(SUDO) incus --project $(IT_PROJECT) exec work-vm -- su - dev -c 'command -v claude; claude --version; incus list' 2>&1
 
-integration-teardown: ensure-build-vm sync
+integration-teardown: ensure-sandbox-vm sync
 	@echo "=== Integration teardown (environment 2: $(IT2_PROJECT)) ==="
 	cd $(SRC_DIR) && $(ROOT) ansible-playbook -i inventory.yml site.yml $(IT2_EXTRA_ARGS) \
 	  --tags teardown -e claude_incus_sandbox_state=absent
@@ -251,32 +254,34 @@ integration-teardown: ensure-build-vm sync
 	cd $(SRC_DIR) && $(ROOT) ansible-playbook -i inventory.yml site.yml $(IT_EXTRA_ARGS) \
 	  --tags teardown -e claude_incus_sandbox_state=absent
 
-# ---- Restore build-vm to its initial state (run on the host) ---------------------
-# Snapshots of build-vm can only be managed by Incus on the host, so run
+# ---- Restore work-vm to its initial state (run on the host) ---------------------
+# Snapshots of work-vm can only be managed by Incus on the host, so run
 #   make restore-baseline
-# on the host. Inside build-vm it would restore the nested build-vm created by the
-# integration test, so it refuses to run inside build-vm.
+# on the host (BASELINE_VM=build-vm for the former layout). Inside a sandbox VM it would
+# restore the nested VM created by the integration test, so it refuses to run there.
 BASELINE_PROJECT  ?= claude-sandbox
-BASELINE_VM       ?= build-vm
+BASELINE_VM       ?= work-vm
 BASELINE_SNAPSHOT ?= clean-baseline
 
 restore-baseline:
-	@if [ -e /usr/local/bin/run-build.sh ]; then \
-	  echo "ERROR: run restore-baseline on the host (it cannot run inside build-vm)." >&2; \
-	  exit 1; \
-	fi
+	@for m in $(SANDBOX_VM_MARKERS); do \
+	  if [ -e "$$m" ]; then \
+	    echo "ERROR: run restore-baseline on the host (it cannot run inside a sandbox VM)." >&2; \
+	    exit 1; \
+	  fi; \
+	done
 	@echo "=== Restore $(BASELINE_VM) to snapshot '$(BASELINE_SNAPSHOT)' (project: $(BASELINE_PROJECT)) ==="
 	incus --project $(BASELINE_PROJECT) snapshot restore $(BASELINE_VM) $(BASELINE_SNAPSHOT)
 	incus --project $(BASELINE_PROJECT) start $(BASELINE_VM) 2>/dev/null || true
-	@echo "Waiting for $(BASELINE_VM) to accept SSH ..."
-	@for i in $$(seq 1 60); do \
-	  if incus --project $(BASELINE_PROJECT) exec $(BASELINE_VM) -- systemctl is-active --quiet ssh.socket 2>/dev/null \
-	     || incus --project $(BASELINE_PROJECT) exec $(BASELINE_VM) -- systemctl is-active --quiet ssh.service 2>/dev/null; then \
+	@echo "Waiting for $(BASELINE_VM) to start ..."
+	@for i in $$(seq 1 90); do \
+	  if incus --project $(BASELINE_PROJECT) exec $(BASELINE_VM) -- systemctl is-system-running --wait >/dev/null 2>&1 \
+	     || incus --project $(BASELINE_PROJECT) exec $(BASELINE_VM) -- true 2>/dev/null; then \
 	    echo "$(BASELINE_VM) is ready."; exit 0; \
 	  fi; \
 	  sleep 2; \
 	done; \
-	echo "ERROR: sshd on $(BASELINE_VM) did not start. Check its state with incus exec." >&2; \
+	echo "ERROR: $(BASELINE_VM) did not start. Check its state with incus info --show-log." >&2; \
 	exit 1
 
 clean:

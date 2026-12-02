@@ -4,9 +4,24 @@
     that:
       - claude_incus_sandbox_incus_project | length > 0
       - claude_incus_sandbox_incus_project != "default"
-    fail_msg: "Refusing to teardown the 'default' Incus project!"
+      - claude_incus_sandbox_incus_project is match('^[a-z][a-z0-9-]*$')
+      - claude_incus_sandbox_state_dir is match('^/[A-Za-z0-9._/-]+$')
+      - claude_incus_sandbox_state_dir not in ['/', '/var', '/var/lib', '/etc', '/home', '/srv']
+    fail_msg: "Refusing to teardown: check claude_incus_sandbox_incus_project and claude_incus_sandbox_state_dir."
 
-- name: 1. Stop and delete all instances inside {{ claude_incus_sandbox_incus_project }}
+- name: 1. Stop the test-vm automatic stop and the dedicated sshd of this environment
+  become: true
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  failed_when: false
+  loop:
+    - "claude-sandbox-test-autostop@{{ claude_incus_sandbox_incus_project }}.timer"
+    - "{{ claude_incus_sandbox_sshd_service }}"
+    - "{{ claude_incus_sandbox_tinyproxy_service }}"
+
+- name: 2. Stop and delete all instances inside {{ claude_incus_sandbox_incus_project }}
   ansible.builtin.shell: |
     set -e
     if incus project show "{{ claude_incus_sandbox_incus_project }}" >/dev/null 2>&1; then
@@ -16,7 +31,7 @@
     fi
   changed_when: false
 
-- name: 2. Delete custom volumes (build data disk), cached images and root device in project, then delete project
+- name: 3. Delete custom volumes (build data disk), cached images and root device in project, then delete project
   ansible.builtin.shell: |
     set -eo pipefail
     if incus project show "{{ claude_incus_sandbox_incus_project }}" >/dev/null 2>&1; then
@@ -49,30 +64,59 @@
     executable: /bin/bash
   changed_when: false
 
-- name: 3. Stop tinyproxy before removing the bridge IP it listens on
+# Claude's state (claude-home: login, memory) is kept, like the workspace
+- name: 4. Remove the host files of this environment (Claude's state is kept)
   become: true
-  block:
-    - name: Stop and disable the tinyproxy instances of this environment (claude-dev, Build VM)
-      ansible.builtin.systemd:
-        name: "{{ item }}"
-        state: stopped
-        enabled: false
-      failed_when: false
-      loop:
-        - "{{ claude_incus_sandbox_tinyproxy_service }}"
-        - "{{ claude_incus_sandbox_build_tinyproxy_service }}"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}.conf"
+    - "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}.filter"
+    - "/etc/ssh/claude-sandbox/{{ claude_incus_sandbox_incus_project }}"
+    - "/etc/claude-incus-sandbox/{{ claude_incus_sandbox_incus_project }}.conf"
+    - "{{ claude_incus_sandbox_state_dir }}/claude-code"
+    - "{{ claude_incus_sandbox_state_dir }}/test"
+    - "{{ claude_incus_sandbox_state_dir }}/work-vm-ssh"
 
-    - name: Remove the tinyproxy configurations and allowlists of this environment
+# The commands, users and units are shared by all environments on the host: remove them
+# with the last environment
+- name: 5. Check for other environments on the host
+  become: true
+  ansible.builtin.find:
+    paths: /etc/claude-incus-sandbox
+    patterns: "*.conf"
+  register: _claude_incus_sandbox_other_envs
+
+- name: 6. Remove the shared host parts with the last environment
+  become: true
+  when: _claude_incus_sandbox_other_envs.matched == 0
+  block:
+    - name: Remove the shared commands, sudoers file and unit templates
       ansible.builtin.file:
-        path: "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ item }}"
+        path: "{{ item }}"
         state: absent
       loop:
-        - "{{ claude_incus_sandbox_incus_project }}.conf"
-        - "{{ claude_incus_sandbox_incus_project }}.filter"
-        - "{{ claude_incus_sandbox_incus_project }}-build.conf"
-        - "{{ claude_incus_sandbox_incus_project }}-build.filter"
+        - /usr/local/sbin/claude-testctl
+        - /usr/local/sbin/claude-hostdiag
+        - /etc/sudoers.d/claude-incus-sandbox
+        - /etc/systemd/system/claude-sandbox-sshd@.service
+        - /etc/systemd/system/claude-sandbox-test-autostop@.service
+        - /etc/systemd/system/claude-sandbox-test-autostop@.timer
 
-- name: 3b. Clean up host firewall rules (UFW, DOCKER-USER, and systemd unit)
+    - name: Remove the testctl and hostdiag users
+      ansible.builtin.user:
+        name: "{{ item }}"
+        state: absent
+      loop:
+        - claude-testctl
+        - claude-hostdiag
+
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+- name: 7. Clean up host firewall rules (UFW, DOCKER-USER, and systemd unit)
   become: true
   when: claude_incus_sandbox_manage_host_firewall | bool
   block:
@@ -121,31 +165,28 @@
         executable: /bin/bash
       changed_when: false
 
-- name: 4. Detach ACL from isolated bridge and delete dedicated bridges
+- name: 8. Detach the ACLs and delete the dedicated bridges
   ansible.builtin.shell: |
     set -e
-    if incus network show "{{ claude_incus_sandbox_claude_bridge }}" >/dev/null 2>&1; then
-      incus network unset "{{ claude_incus_sandbox_claude_bridge }}" security.acls || true
-      incus network unset "{{ claude_incus_sandbox_claude_bridge }}" security.acls.default.egress.action || true
-      incus network delete "{{ claude_incus_sandbox_claude_bridge }}"
-    fi
-
-    if incus network show "{{ claude_incus_sandbox_build_bridge }}" >/dev/null 2>&1; then
-      incus network delete "{{ claude_incus_sandbox_build_bridge }}"
-    fi
+    for NET in "{{ claude_incus_sandbox_work_bridge }}" "{{ claude_incus_sandbox_test_bridge }}"; do
+      if incus network show "$NET" >/dev/null 2>&1; then
+        incus network unset "$NET" security.acls || true
+        incus network delete "$NET"
+      fi
+    done
   changed_when: false
 
-- name: 5. Delete dedicated Network ACLs (claude-dev, Build VM)
+- name: 9. Delete the Network ACLs of this environment
   ansible.builtin.shell: |
     set -e
-    for acl in "{{ claude_incus_sandbox_acl_name }}" "{{ claude_incus_sandbox_build_acl_name }}"; do
+    for acl in "{{ claude_incus_sandbox_acl_name }}-work" "{{ claude_incus_sandbox_acl_name }}-test"; do
       if incus network acl show "$acl" >/dev/null 2>&1; then
         incus network acl delete "$acl"
       fi
     done
   changed_when: false
 
-- name: 6. Unset Incus daemon upstream proxy settings (optional)
+- name: 10. Unset Incus daemon upstream proxy settings (optional)
   ansible.builtin.shell: |
     set -e
     incus config unset core.proxy_http || true
@@ -159,3 +200,4 @@
     msg:
       - "Teardown complete for Incus project '{{ claude_incus_sandbox_incus_project }}'."
       - "Host source directory '{{ claude_incus_sandbox_project_src }}' was preserved."
+      - "Claude's state (login, memory) in '{{ claude_incus_sandbox_state_dir }}/claude-home' was preserved."

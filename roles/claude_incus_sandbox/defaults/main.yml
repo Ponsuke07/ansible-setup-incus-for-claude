@@ -6,157 +6,105 @@ claude_incus_sandbox_state: "present"
 claude_incus_sandbox_incus_socket: "unix:/var/lib/incus/unix.socket"
 claude_incus_sandbox_incus_project: "claude-sandbox"
 claude_incus_sandbox_storage_pool: "default"
-claude_incus_sandbox_allow_host_mounts: true
 
-# Instance names, image, and mount settings
-claude_incus_sandbox_claude_container: "claude-dev"
-claude_incus_sandbox_build_vm: "build-vm"
-claude_incus_sandbox_project_src: "/tmp/claude-workspace"
+# Instance names and images (Debian / Ubuntu family)
+claude_incus_sandbox_work_vm: "work-vm"
+claude_incus_sandbox_test_vm: "test-vm"
 claude_incus_sandbox_image_alias: "ubuntu/24.04"
-# Image of the Build VM (Debian / Ubuntu family). Defaults to the image of claude-dev;
-# set it to build on another OS than the one Claude Code runs on.
-claude_incus_sandbox_build_image_alias: "{{ claude_incus_sandbox_image_alias }}"
-# Extra Incus instance config keys for the Build VM, merged over limits.cpu / limits.memory,
-# e.g. {"security.secureboot": "false"} to boot a self-built (unsigned) kernel.
-claude_incus_sandbox_build_extra_config: {}
+claude_incus_sandbox_test_image_alias: "{{ claude_incus_sandbox_image_alias }}"
 claude_incus_sandbox_nodejs_major: "22"
 
-# Resource limits
-claude_incus_sandbox_claude_cpu: "4"
-claude_incus_sandbox_claude_memory: "8GiB"
-# Build VM resources have no default: set claude_incus_sandbox_build_cpu,
-# claude_incus_sandbox_build_memory and claude_incus_sandbox_build_disk_size (root disk,
-# e.g. "40GiB"; it can only grow) in group_vars/all.yml or the envs/ file of the environment
+# Host directory shared as /workspace with work-vm (sources stay on the host: the user
+# reviews and pushes from there)
+claude_incus_sandbox_project_src: "/tmp/claude-workspace"
 
-# Build data disk of the Build VM: a custom block volume (Incus storage volume) formatted
-# and mounted at claude_incus_sandbox_build_data_path, for build output that needs fast
-# local I/O (e.g. bitbake TMPDIR / SSTATE_DIR / DL_DIR). /workspace is shared from the
-# host (virtiofs), which is slow for builds that create many small files.
+# Host directory of this environment: Claude's home state (~/.claude of work-vm: login,
+# memory), the read-only Claude Code configuration (/etc/claude-code of work-vm), the
+# dedicated sshd, and the test-vm deadline. Teardown keeps the Claude state (memory).
+claude_incus_sandbox_state_dir: "/var/lib/claude-incus-sandbox/{{ claude_incus_sandbox_incus_project }}"
+
+# Optional host directory with reviewed Claude Code skills (one directory per skill with a
+# SKILL.md), mounted read-only at ~/.claude/skills in work-vm. Empty: no skills.
+claude_incus_sandbox_skills_src: ""
+
+# ---- work-vm: Claude Code, builds, Incus for per-OS build containers ----
+# Resources have no default: set claude_incus_sandbox_work_cpu, claude_incus_sandbox_work_memory
+# and claude_incus_sandbox_work_disk_size (root disk, e.g. "40GiB"; it can only grow)
+# in group_vars/all.yml or the envs/ file of the environment.
+# Extra Incus instance config keys for work-vm, merged over limits.cpu / limits.memory
+claude_incus_sandbox_work_extra_config: {}
+
+# Build data disk of work-vm: a custom block volume formatted with ext4 and mounted at
+# claude_incus_sandbox_work_data_path, for build output that needs fast local I/O (e.g.
+# bitbake TMPDIR / SSTATE_DIR / DL_DIR). /workspace is shared from the host (virtiofs),
+# which is slow for builds that create many small files.
 # Empty size (default) = no data disk. The size can only grow.
 # The volume is not part of the VM's snapshots, so make restore-baseline keeps its
 # contents (build caches survive); teardown deletes it.
-claude_incus_sandbox_build_data_size: ""
-claude_incus_sandbox_build_data_path: "/build"
-claude_incus_sandbox_build_data_pool: "{{ claude_incus_sandbox_storage_pool }}"
-claude_incus_sandbox_build_data_volume: "{{ claude_incus_sandbox_build_vm }}-data"
+claude_incus_sandbox_work_data_size: ""
+claude_incus_sandbox_work_data_path: "/build"
+claude_incus_sandbox_work_data_pool: "{{ claude_incus_sandbox_storage_pool }}"
+claude_incus_sandbox_work_data_volume: "{{ claude_incus_sandbox_work_vm }}-data"
 # The data disk holds only rebuildable data, so it trades crash safety for speed: a power
 # loss or host crash can corrupt it (recover with: reformat, i.e. delete the volume).
-# - ext4 mount options: no atime updates, writeback journaling (data blocks are not
-#   ordered before metadata), no write barriers, journal commit every 60 s
+# - ext4 mount options: no atime updates, writeback journaling, no write barriers,
+#   journal commit every 60 s
 # - io.cache of the Incus disk device: "unsafe" ignores flush requests on the host
 #   (Incus VM disk option: "none", "writeback", or "unsafe")
 # Use "defaults" / "none" to get the usual crash-safe behavior.
-claude_incus_sandbox_build_data_mount_options: "noatime,data=writeback,barrier=0,commit=60"
-claude_incus_sandbox_build_data_io_cache: "unsafe"
+claude_incus_sandbox_work_data_mount_options: "noatime,data=writeback,barrier=0,commit=60"
+claude_incus_sandbox_work_data_io_cache: "unsafe"
 
-# Let builder use sudo without a password. When false (default), builds cannot change the
-# Build VM itself; set the Build VM up from the host instead (e.g. another Ansible playbook
-# over SSH as root, see scripts/build-vm-add-ssh-key.sh). Enable it only for projects whose
-# builds need root (e.g. this repository's integration test).
-claude_incus_sandbox_build_sudo: false
+# Take the clean-baseline snapshot of work-vm (make restore-baseline uses it)
+claude_incus_sandbox_work_snapshot: true
+# If true, recreate the clean-baseline snapshot of work-vm (use after changing work-vm)
+claude_incus_sandbox_work_refresh_snapshot: false
 
-# Take the clean-baseline snapshot of the Build VM (make restore-baseline uses it)
-claude_incus_sandbox_build_snapshot: true
+# ---- test-vm: disposable VM for kernel / driver tests ----
+claude_incus_sandbox_test_cpu: "2"
+claude_incus_sandbox_test_memory: "2GiB"
+claude_incus_sandbox_test_disk_size: "20GiB"
+# Extra Incus instance config keys for test-vm. security.secureboot is always "false"
+# (test-vm boots self-built kernels).
+claude_incus_sandbox_test_extra_config: {}
+# USB devices that work-vm may pass to test-vm (ssh testctl attach-usb <vid:pid>), e.g.
+#   - {vid: "1234", pid: "abcd", name: "USB headset"}
+# Devices not on the list are refused. Keep the list in the uncommitted group_vars.
+claude_incus_sandbox_test_usb_devices: []
+# test-vm stops automatically this many hours after "ssh testctl start" / "reset"
+# (a systemd timer on the host); "ssh testctl extend <hours>" moves the deadline, up to
+# claude_incus_sandbox_test_max_hours from now.
+claude_incus_sandbox_test_default_hours: 4
+claude_incus_sandbox_test_max_hours: 72
 
-# Dedicated bridges (names must be 15 characters or less due to Linux IFNAMSIZ)
-claude_incus_sandbox_build_bridge: "incusbr-sbx-bld"
-claude_incus_sandbox_build_cidr: "10.10.110.1/24"
-claude_incus_sandbox_build_gw: "10.10.110.1"
-claude_incus_sandbox_build_vm_ip: "10.10.110.20"
+# ---- Network ----
+# Dedicated bridges (names must be 15 characters or less due to Linux IFNAMSIZ).
+# work bridge: egress only to the gateway (tinyproxy, dedicated sshd), and SSH to test-vm.
+# test bridge: no egress; ingress only SSH from work-vm.
+claude_incus_sandbox_work_bridge: "incusbr-sbx-wrk"
+claude_incus_sandbox_work_cidr: "10.10.130.1/24"
+claude_incus_sandbox_work_vm_ip: "10.10.130.10"
+claude_incus_sandbox_test_bridge: "incusbr-sbx-tst"
+claude_incus_sandbox_test_cidr: "10.10.140.1/24"
+claude_incus_sandbox_test_vm_ip: "10.10.140.10"
 
-claude_incus_sandbox_claude_bridge: "incusbr-sbx-cld"
-claude_incus_sandbox_claude_cidr: "10.10.120.1/24"
-claude_incus_sandbox_claude_gw: "10.10.120.1"
-claude_incus_sandbox_claude_subnet: "10.10.120.0/24"
-
-# Network ACL and host tinyproxy settings
-claude_incus_sandbox_acl_name: "claude-egress-acl"
+# Network ACLs (<name>-work, <name>-test) and the host tinyproxy of this environment
+claude_incus_sandbox_acl_name: "claude-sandbox-acl"
 claude_incus_sandbox_proxy_port: 8888
-# Each environment (Incus project) runs its own tinyproxy instance on the host
 claude_incus_sandbox_tinyproxy_service: "claude-sandbox-tinyproxy@{{ claude_incus_sandbox_incus_project }}"
 claude_incus_sandbox_tinyproxy_conf_dir: "/etc/tinyproxy/claude-sandbox"
+# Dedicated sshd of this environment on the work bridge gateway (ssh testctl / hostdiag).
+# Its own port: a system sshd of the host listening on all addresses (0.0.0.0:22) would
+# otherwise take the connections.
+claude_incus_sandbox_sshd_service: "claude-sandbox-sshd@{{ claude_incus_sandbox_incus_project }}"
+claude_incus_sandbox_sshd_port: 2022
 
-# Outbound traffic of the Build VM. true (default): the Build VM reaches only the domains in
-# claude_incus_sandbox_build_allowed_domains, through a second tinyproxy instance of this
-# environment (claude-sandbox-tinyproxy@<project>-build, listening on the build bridge
-# gateway); an Incus Network ACL rejects all other egress of the build bridge.
-# Builds can be changed by Claude, so an unrestricted Build VM would let a prompt injection
-# send data anywhere. false: the Build VM reaches the Internet freely through NAT (former behavior).
-claude_incus_sandbox_build_restrict_egress: true
-# FQDN regular expressions the Build VM may connect to (HTTP, and HTTPS on port 443 only).
-# Add what your builds download (e.g. pypi.org, files.pythonhosted.org, galaxy.ansible.com).
-# Avoid general-purpose storage domains (e.g. *.amazonaws.com, storage.googleapis.com):
-# anyone can upload there, so they also work as a way to send data out.
-claude_incus_sandbox_build_allowed_domains:
-  - '^(.*\.)?ubuntu\.com$'
-  - '^(.*\.)?debian\.org$'
-# Ports the Build VM may open tunnels to (HTTP CONNECT) through its tinyproxy. 443 is HTTPS;
-# add the SSH ports of the git servers listed in claude_incus_sandbox_build_ssh_via_proxy_hosts
-# (e.g. 22, or 29418 for Gerrit). Plain HTTP works on any port without this.
-claude_incus_sandbox_build_connect_ports: [443]
-# ssh_config Host patterns (e.g. "git.corp.example", "*.corp.example") that SSH in the Build VM
-# (e.g. git clone over SSH) reaches through the Build VM tinyproxy (ProxyCommand nc -X connect).
-# The host names must also match claude_incus_sandbox_build_allowed_domains, and the ports
-# must be in claude_incus_sandbox_build_connect_ports. Used only when the egress is restricted.
-claude_incus_sandbox_build_ssh_via_proxy_hosts: []
-claude_incus_sandbox_build_acl_name: "{{ claude_incus_sandbox_acl_name }}-build"
-claude_incus_sandbox_build_tinyproxy_service: "claude-sandbox-tinyproxy@{{ claude_incus_sandbox_incus_project }}-build"
-
-# Let the dnsmasq of the dedicated bridges resolve only local names (.incus / .claude) and
-# not forward other queries to the host's resolver. Clients reach external hosts only
-# through tinyproxy, which resolves names on the host, so they do not need external DNS;
-# forwarding would let DNS queries carry data out. The build bridge is restricted only
-# when claude_incus_sandbox_build_restrict_egress is true.
-claude_incus_sandbox_dns_local_only: true
-
-# ssh builder <project> <target...> runs, as the regular builder user,
-#   cd /workspace/<project> && <claude_incus_sandbox_build_tool> <target...>
-# A project is a directory directly under /workspace that contains the targets file below,
-# which lists the targets allowed for that project (one per line, "#" starts a comment).
-# Adding or changing a project needs no playbook run.
-claude_incus_sandbox_build_tool: "/usr/bin/make"
-claude_incus_sandbox_build_targets_file: ".builder-targets"
-
-# If the workspace mount source of existing instances differs from claude_incus_sandbox_project_src,
-# the playbook stops with an error by default. Set to true only when intentionally switching the mount source
-claude_incus_sandbox_allow_workspace_switch: false
-
-# UID of the dev user (container) and the builder user (VM)
-# If empty, the owner UID of claude_incus_sandbox_project_src is detected and used
-claude_incus_sandbox_host_uid: ""
-
-# Claude Code response language ("language" in ~/.claude/settings.json), e.g. "japanese". Not set if empty
-claude_incus_sandbox_claude_language: ""
-
-# Claude Code CLI version and update control
-# If true, reinstall claude_incus_sandbox_claude_code_version on every playbook run
-claude_incus_sandbox_claude_code_version: "latest"
-claude_incus_sandbox_claude_code_update: false
-
-# If true, recreate the clean-baseline snapshot of the Build VM
-# (use after changing the Build VM configuration)
-claude_incus_sandbox_build_refresh_snapshot: false
-
-# Upstream (corporate) HTTP proxy and custom CA certificate (leave empty if not needed)
-claude_incus_sandbox_upstream_proxy: ""
-claude_incus_sandbox_upstream_no_proxy: "localhost,127.0.0.1,.incus,{{ claude_incus_sandbox_build_cidr }},{{ claude_incus_sandbox_claude_cidr }}"
-claude_incus_sandbox_custom_ca_cert_src: ""
-# Domains the host tinyproxy instances connect to directly instead of through the upstream
-# proxy, typically internal servers that the corporate proxy does not reach (no_proxy).
-# Use a leading dot for a whole domain (".corp.example") or a host name
-# ("git.corp.example"); see "upstream none" in tinyproxy.conf(5). The host must be able to
-# resolve and reach them. This does not allow them: add them to the allowlists
-# (claude_incus_sandbox_allowed_domains / claude_incus_sandbox_build_allowed_domains) too.
-claude_incus_sandbox_upstream_bypass_domains: []
-
-# Host firewall coexistence settings (UFW / Docker)
-claude_incus_sandbox_manage_host_firewall: true
-claude_incus_sandbox_fw_comment: "claude-incus-sbx-{{ claude_incus_sandbox_incus_project }}"
-
-# Teardown options
-claude_incus_sandbox_teardown_unset_daemon_proxy: false
-
-# List of FQDN regular expressions allowed for outbound traffic
+# FQDN regular expressions work-vm (Claude Code, builds, and the build containers inside
+# it) may connect to through the host tinyproxy. Add what your builds download (e.g.
+# pypi.org, files.pythonhosted.org). Avoid general-purpose storage domains (e.g.
+# *.amazonaws.com, storage.googleapis.com): anyone can upload there, so they also work as
+# a way to send data out. Every allowed domain can receive data; remove the ones you do
+# not need (e.g. GitHub).
 claude_incus_sandbox_allowed_domains:
   - '^(.*\.)?anthropic\.com$'
   - '^(.*\.)?claude\.ai$'
@@ -166,3 +114,46 @@ claude_incus_sandbox_allowed_domains:
   - '^(.*\.)?npmjs\.org$'
   - '^(.*\.)?nodesource\.com$'
   - '^(.*\.)?ubuntu\.com$'
+  - '^(.*\.)?debian\.org$'
+  # Images of the build containers (incus launch images:...) and their mirrors
+  - '^(.*\.)?images\.linuxcontainers\.org$'
+# Ports work-vm may open tunnels to (HTTP CONNECT) through tinyproxy. 443 is HTTPS; add the
+# SSH ports of the git servers in claude_incus_sandbox_ssh_via_proxy_hosts (e.g. 22).
+# Plain HTTP works on any port without this.
+claude_incus_sandbox_connect_ports: [443]
+# ssh_config Host patterns (e.g. "git.corp.example") that SSH in work-vm reaches through
+# tinyproxy (ProxyCommand nc -X connect). The host names must also match
+# claude_incus_sandbox_allowed_domains, and the ports must be in claude_incus_sandbox_connect_ports.
+claude_incus_sandbox_ssh_via_proxy_hosts: []
+
+# If the workspace mount source of an existing work-vm differs from claude_incus_sandbox_project_src,
+# the playbook stops with an error by default. Set to true only when intentionally switching it
+claude_incus_sandbox_allow_workspace_switch: false
+
+# UID of the dev user in work-vm. If empty, the owner UID of claude_incus_sandbox_project_src is used
+claude_incus_sandbox_host_uid: ""
+
+# Claude Code response language ("language" in the managed settings), e.g. "japanese". Not set if empty
+claude_incus_sandbox_claude_language: ""
+
+# Claude Code CLI version and update control
+# If true, reinstall claude_incus_sandbox_claude_code_version on every playbook run
+claude_incus_sandbox_claude_code_version: "latest"
+claude_incus_sandbox_claude_code_update: false
+
+# Upstream (corporate) HTTP proxy and custom CA certificate (leave empty if not needed)
+claude_incus_sandbox_upstream_proxy: ""
+claude_incus_sandbox_upstream_no_proxy: "localhost,127.0.0.1,.incus,{{ claude_incus_sandbox_work_cidr }},{{ claude_incus_sandbox_test_cidr }}"
+claude_incus_sandbox_custom_ca_cert_src: ""
+# Domains tinyproxy connects to directly instead of through the upstream proxy, typically
+# internal servers that the corporate proxy does not reach. Use a leading dot for a whole
+# domain (".corp.example") or a host name ("git.corp.example"); see "upstream none" in
+# tinyproxy.conf(5). This does not allow them: add them to claude_incus_sandbox_allowed_domains too.
+claude_incus_sandbox_upstream_bypass_domains: []
+
+# Host firewall coexistence settings (UFW / Docker)
+claude_incus_sandbox_manage_host_firewall: true
+claude_incus_sandbox_fw_comment: "claude-incus-sbx-{{ claude_incus_sandbox_incus_project }}"
+
+# Teardown options
+claude_incus_sandbox_teardown_unset_daemon_proxy: false

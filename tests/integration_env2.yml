@@ -1,22 +1,20 @@
 ---
-# Second environment for the integration test (used by make integration together with
-# tests/integration_vars.yml, which it overrides). It checks that two environments can
+# Second environment for the integration test (used by make integration IT_ENVS=2 together
+# with tests/integration_vars.yml, which it overrides). It checks that two environments can
 # live on the same host: every environment-specific value differs from the first one.
 
 claude_incus_sandbox_incus_project: "claude-sandbox-it2"
 claude_incus_sandbox_project_src: "/var/tmp/ansible-test/workspace2"
+claude_incus_sandbox_state_dir: "/var/tmp/ansible-test/state/claude-sandbox-it2"
 
-claude_incus_sandbox_build_bridge: "incusbr-it2-bld"
-claude_incus_sandbox_build_cidr: "10.20.111.1/24"
-claude_incus_sandbox_build_gw: "10.20.111.1"
-claude_incus_sandbox_build_vm_ip: "10.20.111.20"
+claude_incus_sandbox_work_bridge: "incusbr-it2-wrk"
+claude_incus_sandbox_work_cidr: "10.20.131.1/24"
+claude_incus_sandbox_work_vm_ip: "10.20.131.10"
+claude_incus_sandbox_test_bridge: "incusbr-it2-tst"
+claude_incus_sandbox_test_cidr: "10.20.141.1/24"
+claude_incus_sandbox_test_vm_ip: "10.20.141.10"
+claude_incus_sandbox_acl_name: "claude-sandbox-acl-it2"
 
-claude_incus_sandbox_claude_bridge: "incusbr-it2-cld"
-claude_incus_sandbox_claude_cidr: "10.20.121.1/24"
-claude_incus_sandbox_claude_gw: "10.20.121.1"
-claude_incus_sandbox_claude_subnet: "10.20.121.0/24"
-
-claude_incus_sandbox_acl_name: "claude-egress-acl-it2"
-
-# No build data disk in this environment (environment 1 has one)
-claude_incus_sandbox_build_data_size: ""
+# No build data disk and no skills in this environment (environment 1 has them)
+claude_incus_sandbox_work_data_size: ""
+claude_incus_sandbox_skills_src: ""

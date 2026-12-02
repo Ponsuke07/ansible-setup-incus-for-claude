@@ -1,0 +1,22 @@
+# Managed by Ansible: dedicated sshd of the Claude sandbox {{ claude_incus_sandbox_incus_project }}.
+# Only work-vm connects here, as claude-testctl or claude-hostdiag; their keys (in the
+# root-owned directory below) force one command each. Nothing else is possible.
+ListenAddress {{ _claude_incus_sandbox_work_gw }}:{{ claude_incus_sandbox_sshd_port }}
+HostKey /etc/ssh/claude-sandbox/{{ claude_incus_sandbox_incus_project }}/ssh_host_ed25519_key
+PidFile /run/claude-sandbox-sshd-{{ claude_incus_sandbox_incus_project }}.pid
+AuthorizedKeysFile /etc/ssh/claude-sandbox/{{ claude_incus_sandbox_incus_project }}/authorized_keys/%u
+AllowUsers claude-testctl claude-hostdiag
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+UsePAM no
+DisableForwarding yes
+PermitTTY no
+PermitUserRC no
+PermitUserEnvironment no
+PermitTunnel no
+GatewayPorts no
+Banner none
+PrintMotd no
+LogLevel VERBOSE

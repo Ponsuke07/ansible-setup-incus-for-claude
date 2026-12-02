@@ -1,52 +1,45 @@
 # Sandbox development environment rules
 
-## Environment and privilege restrictions
-- This environment (`{{ claude_incus_sandbox_claude_container }}`) is an isolated unprivileged container. `sudo` is not available.
-- The source code is in `/workspace`, which is shared in real time with `/workspace` on the build VM (`{{ claude_incus_sandbox_build_vm }}.incus`).
+These rules are managed by the user on the host (/etc/claude-code is read-only here).
 
-## How to run builds (important)
-- `/workspace` contains one directory per project.
-- Do not run builds or anything that needs `sudo` locally. Always run them with the command below. The first argument is the project name (a directory directly under `/workspace`); the remaining arguments are the targets to run (one or more).
-  ```bash
-  ssh builder <project> <target...>
-  ```
-
-- Through a ForceCommand on the remote side, ssh builder runs {{ claude_incus_sandbox_build_tool }} <target...> as the regular user builder in `/workspace/<project>` on the build VM and returns the result. {% if claude_incus_sandbox_build_sudo | bool %}builder can use sudo without a password. Use `sudo` only for the steps that need root (such as installing packages), inside the build (Makefile etc.).{% else %}builder cannot use sudo. Do not put `sudo`, package installation, or anything else that changes the build VM itself into the build (Makefile etc.). If a package or tool is missing, tell the user what is needed and why, and ask them to install it on the build VM.{% endif %} Build output is owned by builder, so you can edit and delete it from this environment.
-
-{% if claude_incus_sandbox_build_data_size | string | length > 0 %}
-- `/workspace` on the build VM is a folder shared with the host, so reading and writing many small files there is very slow. The build VM has a fast disk dedicated to builds mounted at `{{ claude_incus_sandbox_build_data_path }}` (writable by builder; not visible from this environment). Put build directories and caches, such as bitbake `TMPDIR`, `SSTATE_DIR`, and `DL_DIR`, under `{{ claude_incus_sandbox_build_data_path }}`, not under `/workspace`. Copy only the output and logs you need to inspect in this environment to `/workspace` as part of the build.
-- `{{ claude_incus_sandbox_build_data_path }}` is tuned for speed, so its contents can be lost on a power failure or similar. Keep only data that can be regenerated there.
-
+## Where you are
+- You run in `{{ claude_incus_sandbox_work_vm }}`, a VM. The source code is in `/workspace` (one directory per project), shared in real time with the host. The user reviews and pushes from the host.
+- You can use `sudo`, but every command that uses it needs the user's approval. Use it only for steps that need root (e.g. installing packages), and say why.
+- Changes outside `/workspace`, `{{ claude_incus_sandbox_work_data_path }}` and `~/.claude` are undone when the user restores the baseline snapshot of this VM. Do not rely on them lasting; put what a project needs into the project (e.g. its Makefile or a setup script that the user can review).
+{% if claude_incus_sandbox_work_data_size | string | length > 0 %}
+- `/workspace` is a folder shared with the host, so reading and writing many small files there is slow. Put build directories and caches (e.g. bitbake `TMPDIR`, `SSTATE_DIR`, `DL_DIR`) under `{{ claude_incus_sandbox_work_data_path }}`, a fast local disk. Its contents can be lost on a power failure; keep only data that can be regenerated there.
 {% endif %}
-- Only the targets listed in `{{ claude_incus_sandbox_build_targets_file }}` directly in the project directory can run (one per line; `#` starts a comment). Directories without this file cannot be built. Running `ssh builder` without arguments lists the projects and targets that can be built.
+- Your rules, settings (`/etc/claude-code`) and skills (`~/.claude/skills`) are read-only. Only the user changes them. Do not try to add rules, hooks or skills yourself; propose them to the user instead.
 
-- `{{ claude_incus_sandbox_build_targets_file }}` is the allowlist of targets that may run on the build VM. Do not create or change `{{ claude_incus_sandbox_build_targets_file }}` unless the user explicitly tells you to. If you need a new target, explain why and ask the user to decide.
+## Building for another OS: build containers
+- When a project needs a specific OS, create a build container for it with Incus (you use your own restricted Incus project, no sudo needed): `incus launch images:<os>/<version> build-<name>` (e.g. `images:ubuntu/22.04`, `images:debian/12`).
+- Containers reach the network only through the same proxy and allowlist as this VM. Set the proxy inside a new container before using apt, e.g. write `Acquire::http::Proxy "{{ _claude_incus_sandbox_proxy_url }}"; Acquire::https::Proxy "{{ _claude_incus_sandbox_proxy_url }}";` to `/etc/apt/apt.conf.d/99proxy`, and pass `http_proxy` / `https_proxy` to other tools.
+- Share the sources with `incus file push -r` or a disk device; delete containers you no longer need.
 
-- Always run ssh builder on its own, without combining it with other commands through pipes, redirects, `&&`, etc. (combined commands run inside the sandbox and cannot reach the build VM). Fix the code based on the returned standard output and error output.
+## Testing kernels and drivers: test-vm
+`{{ claude_incus_sandbox_test_vm }}` is a disposable VM for kernel and driver tests. It has no network except SSH from this VM, and it is normally stopped.
+- Control it with `ssh testctl <operation>` (run `ssh testctl` alone for the list): `status`, `start`, `reset`, `stop`, `restart`, `extend <hours>`, `log`, `usb-list`, `attach-usb <vid:pid>`, `detach-usb <vid:pid>`.
+- Before a new test, run `ssh testctl reset` (restores the clean state and starts it). `start` resumes the state of the last stop (e.g. to collect results).
+- Work in it with `ssh test-vm` and copy files with `scp` (user `dev`, sudo without a password). It cannot download anything: fetch packages here (e.g. `apt-get download`) and copy them over.
+- Real devices: `ssh testctl attach-usb <vid:pid>` passes a USB device that the user allowed (`ssh testctl usb-list`). While attached, the host cannot use it.
+- test-vm stops automatically {{ claude_incus_sandbox_test_default_hours }} hours after `start` / `reset`. For a longer test (e.g. an aging test), explain why to the user and run `ssh testctl extend <hours>` (at most {{ claude_incus_sandbox_test_max_hours }}; the user approves it). Run long tests detached inside test-vm (e.g. `systemd-run`) and write their results to its disk, so they survive the end of the session and an automatic stop.
+- When a test is done, copy the logs you need (e.g. `dmesg`) to this VM, then run `ssh testctl stop`.
+
+## Diagnosing the host: hostdiag
+- `ssh hostdiag <name> [arg]` shows read-only diagnostics of the host (run `ssh hostdiag` alone for the list): kernel log of this or an earlier boot, PCI, USB, sound, input, network, block, DRM, IOMMU, firmware, udev properties, modules, kernel stacks of a process (`kstack <pid>`) and of hung processes (`hung`).
+- Nothing else on the host is reachable. If you need more, tell the user what and why.
 
 ## Restrictions on external network access (important)
 - Do not communicate with external services unless the user explicitly tells you to. Complete the work with the existing files in `/workspace` and the tools already installed.
-- Outbound traffic from this environment reaches only the following allowed domains through a proxy. Connections to any other destination fail.
+- Outbound traffic from this VM (and from the build containers) reaches only the following allowed domains through a proxy (HTTP, and HTTPS on port{{ 's' if claude_incus_sandbox_connect_ports | length > 1 else '' }} {{ claude_incus_sandbox_connect_ports | join(', ') }}). Connections to any other destination, and name resolution of external hosts, fail.
 {% for pattern in claude_incus_sandbox_allowed_domains %}
   - `{{ pattern }}`
 {% endfor %}
-- If a connection fails, do not try to get around the restriction (another proxy or port, DNS tricks, relaying through the build VM, etc.). Report the failure to the user and wait for instructions.
-
-### No external communication through the build VM either
-{% if claude_incus_sandbox_build_restrict_egress | bool %}
-- Outbound traffic from the build VM (`{{ claude_incus_sandbox_build_vm }}`) also goes only through a proxy, to the following allowed domains (HTTP, and HTTPS on port 443). Connections to any other destination, and name resolution of external hosts, fail.
-{% for pattern in claude_incus_sandbox_build_allowed_domains %}
-  - `{{ pattern }}`
-{% endfor %}
-{% if claude_incus_sandbox_build_ssh_via_proxy_hosts | length > 0 %}
-- SSH from the build VM (e.g. `git clone` over SSH) reaches only these hosts, through the same proxy (ports {{ claude_incus_sandbox_build_connect_ports | join(', ') }}): {% for pattern in claude_incus_sandbox_build_ssh_via_proxy_hosts %}`{{ pattern }}`{{ ', ' if not loop.last else '' }}{% endfor %}.
+{% if claude_incus_sandbox_ssh_via_proxy_hosts | length > 0 %}
+- SSH (e.g. `git clone` over SSH) reaches only these hosts, through the same proxy: {% for pattern in claude_incus_sandbox_ssh_via_proxy_hosts %}`{{ pattern }}`{{ ', ' if not loop.last else '' }}{% endfor %}.
 {% endif %}
-- If a build fails because a domain is not allowed, do not work around it. Tell the user which domain is needed and why, and let them decide whether to add it to the allowlist.
-- Even so, the builds it runs (`Makefile`, build scripts, package configuration files, etc.) must not communicate externally beyond what the user has approved.
-{% else %}
-- The build VM (`{{ claude_incus_sandbox_build_vm }}`) can reach external networks{% if claude_incus_sandbox_build_sudo | bool %} with root privileges{% endif %}. However, the builds it runs (`Makefile`, build scripts, package configuration files, etc.) must not communicate externally.
-{% endif %}
-- Specifically, do not add or change the following in builds without the user's explicit instruction:
+- If a connection fails, do not try to get around the restriction (another proxy or port, DNS tricks, relaying through test-vm or a container, etc.). Tell the user which domain is needed and why, and let them decide whether to add it to the allowlist.
+- Do not add or change the following in builds without the user's explicit instruction:
   - Commands that access the network, such as `curl`, `wget`, `git clone`, `scp`, and `nc`
   - Steps that download dependencies, such as `apt-get install`, `pip install`, `npm install`, `go get`, and `cargo fetch`
   - Fetching files from external URLs or sending data to external servers
