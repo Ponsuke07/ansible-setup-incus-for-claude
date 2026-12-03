@@ -49,6 +49,64 @@ The playbook does not set up the following. Prepare them on the host before runn
 ansible-galaxy collection install --upgrade -r requirements.yml
 ```
 
+For a freshly installed Ubuntu 24.04 (Desktop or Server), follow [Preparing a fresh Ubuntu 24.04 host](#preparing-a-fresh-ubuntu-2404-host). The playbook checks the Incus, KVM and storage pool requirements at the start and stops with a hint if one is missing.
+
+### Preparing a fresh Ubuntu 24.04 host
+
+Run these steps as the user who will run the playbook (a regular user with `sudo`), in this order.
+
+1. **Corporate proxy** (skip without one). apt, pip and Ansible Galaxy need it; the playbook sets the Incus daemon's proxy itself (`claude_incus_sandbox_upstream_proxy`).
+
+   ```bash
+   PROXY=http://proxy.example.com:8080
+   printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' "$PROXY" "$PROXY" | sudo tee /etc/apt/apt.conf.d/95proxy
+   export http_proxy=$PROXY https_proxy=$PROXY no_proxy=localhost,127.0.0.1
+   ```
+
+   Add the `export` line to `~/.bashrc` for later shells. For a TLS-intercepting proxy, also install its CA certificate (`sudo cp corp-root-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates`) and set `claude_incus_sandbox_custom_ca_cert_src`.
+
+2. **Packages**: Incus, QEMU and UEFI firmware (work-vm and test-vm are VMs; without QEMU, Incus can only create containers), git, and venv for Ansible.
+
+   ```bash
+   sudo apt update
+   sudo apt install -y incus qemu-system-x86 ovmf git python3-venv
+   ```
+
+   Ubuntu 24.04 ships Incus 6.0 LTS (universe); the integration test uses it.
+
+3. **Incus permissions**: add the user to `incus-admin`, then **log out and log in again** (on Desktop, end the session or reboot; `newgrp` affects only one shell).
+
+   ```bash
+   sudo usermod -aG incus-admin "$USER"
+   ```
+
+4. **KVM**: `/dev/kvm` must exist. If not, enable Intel VT-x / AMD-V (SVM) in the BIOS/UEFI setup. For `make integration` (nested VMs), `cat /sys/module/kvm_intel/parameters/nested` (or `kvm_amd`) must print `Y` / `1`.
+
+5. **Initialize Incus and create the storage pool** set in `claude_incus_sandbox_storage_pool`. `--minimal` creates the pool `default` (dir, under `/var/lib/incus`); to keep the VMs on another disk, create a pool there:
+
+   ```bash
+   incus admin init --minimal
+   sudo mkdir -p /data/incus                      # an empty directory, e.g. on a data disk
+   incus storage create data dir source=/data/incus
+   ```
+
+   Or use `claude_incus_sandbox_storage_pool: "default"`.
+
+6. **Workspace directory** (`claude_incus_sandbox_project_src`), owned by the user: its owner UID becomes the UID of dev in work-vm.
+
+   ```bash
+   sudo mkdir -p /srv/claude-workspace && sudo chown "$USER": /srv/claude-workspace
+   ```
+
+7. **Ansible**: clone this repository, install ansible-core (e.g. `python3 -m venv ~/.venv/ansible && . ~/.venv/ansible/bin/activate && pip install ansible-core`) and the collections as shown above, with the proxy variables of step 1 set.
+
+8. Continue with [Setup](#setup).
+
+On Desktop, also check:
+
+- **Automatic suspend** (Settings → Power): a suspended host also pauses work-vm, builds and test-vm. Turn it off on a machine used for long builds.
+- **UFW** is installed but inactive by default; the playbook adds its rules only when UFW is active, so enabling it later needs another playbook run.
+
 ## Warning: changes to the host
 
 This playbook changes **the host itself considerably**, not only Incus (packages, firewall, users, sudoers, an sshd instance, kernel parameters, AppArmor, etc.). Review the table below before applying it to a host used for other purposes.

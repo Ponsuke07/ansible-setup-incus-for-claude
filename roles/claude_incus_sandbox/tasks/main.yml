@@ -138,6 +138,80 @@
           skills to a directory outside the workspace (e.g. /etc/claude-skills).
         quiet: true
 
+    # Host prerequisites that the playbook does not set up (see "Preparing a fresh Ubuntu
+    # 24.04 host" in README.md). On a freshly installed host, the later tasks would otherwise
+    # fail with errors that do not point to the cause (e.g. "QEMU command not available for
+    # CPU architecture" when creating work-vm).
+    - name: Query the Incus daemon as the user running the playbook
+      ansible.builtin.command:
+        argv: [incus, query, /1.0]
+      register: _claude_incus_sandbox_incus_server
+      changed_when: false
+      failed_when: false
+
+    - name: Check that Incus is installed, initialized and usable without sudo
+      ansible.builtin.assert:
+        that:
+          - _claude_incus_sandbox_incus_server.rc | default(1) == 0
+        fail_msg: >-
+          Cannot use Incus as the user running the playbook
+          ({{ (_claude_incus_sandbox_incus_server.stderr | default('', true)
+               or _claude_incus_sandbox_incus_server.msg | default('', true)) | trim }}).
+          Install Incus ("sudo apt install incus qemu-system-x86 ovmf"), add this user to the
+          incus-admin group ("sudo usermod -aG incus-admin $USER", then log in again), and
+          initialize it ("incus admin init --minimal"). See "Preparing a fresh Ubuntu 24.04 host" in README.md.
+        quiet: true
+
+    - name: Check that Incus can run virtual machines
+      vars:
+        _claude_incus_sandbox_incus_env: "{{ (_claude_incus_sandbox_incus_server.stdout | from_json).environment }}"
+      ansible.builtin.assert:
+        that:
+          - "'qemu' in (_claude_incus_sandbox_incus_env.driver | default(''))"
+        fail_msg: >-
+          Incus has no VM driver (drivers: {{ _claude_incus_sandbox_incus_env.driver | default('unknown') }}).
+          work-vm and test-vm are VMs: install QEMU and UEFI firmware ("sudo apt install qemu-system-x86 ovmf"),
+          then restart Incus ("sudo systemctl restart incus").
+        quiet: true
+
+    - name: Check that KVM is available
+      ansible.builtin.stat:
+        path: /dev/kvm
+      register: _claude_incus_sandbox_dev_kvm
+
+    - name: Stop if /dev/kvm is missing
+      ansible.builtin.assert:
+        that:
+          - _claude_incus_sandbox_dev_kvm.stat.exists
+        fail_msg: >-
+          /dev/kvm does not exist: enable the CPU virtualization extensions (Intel VT-x / AMD-V,
+          "SVM") in the BIOS/UEFI setup and check that kvm_intel or kvm_amd is loaded ("lsmod | grep kvm").
+        quiet: true
+
+    - name: Check that the storage pools exist
+      ansible.builtin.command:
+        argv: [incus, storage, show, "{{ item }}"]
+      register: _claude_incus_sandbox_pool_check
+      changed_when: false
+      failed_when: false
+      # The data pool is used only with the build data disk (claude_incus_sandbox_work_data_size)
+      loop: >-
+        {{ ([claude_incus_sandbox_storage_pool]
+            + ([claude_incus_sandbox_work_data_pool] if claude_incus_sandbox_work_data_size | string | length > 0 else []))
+           | unique }}
+
+    - name: Stop if a storage pool is missing
+      ansible.builtin.assert:
+        that:
+          - _claude_incus_sandbox_pool_check.results | selectattr('rc', 'ne', 0) | list | length == 0
+        fail_msg: >-
+          Incus storage pool(s) not found:
+          {{ _claude_incus_sandbox_pool_check.results | selectattr('rc', 'ne', 0) | map(attribute='item') | join(', ') }}
+          (existing: see "incus storage list"). Create it, e.g.
+          "incus storage create <name> dir source=/data/incus" (the directory must exist and be empty),
+          or set claude_incus_sandbox_storage_pool to an existing pool.
+        quiet: true
+
     # Stop if the workspace mount source of an existing work-vm differs from project_src.
     # Running with a changed project_src would silently switch the mount source to another
     # directory, making the contents of /workspace appear to have vanished
