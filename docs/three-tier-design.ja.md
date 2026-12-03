@@ -145,6 +145,7 @@ VM の部分は libvirt でもできますが、work-vm の中の OS ごとの�
   - ビルドツール
   - Incus（ディストリビューションのパッケージ）と、コンテナに必要なもの（`dnsmasq-base`、`squashfs-tools`、
     `xz-utils`、`zstd`、`nftables` など）
+  - work-vm の中で VM を動かすための QEMU と OVMF
   - Node.js と Claude Code
 
   Incus の `core.proxy_*` を work の tinyproxy に向けて、イメージも許可リストを通して取得するようにします。
@@ -279,7 +280,9 @@ test-vm は、テストに必要な間だけ動かします。理由は次のと
 Claude が work-vm の中で Incus を使って作り（`incus launch images:<os> build-<os>`）、中で apt のプロキシを
 設定します。決まりごとは CLAUDE.md に書きます。playbook ではビルドコンテナを作りません。
 dev の制限付きプロジェクトの中の特権のないコンテナなので、それ以上が必要なビルド（たとえば `mknod` や
-binfmt の登録）は、同じ方法で作る VM（`--vm`）で行います。
+binfmt の登録）は、同じ方法で作る VM（`--vm`）で行います。これには、ホストで入れ子の仮想化が有効になっている
+必要があります。既存の work-vm では、QEMU を入れたあとに VM のドライバを認識させるため、playbook が Incus を
+一度だけ再起動します。
 
 ### スキル
 

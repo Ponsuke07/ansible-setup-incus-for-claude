@@ -15,6 +15,7 @@ These rules are managed by the user on the host (/etc/claude-code is read-only h
 - When a project needs a specific OS, create a build container for it with Incus (you use your own restricted Incus project, no sudo needed): `incus launch images:<os>/<version> build-<name>` (e.g. `images:ubuntu/22.04`, `images:debian/12`).
 - Containers reach the network only through the same proxy and allowlist as this VM. Set the proxy inside a new container before using apt, e.g. write `Acquire::http::Proxy "{{ _claude_incus_sandbox_proxy_url }}"; Acquire::https::Proxy "{{ _claude_incus_sandbox_proxy_url }}";` to `/etc/apt/apt.conf.d/99proxy`, and pass `http_proxy` / `https_proxy` to other tools.
 - Share the sources with `incus file push -r` or a disk device; delete containers you no longer need.
+- Containers are unprivileged. For builds that need more (e.g. `mknod`, mounts or binfmt registration, as Isar / sbuild does), create a VM the same way instead: `incus launch images:debian/12 build-<name> --vm -d root,size=100GiB` (run `resize2fs` on its root partition if the file system does not use the whole disk). This needs `/dev/kvm` in this VM; if `incus launch --vm` fails because of it, tell the user.
 
 ## Testing kernels and drivers: test-vm
 `{{ claude_incus_sandbox_test_vm }}` is a disposable VM for kernel and driver tests. It has no network except SSH from this VM, and it is normally stopped.

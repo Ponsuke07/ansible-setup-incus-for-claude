@@ -55,7 +55,7 @@ The playbook does not set up the following. Prepare them on the host before runn
 - Incus installed and initialized (`incus admin init`)
 - The user running the playbook is in the `incus-admin` group and can use `sudo`
 - The storage pool set in `claude_incus_sandbox_storage_pool` exists
-- KVM is available; nested virtualization (`kvm_intel` / `kvm_amd` `nested=1`) to run this repository's integration test in work-vm
+- KVM is available; nested virtualization (`kvm_intel` / `kvm_amd` `nested=1`) for VMs inside work-vm (builds that do not work in a container) and for this repository's integration test
 - ansible-core 2.21.6 or later and the collections in `requirements.yml` (community.general 14.0.1, community.crypto 3.6.0, ansible.posix 2.2.2 or later). These are the versions the playbook is tested with; older versions are not supported, and the playbook stops at the start if it finds them. The packages of some distributions are too old (e.g. Ubuntu 24.04 ships ansible-core 2.16 and community.general 8.3.0, which fail to create VMs on Incus 7), so install them with pip and Ansible Galaxy:
 
 ```bash
@@ -97,7 +97,7 @@ Run these steps as the user who will run the playbook (a regular user with `sudo
    sudo usermod -aG incus-admin "$USER"
    ```
 
-4. **KVM**: `/dev/kvm` must exist. If not, enable Intel VT-x / AMD-V (SVM) in the BIOS/UEFI setup. For `make integration` (nested VMs), `cat /sys/module/kvm_intel/parameters/nested` (or `kvm_amd`) must print `Y` / `1`.
+4. **KVM**: `/dev/kvm` must exist. If not, enable Intel VT-x / AMD-V (SVM) in the BIOS/UEFI setup. For VMs inside work-vm and `make integration` (nested VMs), `cat /sys/module/kvm_intel/parameters/nested` (or `kvm_amd`) must print `Y` / `1`.
 
 5. **Initialize Incus and create the storage pool** set in `claude_incus_sandbox_storage_pool`. `--minimal` creates the pool `default` (dir, under `/var/lib/incus`); to keep the VMs on another disk, create a pool there:
 
@@ -177,7 +177,7 @@ Log in to Claude Code on the first start. The login and the memory live on the h
 ### What Claude can do in work-vm
 
 - Build directly (`make`, compilers, ...). Commands that need `sudo`, or that must run outside Claude Code's own sandbox (bubblewrap), need the user's approval each time. Only the managed permission rules apply (`allowManagedPermissionRulesOnly`), so "always allow" answers do not persist.
-- Create build containers for other OSes with Incus (`incus launch images:debian/12 build-deb12`). dev is in the `incus` group, not `incus-admin`: it gets its own restricted project and cannot create privileged containers or mount files of work-vm into them.
+- Create build containers for other OSes with Incus (`incus launch images:debian/12 build-deb12`). dev is in the `incus` group, not `incus-admin`: it gets its own restricted project and cannot create privileged containers or mount files of work-vm into them. Builds that an unprivileged container does not allow (e.g. Isar: `mknod`, binfmt) run in a VM (`incus launch ... --vm`; needs nested virtualization).
 - Test kernels and drivers in test-vm: `ssh testctl reset` (clean state, started), `ssh test-vm`, `scp`, `ssh testctl attach-usb <vid:pid>` (devices in `claude_incus_sandbox_test_usb_devices` only), `ssh testctl stop`. test-vm stops automatically `claude_incus_sandbox_test_default_hours` after `start` / `reset`; `ssh testctl extend <hours>` (approved by the user) moves the deadline, up to `claude_incus_sandbox_test_max_hours`.
 - Read host diagnostics: `ssh hostdiag <name> [arg]` (`ssh hostdiag` lists them).
 

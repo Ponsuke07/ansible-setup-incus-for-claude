@@ -131,8 +131,8 @@ inside work-vm would then need a second tool.
 - User `dev` (UID of the workspace owner) with sudo; Claude Code asks the user before each
   command that uses it.
 - Packages: build tools, Incus (distribution package) with what containers need
-  (`dnsmasq-base`, `squashfs-tools`, `xz-utils`, `zstd`, `nftables`, ...), Node.js and
-  Claude Code. Incus's `core.proxy_*` points at the work tinyproxy so that images come
+  (`dnsmasq-base`, `squashfs-tools`, `xz-utils`, `zstd`, `nftables`, ...), QEMU and OVMF
+  for VMs inside work-vm, Node.js and Claude Code. Incus's `core.proxy_*` points at the work tinyproxy so that images come
   through the allowlist.
 - `/workspace`: a host directory. Sources stay on the host, so the user reviews and pushes
   from the host. Build output goes to `/build` (optional data disk), because virtiofs is slow
@@ -247,7 +247,9 @@ numbers, process memory or command lines, anything that changes state.
 Claude creates them in work-vm with Incus (`incus launch images:<os> build-<os>`) and sets the
 apt proxy inside. CLAUDE.md describes the convention. The playbook does not create them.
 They are unprivileged containers in dev's restricted project; builds that need more (for
-example `mknod` or binfmt registration) run in a VM created the same way (`--vm`).
+example `mknod` or binfmt registration) run in a VM created the same way (`--vm`); this needs
+nested virtualization on the host. The playbook restarts Incus in an existing work-vm once,
+so that it detects the VM driver after QEMU is installed.
 
 ### Skills
 

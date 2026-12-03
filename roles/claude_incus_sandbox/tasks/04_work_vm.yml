@@ -73,7 +73,7 @@
           no_proxy="{{ _claude_incus_sandbox_no_proxy }}"
       register: _claude_incus_sandbox_work_env_proxy
 
-    - name: Install packages (build tools, Incus for build containers, SSH client, sandbox tools)
+    - name: Install packages (build tools, Incus for build containers and VMs, SSH client, sandbox tools)
       ansible.builtin.apt:
         name:
           - build-essential
@@ -98,6 +98,10 @@
           - rsync
           - attr
           - acl
+          # VMs inside work-vm (incus launch --vm), for builds that an unprivileged
+          # container does not allow (e.g. mknod, mounts and binfmt registration of Isar)
+          - qemu-system-x86
+          - ovmf
         state: present
         update_cache: true
 
@@ -343,6 +347,33 @@
         executable: /bin/bash
       register: _claude_incus_sandbox_work_incus
       changed_when: "'CHANGED' in _claude_incus_sandbox_work_incus.stdout"
+
+    # Incus detects its drivers when the daemon starts. In an existing work-vm it was started
+    # before QEMU was installed: restart it once so that it offers VMs. Without nested
+    # virtualization on the host (no /dev/kvm in work-vm), it still cannot run VMs; build
+    # containers work either way.
+    - name: Let Incus in work-vm detect the VM driver
+      ansible.builtin.shell: |
+        set -eo pipefail
+        has_qemu() { incus query /1.0 | python3 -c 'import json,sys; sys.exit("qemu" not in json.load(sys.stdin)["environment"]["driver"])'; }
+        if ! has_qemu; then
+          systemctl restart incus.service
+          incus admin waitready --timeout=300
+          echo CHANGED
+          has_qemu || echo "NO_VM_DRIVER"
+        fi
+      args:
+        executable: /bin/bash
+      register: _claude_incus_sandbox_work_vm_driver
+      changed_when: "'CHANGED' in _claude_incus_sandbox_work_vm_driver.stdout"
+
+    - name: Warn that work-vm cannot run VMs
+      when: "'NO_VM_DRIVER' in _claude_incus_sandbox_work_vm_driver.stdout"
+      ansible.builtin.debug:
+        msg: >-
+          Incus in work-vm has no VM driver (/dev/kvm is probably missing: enable nested
+          virtualization on the host, kvm_intel / kvm_amd nested=1, and restart work-vm).
+          Build containers work; VMs inside work-vm (incus launch --vm) do not.
 
     # The proxy variables come from /etc/environment (read via PAM, e.g. by "su - dev").
     # CLAUDE_CONFIG_DIR keeps all of Claude Code's state (including .claude.json) on the
