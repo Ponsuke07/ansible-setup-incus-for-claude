@@ -144,8 +144,11 @@
       ansible.builtin.shell: |
         set -eo pipefail
         if command -v iptables >/dev/null 2>&1 && iptables -nL DOCKER-USER >/dev/null 2>&1; then
-          while iptables -S DOCKER-USER | grep -F -- "--comment {{ claude_incus_sandbox_fw_comment }}" >/dev/null 2>&1; do
-            RULE=$(iptables -S DOCKER-USER | grep -F -- "--comment {{ claude_incus_sandbox_fw_comment }}" | sed -n '1{s/^-A /-D /;p}')
+          # Match the whole comment: the comment of another environment may start with this
+          # one (e.g. claude-sandbox and claude-sandbox-2)
+          ours() { iptables -S DOCKER-USER | grep -E -- "--comment {{ claude_incus_sandbox_fw_comment }}( |$)"; }
+          while ours >/dev/null 2>&1; do
+            RULE=$(ours | sed -n '1{s/^-A /-D /;p}')
             eval "iptables ${RULE}"
           done
         fi
@@ -157,7 +160,8 @@
       ansible.builtin.shell: |
         set -eo pipefail
         if command -v ufw >/dev/null 2>&1; then
-          nums=$(ufw status numbered | grep -F "# {{ claude_incus_sandbox_fw_comment }}" | sed -E 's/^\[ *([0-9]+)\].*/\1/' | sort -rn || true)
+          # Whole comment at the end of the line (see above)
+          nums=$(ufw status numbered | grep -E "# {{ claude_incus_sandbox_fw_comment }}[[:space:]]*$" | sed -E 's/^\[ *([0-9]+)\].*/\1/' | sort -rn || true)
           for n in $nums; do
             ufw --force delete "$n"
           done

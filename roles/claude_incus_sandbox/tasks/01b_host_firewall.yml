@@ -103,8 +103,11 @@
 
           iptables -nL DOCKER-USER >/dev/null 2>&1 || exit 0
 
-          while iptables -S DOCKER-USER | grep -F -- "--comment ${COMMENT}" >/dev/null 2>&1; do
-            RULE=$(iptables -S DOCKER-USER | grep -F -- "--comment ${COMMENT}" | sed -n '1{s/^-A /-D /;p}')
+          # Match the whole comment: the comment of another environment may start with this
+          # one (e.g. claude-sandbox and claude-sandbox-2). Project names are [a-z0-9-] only.
+          ours() { iptables -S DOCKER-USER | grep -E -- "--comment ${COMMENT}( |$)"; }
+          while ours >/dev/null 2>&1; do
+            RULE=$(ours | sed -n '1{s/^-A /-D /;p}')
             eval "iptables ${RULE}"
           done
 
