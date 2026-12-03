@@ -1,35 +1,42 @@
 ---
-- name: Create dedicated Incus project if not exists
-  ansible.builtin.shell: |
-    set -e
-    if ! incus project show "{{ claude_incus_sandbox_incus_project }}" >/dev/null 2>&1; then
-      incus project create "{{ claude_incus_sandbox_incus_project }}" \
-        -c features.images=true \
-        -c features.profiles=true \
-        -c features.storage.volumes=true \
-        -c features.networks=false
-      echo CHANGED
-    fi
-  register: _claude_incus_sandbox_project_create
-  changed_when: "'CHANGED' in _claude_incus_sandbox_project_create.stdout"
+# lxd_project / lxd_profile compare the whole config (devices) with what they are given,
+# even with merge_*: pass the current settings with ours applied on top, so that settings
+# Incus adds by itself (e.g. other features.*) neither show as a change nor get removed.
+- name: Read the current dedicated Incus project
+  ansible.builtin.command: "incus query /1.0/projects/{{ claude_incus_sandbox_incus_project }}"
+  register: _claude_incus_sandbox_project_cur
+  changed_when: false
+  failed_when: false
+
+# Incus refuses to change these features while the project has instances
+- name: Ensure the dedicated Incus project with its own images, profiles and storage volumes
+  community.general.lxd_project:
+    url: "{{ claude_incus_sandbox_incus_socket }}"
+    name: "{{ claude_incus_sandbox_incus_project }}"
+    config: >-
+      {{ ((_claude_incus_sandbox_project_cur.stdout | from_json).config | default({})
+          if _claude_incus_sandbox_project_cur.rc == 0 else {})
+         | combine({'features.images': 'true',
+                    'features.profiles': 'true',
+                    'features.storage.volumes': 'true',
+                    'features.networks': 'false'}) }}
+
+- name: Read the default profile of the project
+  ansible.builtin.command: "incus --project {{ claude_incus_sandbox_incus_project }} query /1.0/profiles/default"
+  register: _claude_incus_sandbox_profile_cur
+  changed_when: false
 
 - name: Ensure root disk in project's default profile uses '{{ claude_incus_sandbox_storage_pool }}'
-  ansible.builtin.shell: |
-    set -eo pipefail
-    P="{{ claude_incus_sandbox_incus_project }}"
-    if incus --project "$P" profile device show default | grep "^root:" >/dev/null; then
-      CURRENT=$(incus --project "$P" profile device get default root pool)
-      if [ "$CURRENT" != "{{ claude_incus_sandbox_storage_pool }}" ]; then
-        incus --project "$P" profile device set default root pool="{{ claude_incus_sandbox_storage_pool }}"
-        echo CHANGED
-      fi
-    else
-      incus --project "$P" profile device add default root disk \
-        path=/ \
-        pool="{{ claude_incus_sandbox_storage_pool }}"
-      echo CHANGED
-    fi
-  args:
-    executable: /bin/bash
-  register: _claude_incus_sandbox_project_root
-  changed_when: "'CHANGED' in _claude_incus_sandbox_project_root.stdout"
+  community.general.lxd_profile:
+    url: "{{ claude_incus_sandbox_incus_socket }}"
+    project: "{{ claude_incus_sandbox_incus_project }}"
+    name: default
+    # The module writes the whole profile: keep its config and description as they are
+    config: "{{ _claude_incus_sandbox_profile.config | default({}) }}"
+    description: "{{ _claude_incus_sandbox_profile.description | default('') }}"
+    devices: >-
+      {{ _claude_incus_sandbox_profile.devices | default({})
+         | combine({'root': {'type': 'disk', 'path': '/', 'pool': claude_incus_sandbox_storage_pool}},
+                   recursive=true) }}
+  vars:
+    _claude_incus_sandbox_profile: "{{ _claude_incus_sandbox_profile_cur.stdout | from_json }}"

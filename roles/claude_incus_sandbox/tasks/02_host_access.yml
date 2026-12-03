@@ -172,21 +172,18 @@
       USB={{ dev.vid }}:{{ dev.pid }} {{ dev.name | default('') | regex_replace('[^A-Za-z0-9 ._()-]', '') }}
       {% endfor %}
 
+# Kept as long as it is valid (the host key is pinned in work-vm); a broken key is replaced
 - name: Generate the host key of the dedicated sshd
   become: true
-  ansible.builtin.command:
-    argv:
-      - ssh-keygen
-      - -q
-      - -t
-      - ed25519
-      - -N
-      - ""
-      - -C
-      - "claude-sandbox-sshd@{{ claude_incus_sandbox_incus_project }}"
-      - -f
-      - "/etc/ssh/claude-sandbox/{{ claude_incus_sandbox_incus_project }}/ssh_host_ed25519_key"
-    creates: "/etc/ssh/claude-sandbox/{{ claude_incus_sandbox_incus_project }}/ssh_host_ed25519_key"
+  community.crypto.openssh_keypair:
+    path: "/etc/ssh/claude-sandbox/{{ claude_incus_sandbox_incus_project }}/ssh_host_ed25519_key"
+    type: ed25519
+    comment: "claude-sandbox-sshd@{{ claude_incus_sandbox_incus_project }}"
+    # Also replace a key that cannot be read (work-vm gets the new public key on this run)
+    regenerate: full_idempotence
+    owner: root
+    group: root
+    mode: "0600"
   notify: Restart the dedicated sshd
 
 # sshd (also "sshd -t") needs its privilege separation directory, which only the system
