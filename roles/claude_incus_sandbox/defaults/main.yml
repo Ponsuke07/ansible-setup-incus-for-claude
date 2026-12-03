@@ -2,6 +2,14 @@
 # State control: "present" to provision, "absent" (with --tags teardown) to destroy
 claude_incus_sandbox_state: "present"
 
+# Minimum versions of ansible-core and the collections (the tested versions; keep them in
+# sync with requirements.yml). The playbook stops at the start if they are older.
+claude_incus_sandbox_min_ansible_core: "2.21.6"
+claude_incus_sandbox_min_collections:
+  community.general: "14.0.1"
+  community.crypto: "3.6.0"
+  ansible.posix: "2.2.2"
+
 # Incus project and storage settings
 claude_incus_sandbox_incus_socket: "unix:/var/lib/incus/unix.socket"
 claude_incus_sandbox_incus_project: "claude-sandbox"

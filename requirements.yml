@@ -1,5 +1,11 @@
 ---
+# Minimum versions: the versions the playbook is tested with. Older versions are not
+# supported (e.g. ansible-core 2.16 with community.general 8.3.0 from the Ubuntu 24.04
+# packages failed to create the Build VM on Incus 7 with "not found").
 collections:
   - name: community.general
+    version: ">=14.0.1"
   - name: community.crypto
+    version: ">=3.6.0"
   - name: ansible.posix
+    version: ">=2.2.2"

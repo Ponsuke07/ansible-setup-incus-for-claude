@@ -1,4 +1,37 @@
 ---
+# Older Ansible or collections fail later with errors that do not point to the cause
+# (e.g. a bare "not found" when creating work-vm), so check the versions first.
+# The minimum versions are the tested ones (see requirements.yml).
+- name: Check the ansible-core version
+  tags:
+    - always
+  ansible.builtin.assert:
+    that:
+      - ansible_version.full is version(claude_incus_sandbox_min_ansible_core, '>=')
+    fail_msg: >-
+      ansible-core {{ ansible_version.full }} is too old; {{ claude_incus_sandbox_min_ansible_core }}
+      or later is required. Install a newer one with pip (see "Requirements" in README.md).
+    quiet: true
+
+- name: Check the collection versions
+  tags:
+    - always
+  vars:
+    _claude_incus_sandbox_collection_version: >-
+      {{ lookup('community.general.collection_version', item.key) | default('', true) }}
+  ansible.builtin.assert:
+    that:
+      - _claude_incus_sandbox_collection_version | length > 0
+      - _claude_incus_sandbox_collection_version is version(item.value, '>=')
+    fail_msg: >-
+      Collection {{ item.key }} {{ _claude_incus_sandbox_collection_version or '(not installed)' }}
+      is too old; {{ item.value }} or later is required. Run
+      "ansible-galaxy collection install --upgrade -r requirements.yml" (see "Requirements" in README.md).
+    quiet: true
+  loop: "{{ claude_incus_sandbox_min_collections | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
 # Check sudo (become) first. A wrong or missing sudo password otherwise fails
 # in the middle of the play with a hard-to-read error such as
 # "Duplicate become password prompt encountered waiting for become success".

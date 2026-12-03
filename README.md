@@ -56,11 +56,15 @@ The playbook does not set up the following. Prepare them on the host before runn
 - The user running the playbook is in the `incus-admin` group and can use `sudo`
 - The storage pool set in `claude_incus_sandbox_storage_pool` exists
 - KVM is available; nested virtualization (`kvm_intel` / `kvm_amd` `nested=1`) to run this repository's integration test in work-vm
-- ansible-core and the following collections
+- ansible-core 2.21.6 or later and the collections in `requirements.yml` (community.general 14.0.1, community.crypto 3.6.0, ansible.posix 2.2.2 or later). These are the versions the playbook is tested with; older versions are not supported, and the playbook stops at the start if it finds them. The packages of some distributions are too old (e.g. Ubuntu 24.04 ships ansible-core 2.16 and community.general 8.3.0, which fail to create VMs on Incus 7), so install them with pip and Ansible Galaxy:
 
 ```bash
+python3 -m venv ~/.venv/ansible && . ~/.venv/ansible/bin/activate
+pip install --upgrade ansible-core
 ansible-galaxy collection install --upgrade -r requirements.yml
 ```
+
+Collections installed with `ansible-galaxy` (in `~/.ansible/collections`) take precedence over those of the distribution packages.
 
 For a freshly installed Ubuntu 24.04 (Desktop or Server), follow [Preparing a fresh Ubuntu 24.04 host](#preparing-a-fresh-ubuntu-2404-host). The playbook checks the Incus, KVM and storage pool requirements at the start and stops with a hint if one is missing.
 
@@ -111,7 +115,7 @@ Run these steps as the user who will run the playbook (a regular user with `sudo
    sudo mkdir -p /srv/claude-workspace && sudo chown "$USER": /srv/claude-workspace
    ```
 
-7. **Ansible**: clone this repository, install ansible-core (e.g. `python3 -m venv ~/.venv/ansible && . ~/.venv/ansible/bin/activate && pip install ansible-core`) and the collections as shown above, with the proxy variables of step 1 set.
+7. **Ansible**: clone this repository, and install ansible-core and the collections as shown above (with the proxy variables of step 1 set).
 
 8. Continue with [Setup](#setup).
 
