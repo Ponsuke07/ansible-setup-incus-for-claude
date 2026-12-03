@@ -144,8 +144,10 @@ claude_incus_sandbox_host_uid: ""
 # Claude Code response language ("language" in the managed settings), e.g. "japanese". Not set if empty
 claude_incus_sandbox_claude_language: ""
 
-# Claude Code CLI version and update control
-# If true, reinstall claude_incus_sandbox_claude_code_version on every playbook run
+# Claude Code CLI version and update control. A fixed version (e.g. "2.1.0") is installed
+# whenever it differs from the installed one. With "latest", Claude Code is installed if it
+# is missing; set claude_incus_sandbox_claude_code_update to true to also update it to the
+# newest version.
 claude_incus_sandbox_claude_code_version: "latest"
 claude_incus_sandbox_claude_code_update: false
 

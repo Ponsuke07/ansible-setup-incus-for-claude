@@ -83,6 +83,8 @@
           - sudo
           - openssh-client
           - cloud-guest-utils
+          # deb822_repository (NodeSource)
+          - python3-debian
           # Claude Code sandbox (bubblewrap) and its network bridge
           - bubblewrap
           - socat
@@ -136,24 +138,34 @@
       register: _claude_incus_sandbox_growfs
       changed_when: "'CHANGED' in _claude_incus_sandbox_growfs.stdout"
 
-    - name: Setup NodeSource GPG key and repository for Node.js {{ claude_incus_sandbox_nodejs_major }}
-      ansible.builtin.shell: |
-        set -euo pipefail
-        mkdir -p /etc/apt/keyrings
-        if [ ! -f /etc/apt/keyrings/nodesource.gpg ]; then
-          curl -fsSL --proxy "{{ _claude_incus_sandbox_proxy_url }}" https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
-            | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
-          chmod a+r /etc/apt/keyrings/nodesource.gpg
-        fi
-        echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_{{ claude_incus_sandbox_nodejs_major }}.x nodistro main" \
-          > /etc/apt/sources.list.d/nodesource.list
-      args:
-        executable: /bin/bash
-        creates: /etc/apt/sources.list.d/nodesource.list
+    # The repository follows claude_incus_sandbox_nodejs_major on every run (the key is
+    # fetched through tinyproxy)
+    - name: Configure the NodeSource repository for Node.js {{ claude_incus_sandbox_nodejs_major }}
+      ansible.builtin.deb822_repository:
+        name: nodesource
+        types: deb
+        uris: "https://deb.nodesource.com/node_{{ claude_incus_sandbox_nodejs_major }}.x"
+        suites: nodistro
+        components: main
+        signed_by: https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
+      environment:
+        https_proxy: "{{ _claude_incus_sandbox_proxy_url }}"
+        http_proxy: "{{ _claude_incus_sandbox_proxy_url }}"
 
+    # Written by earlier versions of the playbook; apt refuses the same repository twice
+    # with different keys
+    - name: Remove the former NodeSource repository file and key
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/nodesource.list
+        - /etc/apt/keyrings/nodesource.gpg
+
+    # The version pattern also upgrades an installed nodejs of another major version
     - name: Install Node.js {{ claude_incus_sandbox_nodejs_major }}
       ansible.builtin.apt:
-        name: nodejs
+        name: "nodejs={{ claude_incus_sandbox_nodejs_major }}.*"
         state: present
         update_cache: true
 
@@ -444,16 +456,36 @@
             StrictHostKeyChecking yes
             BatchMode yes
 
+    # npm installs global packages of dev in ~/.local (no sudo needed to update them)
+    - name: Set the npm prefix of dev
+      ansible.builtin.lineinfile:
+        path: /home/dev/.npmrc
+        regexp: '^prefix='
+        line: prefix=/home/dev/.local
+        create: true
+        owner: dev
+        group: dev
+        mode: "0644"
+
+    # A fixed version is installed when it differs from the installed one. "latest" installs
+    # Claude Code if it is missing, and with claude_incus_sandbox_claude_code_update also
+    # updates it when a newer version exists.
     - name: "Install Claude Code CLI in user space (without sudo): {{ claude_incus_sandbox_claude_code_version }}"
-      ansible.builtin.shell: |
-        su - dev -c '
-          set -euo pipefail
-          npm config set prefix "/home/dev/.local"
-          npm install -g "@anthropic-ai/claude-code@{{ claude_incus_sandbox_claude_code_version }}"
-        '
-      args:
-        # Skipped via creates if already installed (not changed); reported as changed when it runs
-        creates: "{{ omit if (claude_incus_sandbox_claude_code_update | bool) else '/home/dev/.local/bin/claude' }}"
+      become: true
+      become_user: dev
+      community.general.npm:
+        name: "@anthropic-ai/claude-code"
+        global: true
+        version: "{{ omit if _claude_incus_sandbox_cc_latest else claude_incus_sandbox_claude_code_version }}"
+        state: "{{ 'latest' if (_claude_incus_sandbox_cc_latest and claude_incus_sandbox_claude_code_update | bool) else 'present' }}"
+      vars:
+        _claude_incus_sandbox_cc_latest: "{{ claude_incus_sandbox_claude_code_version in ['', 'latest'] }}"
+      environment: >-
+        {{ {'NPM_CONFIG_PREFIX': '/home/dev/.local',
+            'https_proxy': _claude_incus_sandbox_proxy_url,
+            'http_proxy': _claude_incus_sandbox_proxy_url}
+           | combine({'NODE_EXTRA_CA_CERTS': '/etc/ssl/certs/ca-certificates.crt'}
+                     if claude_incus_sandbox_custom_ca_cert_src | length > 0 else {}) }}
 
     # Marks this VM as the work-vm of the sandbox (the Makefile of this repository checks it)
     - name: Mark work-vm

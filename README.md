@@ -283,7 +283,7 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_acl_name` | `claude-sandbox-acl` | Prefix of the Network ACLs (`-work`, `-test`) |
 | `claude_incus_sandbox_host_uid` | `""` (detected) | UID of dev in work-vm (owner of `claude_incus_sandbox_project_src` if empty) |
 | `claude_incus_sandbox_claude_language` | `""` | Response language of Claude Code (managed settings), e.g. `japanese` |
-| `claude_incus_sandbox_claude_code_version` / `_update` | `latest` / `false` | Claude Code version; `true` reinstalls it |
+| `claude_incus_sandbox_claude_code_version` / `_update` | `latest` / `false` | Claude Code version (a fixed version is applied when it differs from the installed one); with `latest`, `true` updates it to the newest version |
 | `claude_incus_sandbox_work_snapshot` / `_work_refresh_snapshot` | `true` / `false` | `clean-baseline` snapshot of work-vm |
 | `claude_incus_sandbox_manage_host_firewall` | `true` | Coexistence with UFW / Docker |
 | `claude_incus_sandbox_incus_project` | `claude-sandbox` | Incus project (lowercase letters, digits, `-`) |
