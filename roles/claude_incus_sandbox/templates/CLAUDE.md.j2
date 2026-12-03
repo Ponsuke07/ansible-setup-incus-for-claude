@@ -27,7 +27,7 @@ These rules are managed by the user on the host (/etc/claude-code is read-only h
 - When a test is done, copy the logs you need (e.g. `dmesg`) to this VM, then run `ssh testctl stop`.
 
 ## Diagnosing the host: hostdiag
-- `ssh hostdiag <name> [arg]` shows read-only diagnostics of the host (run `ssh hostdiag` alone for the list): kernel log of this or an earlier boot, PCI, USB, sound, input, network, block, DRM, IOMMU, firmware, udev properties, modules, kernel stacks of a process (`kstack <pid>`) and of hung processes (`hung`).
+- `ssh hostdiag <name> [arg]` shows read-only diagnostics of the host (run `ssh hostdiag` alone for the list): kernel log and hardware-related system services of this or an earlier boot, PCI, USB, sound, input, network, block, DRM, IOMMU, firmware, udev properties, modules, kernel stacks of a process (`kstack <pid>`) and of hung processes (`hung`).
 - Nothing else on the host is reachable. If you need more, tell the user what and why.
 
 ## Restrictions on external network access (important)

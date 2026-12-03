@@ -165,9 +165,16 @@ for d in info dmesg "dmesg 0" journal failed modules pci usb sound input net blo
     fail "ssh hostdiag $d: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
   fi
 done
-for bad in "cat /etc/shadow" "dmesg;id" "bash" "dmesg -b" "kstack self" "udev /sys/../etc/shadow" "modinfo ../x"; do
+for bad in "cat /etc/shadow" "dmesg;id" "bash" "dmesg -b" "kstack self" "udev /sys/../etc/shadow" "modinfo ../x" \
+           "udev /sys/devices/virtual/dmi/id" "udev /sys/class/dmi/id"; do
   if as_dev "ssh hostdiag '$bad'" >/dev/null 2>&1; then fail "ssh hostdiag accepted: $bad"; else pass "ssh hostdiag refused: $bad"; fi
 done
+# The journal must not show the command lines logged by sudo (this script has just used sudo)
+if as_dev "ssh hostdiag journal" 2>/dev/null | grep -E 'sudo\[[0-9]+\]|COMMAND=' >/dev/null; then
+  fail "ssh hostdiag journal shows the sudo log (command lines)"
+else
+  pass "ssh hostdiag journal does not show the sudo log"
+fi
 
 section "6. the dedicated sshd"
 pid=$($SUDO cat "/run/claude-sandbox-sshd-$PROJECT.pid" 2>/dev/null)

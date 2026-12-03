@@ -6,6 +6,9 @@
 # passed as a single argv element (never to a shell).
 # Not offered on purpose: arbitrary files, the user journal, home directories, /etc,
 # DMI serial numbers, process memory or command lines, anything that changes state.
+# "journal" therefore shows only the kernel and the system services that handle hardware
+# (not e.g. sudo, whose log holds the command lines run by the user), and "udev" refuses
+# the DMI device and drops serial numbers, UUIDs and asset tags of DMI-style properties.
 set -euo pipefail
 
 usage() {
@@ -14,7 +17,8 @@ usage: ssh hostdiag <name> [arg]
   info                     kernel version, command line, taint flags, OS release
   boots                    list of boots in the journal
   dmesg [boot]             kernel log of a boot (0 = current, -1 = previous, ... -9)
-  journal [boot]           system journal of a boot (last 2000 lines)
+  journal [boot]           kernel, PID 1 and hardware services in the journal of a boot
+                           (last 2000 lines)
   failed                   failed systemd units
   modules                  loaded modules (lsmod)
   modinfo <module>         module information
@@ -52,6 +56,11 @@ kstack() {
   cat "$1/stack" 2>/dev/null || true
 }
 # show FILE...: print readable files with their names
+# System services whose messages help with hardware and driver problems (journal)
+JOURNAL_UNITS="systemd-udevd.service systemd-logind.service systemd-modules-load.service
+  systemd-suspend.service systemd-hibernate.service NetworkManager.service
+  systemd-networkd.service wpa_supplicant.service bluetooth.service ModemManager.service
+  fwupd.service upower.service thermald.service alsa-restore.service alsa-state.service"
 show() { local f; for f in "$@"; do [ -r "$f" ] && { echo "== $f"; cat "$f"; }; done; return 0; }
 
 case "$name" in
@@ -64,7 +73,13 @@ case "$name" in
     ;;
   boots) no_arg; journalctl --list-boots --no-pager ;;
   dmesg) opt_boot; journalctl -k -b "$arg" --no-pager -o short-monotonic ;;
-  journal) opt_boot; journalctl --system -b "$arg" --no-pager -n 2000 ;;
+  journal)
+    opt_boot
+    # An allowlist of sources: "+" separates alternatives
+    matches=(_TRANSPORT=kernel + _PID=1)
+    for unit in $JOURNAL_UNITS; do matches+=(+ "_SYSTEMD_UNIT=$unit"); done
+    journalctl --system -b "$arg" --no-pager -n 2000 "${matches[@]}"
+    ;;
   failed) no_arg; systemctl --failed --no-pager ;;
   modules) no_arg; lsmod ;;
   modinfo) need_arg '[A-Za-z0-9_-]{1,64}'; modinfo -- "$arg" ;;
@@ -112,7 +127,10 @@ case "$name" in
     need_arg '/sys/[A-Za-z0-9_.:+/-]{1,200}'
     real=$(realpath -e -- "$arg")
     case "$real" in
-      /sys/devices/*) udevadm info --query=all --path="$real" ;;
+      /sys/devices/virtual/dmi|/sys/devices/virtual/dmi/*)
+        echo "ERROR: the DMI device is not offered (serial numbers)" >&2; exit 2 ;;
+      /sys/devices/*)
+        udevadm info --query=all --path="$real" | grep -Ev '^E: [A-Z0-9_]*(SERIAL_NUMBER|_UUID|ASSET_TAG)=' || true ;;
       *) echo "ERROR: path must resolve to a device under /sys/devices" >&2; exit 2 ;;
     esac
     ;;

@@ -240,7 +240,11 @@ attack surface.
 
 Installed as `/usr/local/sbin/claude-hostdiag` (`roles/claude_incus_sandbox/files/`). Not
 offered on purpose: arbitrary files, the user journal, home directories, `/etc`, DMI serial
-numbers, process memory or command lines, anything that changes state.
+numbers, process memory or command lines, anything that changes state. Hence `journal` shows
+only the kernel, PID 1 and an allowlist of system services that handle hardware (udev, logind,
+suspend, network, Bluetooth, firmware, power, ALSA); the rest of the system journal, such as
+the sudo log with the command lines the user ran, stays on the host. `udev` refuses the DMI
+device and drops serial numbers, UUIDs and asset tags from the properties of other devices.
 
 ### Build containers
 
