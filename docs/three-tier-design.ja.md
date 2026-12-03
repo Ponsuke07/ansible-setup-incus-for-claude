@@ -29,8 +29,8 @@ Claude が work-vm と test-vm の中で用意します。
 ホスト
 ├── tinyproxy  （work ブリッジのゲートウェイ:8888）   work-vm の許可リスト
 ├── sshd-claude（専用のインスタンス。work ブリッジのゲートウェイでだけ待ち受ける）
-│     testctl   ForceCommand claude-testctl    test-vm に対する決まった操作
-│     hostdiag  ForceCommand claude-hostdiag   ホストの読み取り専用の診断
+│     testctl   強制コマンド claude-testctl    test-vm に対する決まった操作
+│     hostdiag  強制コマンド claude-hostdiag   ホストの読み取り専用の診断
 ├── work ブリッジ   ACL：外部への通信はゲートウェイの tcp 8888 と 2022 だけ。DNS：ローカルの名前だけ
 │     └── work-vm（VM）  sudo を使える dev、Claude Code、Incus
 │           ├── /workspace           ホストのディレクトリ（virtiofs）
@@ -47,8 +47,8 @@ Claude が work-vm と test-vm の中で用意します。
 | --- | --- | --- |
 | work-vm | sudo（コマンドごとに承認）と Incus を含め、すべて | VM の境界。外部への通信は許可リストを通すものだけ。ホストからスナップショットを復元すると変更を元に戻せる |
 | test-vm | work-vm から SSH で接続し、カーネルやモジュールを入れ、テストを実行する | 外部への通信は一切なし。ホストから clean のスナップショットに戻せる |
-| testctl | `ssh testctl <操作> [引数]`：状態の確認、起動、停止、reset、コンソールのログ、許可した USB デバイスの取り付けと取り外し | ホストの ForceCommand。決まった操作だけ。引数は厳しいパターンで確認する |
-| hostdiag | `ssh hostdiag <名前> [引数]`：カーネルのログ、PCI、USB、サウンド、入力、ネットワーク、ブロック、DRM、IOMMU、firmware、udev、モジュール、kstack、hung | ホストの ForceCommand。読み取り専用。引数は厳しいパターンで確認する |
+| testctl | `ssh testctl <操作> [引数]`：状態の確認、起動、停止、reset、コンソールのログ、許可した USB デバイスの取り付けと取り外し | ホストの強制コマンド。決まった操作だけ。引数は厳しいパターンで確認する |
+| hostdiag | `ssh hostdiag <名前> [引数]`：カーネルのログ、PCI、USB、サウンド、入力、ネットワーク、ブロック、DRM、IOMMU、firmware、udev、モジュール、kstack、hung | ホストの強制コマンド。読み取り専用。引数は厳しいパターンで確認する |
 
 ## ほかの方法との比較
 
@@ -124,6 +124,17 @@ Claude が work-vm と test-vm の中で用意します。
 
 VM の部分は libvirt でもできますが、work-vm の中の OS ごとのビルドコンテナに、別のツールが必要になります。
 
+Incus 自身にも、操作を限定して渡す仕組みがあります。1 つのプロジェクトに限定したクライアント証明書
+（`incus config trust add --restricted --projects`）と、`restricted.devices.usb` などのプロジェクトの制限です。
+testctl でこれを使わないのは、次の理由からです。
+
+- work-vm から test-vm のどの設定（デバイス、security.*、スナップショット）でも変えられてしまう。
+- USB デバイスを、ユーザーが `vid:pid` で許可したものではなく、種類単位でしか制限できない。
+- test-vm を期限なしで動かし続けられる。
+
+testctl は代わりに決まった操作だけを提供します。clean スナップショットへの reset、起動と停止、コンソールの
+ログ、許可した `vid:pid` だけの取り付け、期限による自動停止と、承認を受けての延長です。
+
 ### IP のファイアウォールではなく、名前で絞るホストのプロキシを使う理由
 
 - 許可リストは、ホスト名（`CONNECT` の接続先か `Host` ヘッダー）に対する正規表現のリストです。VM の外の
@@ -168,7 +179,7 @@ VM の部分は libvirt でもできますが、work-vm の中の OS ごとの�
 - dev は `incus-admin` ではなく `incus` グループに入れます。
   - dev 専用の制限付きプロジェクトになり、特権コンテナを作ったり、work-vm のファイルをコンテナにマウントしたりできません。
   - Incus を完全に操作できると、sudo の承認なしに root と同じことができてしまうためです。
-- 構築が終わったら、スナップショット `baseline` を作ります。ホストで `make restore-baseline` を実行すると復元します。
+- 構築が終わったら、スナップショット `clean-baseline` を作ります。ホストで `make restore-baseline` を実行すると復元します。
 
 ### 外部への通信（work ブリッジ）
 
@@ -190,13 +201,16 @@ VM の部分は libvirt でもできますが、work-vm の中の OS ごとの�
   - 待ち受けるのは work のゲートウェイの 2022 番ポートだけです（`claude_incus_sandbox_sshd_port`）。ホストの既存の sshd が 0.0.0.0:22 で待ち受けていると、22 番ポートはそちらに取られるためです。
   - `AllowUsers` で、2 つのユーザーだけを許可します。
   - 認証は公開鍵だけです。転送と TTY は使えません。
-  - ユーザーごとに `ForceCommand` を設定します。
 
   ユーザーの既存の sshd（あれば）には触れません。ほかのインターフェースでは何も待ち受けません。
 - ユーザー `claude-testctl` と `claude-hostdiag` を作ります。
   - パスワードは設定しません（`*`）。
-  - ホームディレクトリには `authorized_keys` しか置きません。中身は、`command="sudo -n <スクリプト>",restrict`
-    を付けた work-vm の鍵です。
+  - ホームディレクトリは `/` で、自分のホームディレクトリは持ちません。
+  - 鍵はホームディレクトリではなく、この sshd だけが読む root 所有のファイルに置きます
+    （`AuthorizedKeysFile /etc/ssh/claude-sandbox/<project>/authorized_keys/%u`）。中身は、
+    `command="sudo -n <スクリプト> [<project>]",restrict` を付けた work-vm の鍵です。
+  - 各ユーザーが実行するもの（testctl では対象の環境＝プロジェクトも）は、sshd_config の `ForceCommand`
+    ではなく、この鍵の強制コマンドで固定します。
 - sudoers では、各ユーザーが自分のスクリプトだけを実行できるようにし、`env_keep += SSH_ORIGINAL_COMMAND`
   を設定します。
 - ホスト鍵は、playbook が work-vm に登録します。
@@ -333,6 +347,14 @@ playbook が作る構成は 1 つです。playbook を単純に保つため、�
    既存の sshd には触れません。
 6. work-vm の許可リストは 1 つです（`claude_incus_sandbox_allowed_domains`）。GitHub などを含めるかどうかは、
    ユーザーがその環境の `group_vars` で決めます。
+7. ブリッジの通信を絞るのは Network ACL です。ホストのファイアウォールの設定（`01b_host_firewall.yml`：
+   `net.ipv4.ip_forward`、UFW のルール、DOCKER-USER のルール）は、許可した通信をホストのファイアウォールに
+   捨てさせないためのものです。これは ACL では置き換えられません。netfilter では、通り道のすべての
+   チェーンが受け入れたときだけパケットが通るので、Incus 自身の nftables のテーブルにある ACL は、UFW や
+   Docker（iptables）の FORWARD の DROP を覆せないからです。Docker は `br_netfilter` も読み込むので、
+   同じブリッジの中の通信もその FORWARD を通ります。test-vm を work ブリッジに置いても避けられず、
+   ブリッジを分けている利点も失います。転送そのものは、Incus が NAT 付きのブリッジのために有効にするものと
+   同じで、サンドボックスのブリッジは ACL で絞られたままです。
 
 ## 解決しないこと
 

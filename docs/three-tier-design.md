@@ -26,8 +26,8 @@ builds them in work-vm and test-vm when needed.
 host
 ├── tinyproxy  (work bridge gateway:8888)   allowlist of work-vm
 ├── sshd-claude (dedicated instance, listens on the work bridge gateway only)
-│     testctl   ForceCommand claude-testctl    fixed operations on test-vm
-│     hostdiag  ForceCommand claude-hostdiag   read-only diagnostics of the host
+│     testctl   forced command claude-testctl    fixed operations on test-vm
+│     hostdiag  forced command claude-hostdiag   read-only diagnostics of the host
 ├── work bridge   ACL: egress only to gateway tcp 8888 / 2022; DNS: local names only
 │     └── work-vm (VM)  dev with sudo, Claude Code, Incus
 │           ├── /workspace           host directory (virtiofs)
@@ -44,8 +44,8 @@ host
 | --- | --- | --- |
 | work-vm | Everything, including sudo (approved per command) and Incus | VM boundary; egress only through the allowlist; the host restores a snapshot to undo changes |
 | test-vm | SSH from work-vm: install kernels and modules, run tests | No egress at all; reset to the clean snapshot from the host |
-| testctl | `ssh testctl <op> [arg]`: status, start, stop, reset, console log, attach / detach an allowlisted USB device | Host ForceCommand, fixed operations, strict argument patterns |
-| hostdiag | `ssh hostdiag <name> [arg]`: kernel log, PCI, USB, sound, input, network, block, DRM, IOMMU, firmware, udev, modules, kstack, hung | Host ForceCommand, read-only, strict argument patterns |
+| testctl | `ssh testctl <op> [arg]`: status, start, stop, reset, console log, attach / detach an allowlisted USB device | Forced command on the host, fixed operations, strict argument patterns |
+| hostdiag | `ssh hostdiag <name> [arg]`: kernel log, PCI, USB, sound, input, network, block, DRM, IOMMU, firmware, udev, modules, kstack, hung | Forced command on the host, read-only, strict argument patterns |
 
 ## Comparison with other approaches
 
@@ -113,6 +113,15 @@ that mount work-vm files), Network ACLs on bridges, virtiofs shares (read-only w
 USB passthrough and snapshots. libvirt could do the VM part, but the per-OS build containers
 inside work-vm would then need a second tool.
 
+Incus also has its own way to hand out limited control: a client certificate restricted to
+one project (`incus config trust add --restricted --projects`), together with project limits
+such as `restricted.devices.usb`. testctl does not use it, because that would still let
+work-vm change any setting of test-vm (devices, security.*, snapshots), attach any USB
+device the project allows by type rather than the ones the user allowed by `vid:pid`, and
+keep test-vm running without a deadline. testctl offers fixed operations instead: reset to
+the clean snapshot, start / stop, the console log, attaching only the allowlisted
+`vid:pid`, and the deadline with the automatic stop and its approved extension.
+
 ### Why a host proxy with names instead of an IP firewall
 
 - The allowlist is a list of regular expressions over host names (`CONNECT` target or `Host`
@@ -155,7 +164,7 @@ inside work-vm would then need a second tool.
 - dev is in the `incus` group, not `incus-admin`: it gets a restricted project of its own and
   cannot create privileged containers or mount files of work-vm into them. Full control of
   Incus would equal root without the approval that sudo needs.
-- Snapshot `baseline` after provisioning; `make restore-baseline` on the host restores it.
+- Snapshot `clean-baseline` after provisioning; `make restore-baseline` on the host restores it.
 
 ### Egress (work bridge)
 
@@ -171,11 +180,14 @@ inside work-vm would then need a second tool.
 - A separate sshd instance (`claude-sandbox-sshd@<project>.service`) with its own config:
   `ListenAddress <work gateway>:2022` (`claude_incus_sandbox_sshd_port`; a system sshd on
   0.0.0.0:22 would take port 22), `AllowUsers` the two users only, public key only,
-  no forwarding, no TTY, `ForceCommand` per user. The user's own sshd (if any) is not
-  touched, and nothing listens on other interfaces.
-- Users `claude-testctl` and `claude-hostdiag`: no password (`*`), no home directory
-  contents other than `authorized_keys`, which holds the work-vm key with
-  `command="sudo -n <script>",restrict`.
+  no forwarding, no TTY. The user's own sshd (if any) is not touched, and nothing listens on
+  other interfaces.
+- Users `claude-testctl` and `claude-hostdiag`: no password (`*`), home `/` (no home
+  directory of their own). Their keys are not in a home directory but in a root-owned file
+  read by this sshd only (`AuthorizedKeysFile /etc/ssh/claude-sandbox/<project>/authorized_keys/%u`):
+  the work-vm key with `command="sudo -n <script> [<project>]",restrict`. The forced command
+  of the key, not a `ForceCommand` in sshd_config, fixes what each user runs, and for testctl
+  the environment (project) it acts on.
 - sudoers: each user may run only its script, with `env_keep += SSH_ORIGINAL_COMMAND`.
 - Host keys are pinned in work-vm by the playbook. The SSH key of dev@work-vm is generated on
   the host (`<state dir>/work-vm-ssh`), so a rebuilt work-vm keeps it and the keys authorized
@@ -295,6 +307,15 @@ The playbook builds one layout; there are no variables to switch between alterna
    own sshd is not touched.
 6. work-vm has one allowlist (`claude_incus_sandbox_allowed_domains`). What it contains,
    for example GitHub, is the user's choice in the environment's `group_vars`.
+7. The Network ACLs restrict the traffic of the bridges; the host firewall rules
+   (`01b_host_firewall.yml`: `net.ipv4.ip_forward`, UFW rules, the DOCKER-USER rules) only
+   let the allowed traffic through a host firewall that would drop it. They cannot be
+   replaced by ACLs: in netfilter a packet passes only if every chain on its path accepts
+   it, so an ACL in Incus's own nftables table cannot override the FORWARD drop of UFW or
+   Docker (iptables). Docker also loads `br_netfilter`, so even traffic within one bridge
+   goes through that FORWARD chain; putting test-vm on the work bridge would not avoid it
+   and would give up the separate bridges. Forwarding itself is what Incus enables for
+   its NAT bridges anyway; the bridges of the sandbox stay limited by their ACLs.
 
 ## Not solved
 
