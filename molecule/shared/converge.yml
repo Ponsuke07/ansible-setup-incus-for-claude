@@ -1,0 +1,25 @@
+---
+# Converge of the integration test scenarios: load the variable files of the scenario
+# (IT_VARS_FILES), then run the playbook. include_vars takes precedence over the role
+# defaults and the group_vars of the repository, like -e did.
+- name: Load the integration test variables
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Load the variable files of the scenario
+      ansible.builtin.include_vars:
+        file: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/{{ item }}"
+      loop: "{{ lookup('ansible.builtin.env', 'IT_VARS_FILES') | split }}"
+
+    # From the Makefile: the upstream proxy and corporate CA of this VM, if any
+    - name: Use the upstream proxy of this VM
+      ansible.builtin.set_fact:
+        claude_incus_sandbox_upstream_proxy: "{{ lookup('ansible.builtin.env', 'IT_UPSTREAM_PROXY') }}"
+
+    - name: Use the corporate CA of this VM
+      ansible.builtin.set_fact:
+        claude_incus_sandbox_custom_ca_cert_src: "{{ lookup('ansible.builtin.env', 'IT_CUSTOM_CA') }}"
+      when: lookup('ansible.builtin.env', 'IT_CUSTOM_CA') | length > 0
+
+- name: Run the playbook
+  ansible.builtin.import_playbook: ../../site.yml

@@ -8,9 +8,9 @@
 #   make build        : lint + syntax check
 #   make lint         : yamllint + ansible-lint + template syntax check
 #   make syntax       : ansible-playbook --syntax-check
-#   make integration  : install Incus in the VM, build one environment with the playbook
-#                       (two with IT_ENVS=2), run again, verify idempotency (changed=0)
-#                       and check the isolation (tests/check_sandbox.sh)
+#   make integration  : install Incus in the VM, then with Molecule (molecule/): build one
+#                       environment with the playbook (two with IT_ENVS=2), check
+#                       idempotence and the isolation (tests/check_sandbox.sh)
 #   make integration-teardown : delete the integration test environment with teardown
 #   make restore-baseline     : [run on the host] restore work-vm to the clean-baseline snapshot
 #   make clean        : delete the work directory (/var/tmp/ansible-test)
@@ -23,7 +23,8 @@
 #   - Integration test targets can only run inside work-vm. The integration test changes the
 #     settings of the machine it runs on, so never run it on the host.
 #   - The integration test overrides the Incus project, storage pool, and workspace with
-#     dedicated values in tests/integration_vars.yml (production values in group_vars/all.yml are not used).
+#     dedicated values in tests/integration_vars.yml (production values in group_vars/all.yml
+#     are not used). molecule/*/molecule.yml selects the variable files of each scenario.
 #   - To avoid leaving root-owned files in /workspace, the source is copied to
 #     $(WORK_DIR) and the work is done there.
 # ------------------------------------------------------------------------------
@@ -48,6 +49,7 @@ STAMP_COLL  := $(WORK_DIR)/.stamp-collections
 ANSIBLE_CORE_SPEC ?= ansible-core
 ANSIBLE_LINT_SPEC ?= ansible-lint
 YAMLLINT_SPEC     ?= yamllint
+MOLECULE_SPEC     ?= molecule
 
 # Extra variables for the integration test (values that do not overlap with the outer networks)
 IT_VARS_FILE := tests/integration_vars.yml
@@ -66,9 +68,11 @@ IT2_VARS_FILE := tests/integration_env2.yml
 IT2_PROJECT := $(shell sed -n 's/^claude_incus_sandbox_incus_project: *"\(.*\)"/\1/p' $(IT2_VARS_FILE))
 IT2_EXTRA_ARGS := $(IT_EXTRA_ARGS) -e @$(IT2_VARS_FILE)
 
-# Run the playbook for the integration test: $(call it_playbook,<extra args>,<log name>)
-it_playbook = cd $(SRC_DIR) && $(ROOT) ansible-playbook -i inventory.yml site.yml $(1) \
-	2>&1 | tee $(LOG_DIR)/$(2).log
+# Run a Molecule step of the integration test as root:
+#   $(call it_molecule,<step>,<scenario>,<log name>)
+# molecule/shared/converge.yml reads the upstream proxy and CA from these variables
+it_molecule = cd $(SRC_DIR) && $(ROOT) "IT_UPSTREAM_PROXY=$(IT_UPSTREAM_PROXY)" "IT_CUSTOM_CA=$(IT_CUSTOM_CA)" \
+	molecule $(1) -s $(2) 2>&1 | tee $(LOG_DIR)/$(3).log
 
 export PATH := $(VENV)/bin:$(PATH)
 export ANSIBLE_HOME := $(WORK_DIR)/ansible-home
@@ -86,9 +90,11 @@ export REQUESTS_CA_BUNDLE := /etc/ssl/certs/ca-certificates.crt
 export DEBIAN_FRONTEND := noninteractive
 
 # Run a command as root, keeping the environment above (proxy, venv PATH, etc.).
-# Root uses its own ANSIBLE_HOME so that no root-owned files end up in the one of the user.
+# Root uses its own ANSIBLE_HOME and cache (Molecule's state) so that no root-owned files end
+# up in the ones of the user.
 SUDO ?= sudo -n
-ROOT  = $(SUDO) -E env "PATH=$(PATH)" "ANSIBLE_HOME=$(WORK_DIR)/ansible-home-root"
+ROOT  = $(SUDO) -E env "PATH=$(PATH)" "ANSIBLE_HOME=$(WORK_DIR)/ansible-home-root" \
+	"XDG_CACHE_HOME=$(WORK_DIR)/cache-root"
 
 .PHONY: help build deps sync lint yamllint ansible-lint templates syntax \
         integration incus-ready integration-status integration-teardown \
@@ -121,7 +127,8 @@ $(STAMP_APT):
 $(STAMP_PIP): $(STAMP_APT)
 	python3 -m venv $(VENV)
 	$(VENV)/bin/pip install --upgrade pip
-	$(VENV)/bin/pip install --upgrade $(ANSIBLE_CORE_SPEC) $(ANSIBLE_LINT_SPEC) $(YAMLLINT_SPEC)
+	$(VENV)/bin/pip install --upgrade $(ANSIBLE_CORE_SPEC) $(ANSIBLE_LINT_SPEC) $(YAMLLINT_SPEC) \
+	  $(MOLECULE_SPEC)
 	touch $@
 
 $(STAMP_COLL): $(STAMP_PIP) requirements.yml
@@ -132,6 +139,7 @@ deps: $(STAMP_COLL)
 	@ansible --version | head -n 1
 	@ansible-lint --version | head -n 1
 	@yamllint --version
+	@molecule --version | head -n 1
 
 # Copy the source to the work directory before testing so that no root-owned
 # files (.ansible cache etc.) are created in /workspace. group_vars/ (the production values
@@ -205,27 +213,23 @@ incus-ready: ensure-sandbox-vm deps
 # The default is 1 (one nested work-vm) to keep the test light.
 IT_ENVS ?= 1
 
+# Molecule scenarios: default (environment 1) and env2 (environment 2)
 integration: syntax incus-ready
 	@case "$(IT_ENVS)" in 1|2) ;; *) echo "ERROR: IT_ENVS must be 1 or 2" >&2; exit 1 ;; esac
-	@echo "=== Integration test: 1st run (converge, environment 1: $(IT_PROJECT)) ($$(date +%T)) ==="
-	$(call it_playbook,$(IT_EXTRA_ARGS),integration-1st)
+	@echo "=== Integration test: converge (environment 1: $(IT_PROJECT)) ($$(date +%T)) ==="
+	$(call it_molecule,converge,default,integration-converge)
 ifeq ($(IT_ENVS),2)
-	@echo "=== Integration test: 1st run (converge, environment 2: $(IT2_PROJECT)) ($$(date +%T)) ==="
-	$(call it_playbook,$(IT2_EXTRA_ARGS),integration-env2-1st)
+	@echo "=== Integration test: converge (environment 2: $(IT2_PROJECT)) ($$(date +%T)) ==="
+	$(call it_molecule,converge,env2,integration-env2-converge)
 endif
-	@echo "=== Integration test: 2nd run (idempotency, environment 1: $(IT_PROJECT)) ($$(date +%T)) ==="
-	$(call it_playbook,$(IT_EXTRA_ARGS),integration-2nd)
+	@echo "=== Integration test: idempotence (environment 1: $(IT_PROJECT)) ($$(date +%T)) ==="
+	$(call it_molecule,idempotence,default,integration-idempotence)
 ifeq ($(IT_ENVS),2)
-	@echo "=== Integration test: 2nd run (idempotency, environment 2: $(IT2_PROJECT)) ($$(date +%T)) ==="
-	$(call it_playbook,$(IT2_EXTRA_ARGS),integration-env2-2nd)
+	@echo "=== Integration test: idempotence (environment 2: $(IT2_PROJECT)) ($$(date +%T)) ==="
+	$(call it_molecule,idempotence,env2,integration-env2-idempotence)
 endif
-	@echo "=== Idempotency check ($$(date +%T)) ==="
-	@bash tests/check_idempotent.sh $(LOG_DIR)/integration-2nd.log
-ifeq ($(IT_ENVS),2)
-	@bash tests/check_idempotent.sh $(LOG_DIR)/integration-env2-2nd.log
-endif
-	@echo "=== Isolation checks ($$(date +%T)) ==="
-	@SUDO="$(SUDO)" bash tests/check_sandbox.sh $(IT_VARS_FILE)
+	@echo "=== Integration test: isolation checks (environment 1: $(IT_PROJECT)) ($$(date +%T)) ==="
+	$(call it_molecule,verify,default,integration-verify)
 
 # Show the state of the integration test environment (for debugging; changes nothing)
 integration-status:

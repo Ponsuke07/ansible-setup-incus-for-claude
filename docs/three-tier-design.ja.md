@@ -326,8 +326,9 @@ Claude に環境を説明し、次のことを書きます。
 
 - `make lint` / `make syntax`：yamllint、ansible-lint、テンプレートの構文、playbook の構文を確認します。
 - `make integration` は、work-vm の中で入れ子にして実行します（sudo と入れ子の仮想化が必要です）。
-  - 環境を 1 つ作り、playbook をもう一度実行して何も変わらないことを確認します（`tests/check_idempotent.sh`）。
-  - 隔離を確認します（`tests/check_sandbox.sh`）。work-vm とビルドコンテナの外部への通信、Claude の設定が
+  Molecule のシナリオ（`molecule/`、delegated ドライバ。インスタンスは playbook が作ります）で次を行います。
+  - 環境を 1 つ作り（converge）、playbook をもう一度実行して何も変わらないことを確認します（idempotence）。
+  - 隔離を確認します（verify、`tests/check_sandbox.sh`）。work-vm とビルドコンテナの外部への通信、Claude の設定が
     読み取り専用であること、testctl（reset、extend、USB の許可リスト、自動停止）、hostdiag、専用の sshd です。
   - `IT_ENVS=2` で、同じホストに 2 つ目の環境も作ります。
 

@@ -238,7 +238,7 @@ Run in work-vm:
 | `make build` | Run `lint` and `syntax` |
 | `make lint` | `yamllint`, `ansible-lint`, and the template syntax check (`make templates`) |
 | `make syntax` | `ansible-playbook --syntax-check` |
-| `make integration` | Install Incus in the VM, build one environment (`tests/integration_vars.yml`) with the playbook, run it again and check idempotency, then check the isolation (`tests/check_sandbox.sh`: egress, read-only Claude configuration, build containers, test-vm through testctl incl. USB allowlist, deadline and automatic stop, hostdiag, dedicated sshd). `IT_ENVS=2` adds a second environment |
+| `make integration` | Install Incus in the VM, then with Molecule (`molecule/`): build one environment (`tests/integration_vars.yml`) with the playbook (converge), run it again and check that nothing changed (idempotence), then check the isolation (verify: (`tests/check_sandbox.sh`: egress, read-only Claude configuration, build containers, test-vm through testctl incl. USB allowlist, deadline and automatic stop, hostdiag, dedicated sshd). `IT_ENVS=2` adds a second environment (scenario `env2`) |
 | `make integration-teardown` | Tear down the environments created by the integration test |
 | `make restore-baseline` | **Run on the host.** Restore work-vm to the `clean-baseline` snapshot (refuses to run inside a sandbox VM) |
 | `make clean` | Delete the work directory `/var/tmp/ansible-test` |
@@ -257,6 +257,7 @@ Notes:
 - The integration test needs `sudo` and nested virtualization (`/dev/kvm`) in the VM, and changes the VM itself (Incus, tinyproxy, sshd, firewall, users). Afterwards, run `make restore-baseline` on the host.
 - It runs only inside a sandbox VM, never on the host. It uses dedicated values (`tests/integration_vars.yml`: Incus project `claude-sandbox-it`, storage pool `ansible-it`, workspace and state directory under `/var/tmp/ansible-test`); `group_vars/` is not used.
 - The source is copied to `/var/tmp/ansible-test/src`; logs are in `/var/tmp/ansible-test/logs` (with task durations).
+- Molecule only runs the steps; it does not create or delete the instances (the playbook creates them, `make integration-teardown` deletes them). Its scenarios select the variable files (`IT_VARS_FILES` in `molecule/*/molecule.yml`), which take precedence like `-e`.
 - Real USB passthrough is not tested (the test allows a device that does not exist).
 
 ## Variables
@@ -331,7 +332,8 @@ The host resolves and reaches the internal servers; work-vm does not resolve the
 ├── scripts/claude.sh             # start Claude Code in work-vm
 ├── scripts/work-vm-shell.sh      # shell in work-vm from the host (incus exec)
 ├── scripts/migrate-claude-memory.sh # copy Claude's memory from an older layout (see docs/migrating-from-claude-dev.md)
-├── tests/                        # integration variables, isolation and idempotency checks
+├── molecule/                     # integration test scenarios (default, env2) for make integration
+├── tests/                        # integration variables, isolation checks
 └── roles/claude_incus_sandbox/
     ├── defaults/main.yml         # variable defaults
     ├── files/                    # claude-testctl, claude-hostdiag (host commands)

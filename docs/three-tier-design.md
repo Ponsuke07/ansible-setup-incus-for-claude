@@ -283,9 +283,10 @@ skills and rules are read-only and changed only by the user.
 ## Tests
 
 - `make lint` / `make syntax`: yamllint, ansible-lint, template syntax, playbook syntax.
-- `make integration` runs nested inside work-vm (it needs sudo and nested virtualization):
-  it builds an environment, runs the playbook again and checks that nothing changed
-  (`tests/check_idempotent.sh`), then checks the isolation (`tests/check_sandbox.sh`): egress
+- `make integration` runs nested inside work-vm (it needs sudo and nested virtualization),
+  with Molecule scenarios (`molecule/`, delegated driver: the playbook creates the instances):
+  it builds an environment (converge), runs the playbook again and checks that nothing
+  changed (idempotence), then checks the isolation (verify, `tests/check_sandbox.sh`): egress
   of work-vm and of a build container, read-only Claude configuration, testctl (reset,
   extend, USB allowlist, automatic stop), hostdiag, and the dedicated sshd. `IT_ENVS=2` adds
   a second environment on the same host.
