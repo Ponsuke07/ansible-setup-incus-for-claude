@@ -107,7 +107,11 @@
         state: present
         update_cache: true
 
-    # Grow the root partition and file system to the size of the (possibly enlarged) disk
+    # Grow the root partition and file system to the size of the (possibly enlarged) disk.
+    # Shell on purpose: growpart is made for growing the partition of a mounted root file
+    # system (community.general.parted asks before it resizes a partition in use), and the
+    # image is not a cloud variant, so cloud-init does not grow it either. Only a root file
+    # system on a plain partition is handled; anything else (e.g. LVM) is reported and skipped.
     - name: Grow the root file system to the full disk
       ansible.builtin.shell: |
         set -eo pipefail
@@ -253,112 +257,179 @@
     # size, and hand the mount point to dev. An existing file system is never reformatted.
     # When the fstab entry changes (e.g. new mount options) the disk is unmounted and mounted
     # again, because options such as data= cannot be changed by a remount.
-    - name: Format, mount, and grow the build data disk
+    - name: Build data disk
       when: claude_incus_sandbox_work_data_size | string | length > 0
-      ansible.builtin.shell: |
-        set -eo pipefail
-        MP="{{ claude_incus_sandbox_work_data_path }}"
-        DEV=""
-        for i in $(seq 1 30); do
-          for link in /dev/disk/by-id/*incus_workdata; do
-            if [ -e "$link" ]; then DEV=$(readlink -f "$link"); break 2; fi
-          done
-          sleep 1
-        done
-        if [ -z "$DEV" ]; then
-          echo "The build data disk (/dev/disk/by-id/*incus_workdata) was not found in work-vm." >&2
-          echo "If the volume was just attached, restart work-vm and run the playbook again." >&2
-          exit 1
-        fi
-        FSTYPE=$(blkid -p -o value -s TYPE "$DEV" || true)
-        if [ -z "$FSTYPE" ]; then
-          if [ -n "$(blkid -p -o value -s PTTYPE "$DEV" || true)" ]; then
-            echo "$DEV has a partition table but no file system; refusing to format it." >&2
-            exit 1
-          fi
-          # -m 0: no blocks reserved for root (the disk holds only build data)
-          mkfs.ext4 -q -m 0 -L workdata "$DEV"
-          udevadm settle
-          FSTYPE=ext4
-          echo CHANGED
-        elif [ "$FSTYPE" != ext4 ]; then
-          echo "$DEV already has a $FSTYPE file system; the build data disk must be ext4." >&2
-          echo "Delete the volume {{ claude_incus_sandbox_work_data_volume }} to start over with an empty one." >&2
-          exit 1
-        fi
-        UUID=$(blkid -p -o value -s UUID "$DEV")
-        OPTS="{{ claude_incus_sandbox_work_data_mount_options }},nofail,x-systemd.device-timeout=30s"
-        LINE="UUID=$UUID $MP ext4 $OPTS 0 2"
-        mkdir -p "$MP"
-        if ! grep -qxF "$LINE" /etc/fstab; then
-          awk -v mp="$MP" '!($2 == mp && $1 !~ /^#/)' /etc/fstab > /etc/fstab.new
-          echo "$LINE" >> /etc/fstab.new
-          mv /etc/fstab.new /etc/fstab
-          systemctl daemon-reload
-          if mountpoint -q "$MP" && ! umount "$MP"; then
-            echo "Could not unmount $MP to apply the new mount options (in use?)." >&2
-            echo "Restart work-vm, or stop the build and run the playbook again." >&2
-            exit 1
-          fi
-          echo CHANGED FSTAB_CHANGED
-        fi
-        if ! mountpoint -q "$MP"; then
-          mount "$MP"
-          echo CHANGED
-        fi
-        BEFORE=$(df --output=size -B1 "$MP" | tail -n 1)
-        out=$(resize2fs "$DEV" 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
-        if [ "$(df --output=size -B1 "$MP" | tail -n 1)" != "$BEFORE" ]; then
-          echo CHANGED
-        fi
-        if [ "$(stat -c %U:%G "$MP")" != "dev:dev" ]; then
-          chown dev:dev "$MP"
-          echo CHANGED
-        fi
-      args:
-        executable: /bin/bash
-      register: _claude_incus_sandbox_work_data_mount
-      changed_when: "'CHANGED' in _claude_incus_sandbox_work_data_mount.stdout"
+      vars:
+        _claude_incus_sandbox_data_dev: "{{ _claude_incus_sandbox_data_find.stdout }}"
+        _claude_incus_sandbox_data_opts: "{{ claude_incus_sandbox_work_data_mount_options }},nofail,x-systemd.device-timeout=30s"
+      block:
+        # The filesystem module would also format a disk that holds only a partition table
+        - name: Find the build data disk and check that it is empty or ext4
+          ansible.builtin.shell: |
+            set -eo pipefail
+            DEV=""
+            for i in $(seq 1 30); do
+              for link in /dev/disk/by-id/*incus_workdata; do
+                if [ -e "$link" ]; then DEV=$(readlink -f "$link"); break 2; fi
+              done
+              sleep 1
+            done
+            if [ -z "$DEV" ]; then
+              echo "The build data disk (/dev/disk/by-id/*incus_workdata) was not found in work-vm." >&2
+              echo "If the volume was just attached, restart work-vm and run the playbook again." >&2
+              exit 1
+            fi
+            FSTYPE=$(blkid -p -o value -s TYPE "$DEV" || true)
+            if [ -z "$FSTYPE" ] && [ -n "$(blkid -p -o value -s PTTYPE "$DEV" || true)" ]; then
+              echo "$DEV has a partition table but no file system; refusing to format it." >&2
+              exit 1
+            fi
+            if [ -n "$FSTYPE" ] && [ "$FSTYPE" != ext4 ]; then
+              echo "$DEV already has a $FSTYPE file system; the build data disk must be ext4." >&2
+              echo "Delete the volume {{ claude_incus_sandbox_work_data_volume }} to start over with an empty one." >&2
+              exit 1
+            fi
+            echo "$DEV"
+          args:
+            executable: /bin/bash
+          register: _claude_incus_sandbox_data_find
+          changed_when: false
 
-    # Equivalent of "incus admin init --minimal", each piece only if missing. Images come
-    # through tinyproxy (allowlist); the containers on incusbr0 reach the Internet only
-    # through work-vm, i.e. through the same proxy and allowlist.
+        # -m 0: no blocks reserved for root (the disk holds only build data)
+        - name: Format the build data disk with ext4 if it is empty
+          community.general.filesystem:
+            dev: "{{ _claude_incus_sandbox_data_dev }}"
+            fstype: ext4
+            opts: -q -m 0 -L workdata
+
+        - name: Wait for udev to see a new file system
+          ansible.builtin.command: udevadm settle
+          changed_when: false
+
+        - name: Read the UUID of the build data disk
+          ansible.builtin.command:
+            argv: [blkid, -p, -o, value, -s, UUID, "{{ _claude_incus_sandbox_data_dev }}"]
+          register: _claude_incus_sandbox_data_uuid
+          changed_when: false
+
+        - name: Ensure the mount point of the build data disk exists
+          ansible.builtin.file:
+            path: "{{ claude_incus_sandbox_work_data_path }}"
+            state: directory
+            mode: "0755"
+
+        - name: Put the build data disk into /etc/fstab
+          ansible.posix.mount:
+            path: "{{ claude_incus_sandbox_work_data_path }}"
+            src: "UUID={{ _claude_incus_sandbox_data_uuid.stdout }}"
+            fstype: ext4
+            opts: "{{ _claude_incus_sandbox_data_opts }}"
+            dump: "0"
+            passno: "2"
+            state: present
+          register: _claude_incus_sandbox_data_fstab_entry
+
+        # Not a handler: the disk must be mounted again with the new options right after
+        - name: Unmount the build data disk to apply the changed mount options  # noqa: no-handler
+          when: _claude_incus_sandbox_data_fstab_entry is changed
+          block:
+            - name: Reload systemd (mount units from /etc/fstab)
+              ansible.builtin.systemd:
+                daemon_reload: true
+
+            - name: Unmount the build data disk
+              ansible.posix.mount:
+                path: "{{ claude_incus_sandbox_work_data_path }}"
+                state: unmounted
+          rescue:
+            - name: Explain why the build data disk could not be unmounted
+              ansible.builtin.fail:
+                msg: >-
+                  Could not unmount {{ claude_incus_sandbox_work_data_path }} to apply the new
+                  mount options (in use?). Restart work-vm, or stop the build and run the
+                  playbook again.
+
+        - name: Mount the build data disk
+          ansible.posix.mount:
+            path: "{{ claude_incus_sandbox_work_data_path }}"
+            src: "UUID={{ _claude_incus_sandbox_data_uuid.stdout }}"
+            fstype: ext4
+            opts: "{{ _claude_incus_sandbox_data_opts }}"
+            dump: "0"
+            passno: "2"
+            state: mounted
+
+        # Online: grows the mounted file system to a volume that was enlarged
+        - name: Grow the file system of the build data disk to the volume size
+          community.general.filesystem:
+            dev: "{{ _claude_incus_sandbox_data_dev }}"
+            fstype: ext4
+            resizefs: true
+
+        - name: Hand the build data disk to dev
+          ansible.builtin.file:
+            path: "{{ claude_incus_sandbox_work_data_path }}"
+            state: directory
+            owner: dev
+            group: dev
+            mode: "0755"
+
+    # Images come through tinyproxy (allowlist); the containers on incusbr0 reach the Internet
+    # only through work-vm, i.e. through the same proxy and allowlist. The preseed creates
+    # what is missing and sets the listed keys on what exists (other keys are kept, e.g. the
+    # addresses Incus chose for incusbr0). It is applied when it changes and on a new work-vm.
     - name: Initialize Incus in work-vm for the build containers
-      ansible.builtin.shell: |
-        set -eo pipefail
-        # The daemon may still be starting (socket activation)
-        incus admin waitready --timeout=300
-        if ! incus network show incusbr0 >/dev/null 2>&1; then
-          incus network create incusbr0
-          echo CHANGED
-        fi
-        if ! incus storage show default >/dev/null 2>&1; then
-          incus storage create default dir
-          echo CHANGED
-        fi
-        if ! incus profile device show default | grep '^root:' >/dev/null; then
-          incus profile device add default root disk path=/ pool=default
-          echo CHANGED
-        fi
-        if ! incus profile device show default | grep '^eth0:' >/dev/null; then
-          incus profile device add default eth0 nic network=incusbr0 name=eth0
-          echo CHANGED
-        fi
-        for key in core.proxy_http core.proxy_https; do
-          if [ "$(incus config get "$key")" != "{{ _claude_incus_sandbox_proxy_url }}" ]; then
-            incus config set "$key={{ _claude_incus_sandbox_proxy_url }}"
-            echo CHANGED
-          fi
-        done
+      block:
+        - name: Wait for the Incus daemon (socket activation)
+          ansible.builtin.command: incus admin waitready --timeout=300
+          changed_when: false
+
+        - name: Write the Incus preseed of work-vm
+          ansible.builtin.copy:
+            dest: /etc/claude-sandbox-incus-preseed.yaml
+            mode: "0644"
+            content: |
+              # Managed by Ansible: applied with "incus admin init --preseed"
+              config:
+                core.proxy_http: "{{ _claude_incus_sandbox_proxy_url }}"
+                core.proxy_https: "{{ _claude_incus_sandbox_proxy_url }}"
+              networks:
+                - name: incusbr0
+                  type: bridge
+              storage_pools:
+                - name: default
+                  driver: dir
+              profiles:
+                - name: default
+                  devices:
+                    root:
+                      type: disk
+                      path: /
+                      pool: default
+                    eth0:
+                      type: nic
+                      name: eth0
+                      network: incusbr0
+          register: _claude_incus_sandbox_work_preseed
+
+        - name: Check whether Incus in work-vm is initialized
+          ansible.builtin.command: incus storage show default
+          register: _claude_incus_sandbox_work_incus_pool
+          changed_when: false
+          failed_when: false
+
+        - name: Apply the Incus preseed of work-vm
+          ansible.builtin.shell: incus admin init --preseed < /etc/claude-sandbox-incus-preseed.yaml
+          when: (_claude_incus_sandbox_work_preseed is changed) or (_claude_incus_sandbox_work_incus_pool.rc != 0)
+          register: _claude_incus_sandbox_work_incus
+          changed_when: true
+
         # Restricted per-user projects for the members of the incus group
-        if ! systemctl is-enabled --quiet incus-user.socket; then
-          systemctl enable --now incus-user.socket
-          echo CHANGED
-        fi
-      args:
-        executable: /bin/bash
-      register: _claude_incus_sandbox_work_incus
-      changed_when: "'CHANGED' in _claude_incus_sandbox_work_incus.stdout"
+        - name: Enable the Incus user socket
+          ansible.builtin.systemd:
+            name: incus-user.socket
+            enabled: true
+            state: started
 
     # Incus detects its drivers when the daemon starts. In an existing work-vm it was started
     # before QEMU was installed: restart it once so that it offers VMs. Without nested

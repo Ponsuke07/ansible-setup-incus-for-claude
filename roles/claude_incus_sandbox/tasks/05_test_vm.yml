@@ -141,7 +141,7 @@
     if incus --project "$P" snapshot list "$VM" -f csv | grep "^clean-baseline," >/dev/null; then
       {# A changed /etc/fstab, proxy or SSH setting must be in the snapshot, or restoring it would revert them #}
       {% if (claude_incus_sandbox_work_refresh_snapshot | bool)
-            or ('FSTAB_CHANGED' in (_claude_incus_sandbox_work_data_mount.stdout | default('')))
+            or ((_claude_incus_sandbox_data_fstab_entry | default({})) is changed)
             or (_claude_incus_sandbox_work_apt_proxy is changed)
             or (_claude_incus_sandbox_work_env_proxy is changed)
             or (_claude_incus_sandbox_work_ssh_proxy is changed)
