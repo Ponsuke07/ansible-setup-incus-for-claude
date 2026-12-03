@@ -3,7 +3,7 @@
 # If the image already has a user with that UID (e.g. a default "ubuntu" user), it is
 # replaced. Fails if the user already exists with a different UID.
 # Variables:
-#   _claude_incus_sandbox_user_name  name of the user to create (dev or builder)
+#   _claude_incus_sandbox_user_name  name of the user to create (dev)
 - name: "Ensure sandbox user (replaces an image user with the same UID): {{ _claude_incus_sandbox_user_name ~ ' UID ' ~ _claude_incus_sandbox_uid }}"
   ansible.builtin.shell: |
     set -eo pipefail

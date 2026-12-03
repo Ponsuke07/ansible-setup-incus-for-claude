@@ -1,6 +1,6 @@
 ---
 # Override variables for the integration test (used by make integration). The test runs
-# inside a VM of the outer sandbox (work-vm, or build-vm of the former layout), which
+# inside work-vm of the outer sandbox, which
 # plays the host: the bridges created inside it must not overlap the outer networks.
 #
 # make integration passes this file with `-e @tests/integration_vars.yml`, so these values

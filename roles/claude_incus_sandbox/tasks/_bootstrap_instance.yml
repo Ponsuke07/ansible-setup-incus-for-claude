@@ -1,5 +1,5 @@
 ---
-# Shared first steps for claude-dev and the Build VM (imported with delegate_to set).
+# First steps for a new instance (imported with delegate_to set).
 # Variables:
 #   _claude_incus_sandbox_bootstrap_apt_proxy  proxy URL for apt ("" for none)
 - name: Bootstrap apt proxy and python3 via raw (minimal image support)

@@ -10,8 +10,8 @@ VM="${WORK_VM:-work-vm}"
 
 # Exit unless this runs on the host where Incus manages $VM in $PROJECT
 require_host_with_work_vm() {
-  # The playbook marks the sandbox VMs (work-vm; run-build.sh in build-vm of the former layout)
-  if [ -e /etc/claude-sandbox-work-vm ] || [ -e /usr/local/bin/run-build.sh ]; then
+  # The playbook marks work-vm
+  if [ -e /etc/claude-sandbox-work-vm ]; then
     echo "ERROR: run this script on the host, not inside a sandbox VM." >&2
     exit 1
   fi

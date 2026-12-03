@@ -2,9 +2,7 @@
 # Makefile for testing the Ansible playbook inside a VM of the sandbox
 #
 # Run it in work-vm (make <target...>; the steps that need root use sudo, which Claude Code
-# asks the user to approve), or, in the former layout, from claude-dev through
-# `ssh builder ansible-setup-incus-for-claude <target...>` on build-vm (only the targets
-# listed in .builder-targets, with claude_incus_sandbox_build_sudo: true).
+# asks the user to approve).
 #
 #   make help         : list targets
 #   make build        : lint + syntax check
@@ -17,18 +15,13 @@
 #   make restore-baseline     : [run on the host] restore work-vm to the clean-baseline snapshot
 #   make clean        : delete the work directory (/var/tmp/ansible-test)
 #
-# Choose the targets to run by passing them to ssh builder:
-#   ssh builder ansible-setup-incus-for-claude lint integration
-#     -> make lint integration (as builder)
-#
 # Notes:
 #   - Accesses external networks such as pip, Ansible Galaxy, apt, and the Incus image
 #     server: these domains must be in the allowlist of the outer environment (see README.md).
 #   - The integration test changes the state of the VM itself (Incus, tinyproxy, sshd,
 #     firewall, etc.). Afterwards, run make restore-baseline on the host to revert it.
-#   - Integration test targets can only run inside a VM of the sandbox (work-vm, or build-vm
-#     of the former layout). The integration test changes the settings of the machine it
-#     runs on, so never run it on the host.
+#   - Integration test targets can only run inside work-vm. The integration test changes the
+#     settings of the machine it runs on, so never run it on the host.
 #   - The integration test overrides the Incus project, storage pool, and workspace with
 #     dedicated values in tests/integration_vars.yml (production values in group_vars/all.yml are not used).
 #   - To avoid leaving root-owned files in /workspace, the source is copied to
@@ -37,8 +30,8 @@
 
 SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
-# Debian / Ubuntu bash reads /etc/bash.bashrc when SSH_CLIENT is set (we are run through
-# ssh builder), which fails under "set -u"; hide the SSH variables from recipe shells
+# Debian / Ubuntu bash reads /etc/bash.bashrc when SSH_CLIENT is set (make run over SSH),
+# which fails under "set -u"; hide the SSH variables from recipe shells
 unexport SSH_CLIENT SSH2_CLIENT
 .DEFAULT_GOAL := build
 
@@ -93,7 +86,7 @@ export REQUESTS_CA_BUNDLE := /etc/ssl/certs/ca-certificates.crt
 export DEBIAN_FRONTEND := noninteractive
 
 # Run a command as root, keeping the environment above (proxy, venv PATH, etc.).
-# Root uses its own ANSIBLE_HOME so that no root-owned files end up in the one used by builder.
+# Root uses its own ANSIBLE_HOME so that no root-owned files end up in the one of the user.
 SUDO ?= sudo -n
 ROOT  = $(SUDO) -E env "PATH=$(PATH)" "ANSIBLE_HOME=$(WORK_DIR)/ansible-home-root"
 
@@ -173,14 +166,13 @@ syntax: sync
 
 # ---- Integration test (actually runs the playbook inside a VM of the sandbox) ----
 
-# Markers deployed by the playbook only into the sandbox VMs: work-vm, and build-vm of the
-# former layout
-SANDBOX_VM_MARKERS := /etc/claude-sandbox-work-vm /usr/local/bin/run-build.sh
+# Marker deployed by the playbook only into work-vm
+SANDBOX_VM_MARKERS := /etc/claude-sandbox-work-vm
 
 # Integration test targets run only inside a VM of the sandbox
 ensure-sandbox-vm:
 	@for m in $(SANDBOX_VM_MARKERS); do [ -e "$$m" ] && exit 0; done; \
-	echo "ERROR: this target can only run inside work-vm (or build-vm of the former layout)." >&2; \
+	echo "ERROR: this target can only run inside work-vm." >&2; \
 	echo "       The integration test changes the settings of the machine it runs on (tinyproxy, sshd, firewall, etc.), so it must not run on the host." >&2; \
 	exit 1
 
@@ -210,7 +202,7 @@ incus-ready: ensure-sandbox-vm deps
 # Build environment 1 and verify that the second run is idempotent.
 # With IT_ENVS=2, also build environment 2 on the same host and verify that each run is
 # idempotent and that building the second environment does not change the first one.
-# The default is 1 (one nested build VM) to keep the test light.
+# The default is 1 (one nested work-vm) to keep the test light.
 IT_ENVS ?= 1
 
 integration: syntax incus-ready
@@ -228,7 +220,6 @@ ifeq ($(IT_ENVS),2)
 	$(call it_playbook,$(IT2_EXTRA_ARGS),integration-env2-2nd)
 endif
 	@echo "=== Idempotency check ($$(date +%T)) ==="
-	@# Run through bash: files on the shared /workspace folder cannot be executed on build-vm
 	@bash tests/check_idempotent.sh $(LOG_DIR)/integration-2nd.log
 ifeq ($(IT_ENVS),2)
 	@bash tests/check_idempotent.sh $(LOG_DIR)/integration-env2-2nd.log
@@ -257,7 +248,7 @@ integration-teardown: ensure-sandbox-vm sync
 # ---- Restore work-vm to its initial state (run on the host) ---------------------
 # Snapshots of work-vm can only be managed by Incus on the host, so run
 #   make restore-baseline
-# on the host (BASELINE_VM=build-vm for the former layout). Inside a sandbox VM it would
+# on the host. Inside a sandbox VM it would
 # restore the nested VM created by the integration test, so it refuses to run there.
 BASELINE_PROJECT  ?= claude-sandbox
 BASELINE_VM       ?= work-vm
