@@ -1,0 +1,86 @@
+---
+# Prepare of the integration test scenarios: make this VM (work-vm of the outer sandbox,
+# which plays the host) ready to run the playbook. Every step is idempotent; make
+# integration runs it on every run (molecule prepare --force).
+- name: Prepare work-vm for the integration test
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Load the variables of the scenario
+      ansible.builtin.import_tasks: tasks/load_vars.yml
+
+    # The test changes the settings of the machine it runs on (tinyproxy, sshd, firewall)
+    - name: Check that this is work-vm (marker deployed by the playbook)
+      ansible.builtin.stat:
+        path: /etc/claude-sandbox-work-vm
+      register: _it_marker
+
+    - name: Refuse to run outside work-vm
+      ansible.builtin.assert:
+        that: _it_marker.stat.exists
+        fail_msg: >-
+          The integration test can only run inside work-vm. It changes the settings of the
+          machine it runs on (tinyproxy, sshd, firewall, etc.), so it must not run on the host.
+        quiet: true
+
+    - name: Check for /dev/kvm
+      ansible.builtin.stat:
+        path: /dev/kvm
+      register: _it_kvm
+
+    - name: Require nested virtualization
+      ansible.builtin.assert:
+        that: _it_kvm.stat.exists
+        fail_msg: >-
+          /dev/kvm not found. The integration test creates VMs with the playbook, so nested
+          virtualization must be enabled for this VM (nested=1 for kvm_intel / kvm_amd on the
+          host, then restart the VM).
+        quiet: true
+
+    - name: Install Incus and QEMU
+      ansible.builtin.apt:
+        name:
+          - incus
+          - qemu-system-x86
+          - ovmf
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Check whether Incus is initialized
+      ansible.builtin.command: incus storage show default
+      register: _it_default_pool
+      changed_when: false
+      failed_when: false
+
+    - name: Initialize Incus (minimal)
+      ansible.builtin.command: incus admin init --minimal
+      when: _it_default_pool.rc != 0
+      changed_when: true
+
+    - name: Check for the storage pool of the integration test
+      ansible.builtin.command: "incus storage show {{ claude_incus_sandbox_storage_pool }}"
+      register: _it_pool
+      changed_when: false
+      failed_when: false
+
+    - name: Create the storage pool of the integration test
+      ansible.builtin.command: "incus storage create {{ claude_incus_sandbox_storage_pool }} dir"
+      when: _it_pool.rc != 0
+      changed_when: true
+
+    # A dummy skill for the read-only skills mount (claude_incus_sandbox_skills_src)
+    - name: Create a dummy skill
+      when: claude_incus_sandbox_skills_src | length > 0
+      block:
+        - name: Create the directory of the dummy skill
+          ansible.builtin.file:
+            path: "{{ claude_incus_sandbox_skills_src }}/dummy"
+            state: directory
+            mode: "0755"
+
+        - name: Write the SKILL.md of the dummy skill
+          ansible.builtin.copy:
+            dest: "{{ claude_incus_sandbox_skills_src }}/dummy/SKILL.md"
+            content: "---\n"
+            mode: "0644"

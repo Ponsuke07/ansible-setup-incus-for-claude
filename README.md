@@ -238,7 +238,7 @@ Run in work-vm:
 | `make build` | Run `lint` and `syntax` |
 | `make lint` | `yamllint`, `ansible-lint`, and the template syntax check (`make templates`) |
 | `make syntax` | `ansible-playbook --syntax-check` |
-| `make integration` | Install Incus in the VM, then with Molecule (`molecule/`): build one environment (`tests/integration_vars.yml`) with the playbook (converge), run it again and check that nothing changed (idempotence), then check the isolation (verify: (`tests/check_sandbox.sh`: egress, read-only Claude configuration, build containers, test-vm through testctl incl. USB allowlist, deadline and automatic stop, hostdiag, dedicated sshd). `IT_ENVS=2` adds a second environment (scenario `env2`) |
+| `make integration` | With Molecule (`molecule/`): prepare the VM (Incus, storage pool), build one environment (`tests/integration_vars.yml`) with the playbook (converge), run it again and check that nothing changed (idempotence), then check the isolation (verify, `tests/check_sandbox.sh`: egress, read-only Claude configuration, build containers, test-vm through testctl incl. USB allowlist, deadline and automatic stop, hostdiag, dedicated sshd). `IT_ENVS=2` adds a second environment (scenario `env2`) |
 | `make integration-teardown` | Tear down the environments created by the integration test |
 | `make clean` | Delete the work directory `/var/tmp/ansible-test` |
 

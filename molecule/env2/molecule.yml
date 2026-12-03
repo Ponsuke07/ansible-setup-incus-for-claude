@@ -21,11 +21,14 @@ ansible:
     # Variable files loaded by converge.yml, relative to the repository (later ones override)
     IT_VARS_FILES: tests/integration_vars.yml tests/integration_env2.yml
   playbooks:
+    prepare: ../shared/prepare.yml
     converge: ../shared/converge.yml
 scenario:
   converge_sequence:
+    - prepare
     - converge
   test_sequence:
     - syntax
+    - prepare
     - converge
     - idempotence

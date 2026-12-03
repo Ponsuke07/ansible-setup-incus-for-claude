@@ -1,8 +1,8 @@
 ---
 # Integration test, environment 1 (make integration). It runs inside work-vm, as root, and
-# builds a nested environment on work-vm itself, which plays the host. The playbook creates
-# the instances, so Molecule only converges, checks idempotence and verifies; make
-# integration-teardown removes the environment.
+# builds a nested environment on work-vm itself, which plays the host. prepare.yml makes
+# work-vm ready (Incus, storage pool). The playbook creates the instances, so Molecule does
+# not create or destroy them; make integration-teardown removes the environment.
 driver:
   name: default
   options:
@@ -21,13 +21,16 @@ ansible:
     # Variable files loaded by converge.yml, relative to the repository
     IT_VARS_FILES: tests/integration_vars.yml
   playbooks:
+    prepare: ../shared/prepare.yml
     converge: ../shared/converge.yml
     verify: ../shared/verify.yml
 scenario:
   converge_sequence:
+    - prepare
     - converge
   test_sequence:
     - syntax
+    - prepare
     - converge
     - idempotence
     - verify

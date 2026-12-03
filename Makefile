@@ -8,7 +8,7 @@
 #   make build        : lint + syntax check
 #   make lint         : yamllint + ansible-lint + template syntax check
 #   make syntax       : ansible-playbook --syntax-check
-#   make integration  : install Incus in the VM, then with Molecule (molecule/): build one
+#   make integration  : with Molecule (molecule/): prepare the VM (Incus), build one
 #                       environment with the playbook (two with IT_ENVS=2), check
 #                       idempotence and the isolation (tests/check_sandbox.sh)
 #   make integration-teardown : delete the integration test environment with teardown
@@ -96,7 +96,7 @@ ROOT  = $(SUDO) -E env "PATH=$(PATH)" "ANSIBLE_HOME=$(WORK_DIR)/ansible-home-roo
 	"XDG_CACHE_HOME=$(WORK_DIR)/cache-root"
 
 .PHONY: help build deps sync lint yamllint ansible-lint templates syntax \
-        integration incus-ready integration-status integration-teardown \
+        integration integration-status integration-teardown \
         ensure-sandbox-vm clean
 
 help:
@@ -182,38 +182,18 @@ ensure-sandbox-vm:
 	echo "       The integration test changes the settings of the machine it runs on (tinyproxy, sshd, firewall, etc.), so it must not run on the host." >&2; \
 	exit 1
 
-incus-ready: ensure-sandbox-vm deps
-	@echo "=== Prepare Incus inside the VM ($$(date +%T)) ==="
-	@if [ ! -e /dev/kvm ]; then \
-	  echo "ERROR: /dev/kvm not found. The integration test creates a VM with the playbook," >&2; \
-	  echo "       so nested virtualization must be enabled on this VM." >&2; \
-	  echo "       (enable nested=1 for kvm_intel/kvm_amd on the host and restart the VM)" >&2; \
-	  exit 1; \
-	fi
-	command -v incus >/dev/null 2>&1 || $(ROOT) apt-get install -y incus
-	dpkg -s qemu-system-x86 ovmf >/dev/null 2>&1 || $(ROOT) apt-get install -y qemu-system-x86 ovmf
-	@if ! $(SUDO) incus storage show default >/dev/null 2>&1; then \
-	  echo "Initializing Incus (minimal)"; \
-	  $(SUDO) incus admin init --minimal; \
-	fi
-	@# A dummy skill for the read-only skills mount (claude_incus_sandbox_skills_src)
-	$(SUDO) mkdir -p $(WORK_DIR)/skills/dummy
-	echo "---" | $(SUDO) tee $(WORK_DIR)/skills/dummy/SKILL.md >/dev/null
-	@test -n "$(IT_STORAGE_POOL)" || { echo "ERROR: no storage pool name in $(IT_VARS_FILE)" >&2; exit 1; }
-	@if ! $(SUDO) incus storage show $(IT_STORAGE_POOL) >/dev/null 2>&1; then \
-	  echo "Creating dedicated storage pool for integration test: $(IT_STORAGE_POOL)"; \
-	  $(SUDO) incus storage create $(IT_STORAGE_POOL) dir; \
-	fi
-
 # Build environment 1 and verify that the second run is idempotent.
 # With IT_ENVS=2, also build environment 2 on the same host and verify that each run is
 # idempotent and that building the second environment does not change the first one.
 # The default is 1 (one nested work-vm) to keep the test light.
 IT_ENVS ?= 1
 
-# Molecule scenarios: default (environment 1) and env2 (environment 2)
-integration: syntax incus-ready
+# Molecule scenarios: default (environment 1) and env2 (environment 2). prepare
+# (molecule/shared/prepare.yml: Incus, storage pool, dummy skill) runs on every run.
+integration: ensure-sandbox-vm syntax
 	@case "$(IT_ENVS)" in 1|2) ;; *) echo "ERROR: IT_ENVS must be 1 or 2" >&2; exit 1 ;; esac
+	@echo "=== Integration test: prepare ($$(date +%T)) ==="
+	$(call it_molecule,prepare --force,default,integration-prepare)
 	@echo "=== Integration test: converge (environment 1: $(IT_PROJECT)) ($$(date +%T)) ==="
 	$(call it_molecule,converge,default,integration-converge)
 ifeq ($(IT_ENVS),2)
