@@ -172,7 +172,7 @@ The playbook is idempotent. Run the same command again after changing the settin
 ./scripts/claude.sh myproject -c # cd /workspace/myproject && claude -c
 ```
 
-Log in to Claude Code on the first start. The login and the memory live on the host (`<state dir>/claude-home`), so they survive `make restore-baseline` and a rebuilt work-vm.
+Log in to Claude Code on the first start. The login and the memory live on the host (`<state dir>/claude-home`), so they survive `scripts/restore-baseline.sh` and a rebuilt work-vm.
 
 ### What Claude can do in work-vm
 
@@ -191,7 +191,7 @@ Set `claude_incus_sandbox_skills_src` to a host directory with reviewed skills (
 
 | Purpose | Command |
 | --- | --- |
-| Restore work-vm to its initial state (undo everything done with sudo; `/workspace`, `~/.claude` and `/build` are kept) | `make restore-baseline` (on the host, in the repository directory) |
+| Restore work-vm to its initial state (undo everything done with sudo; `/workspace`, `~/.claude` and `/build` are kept) | `./scripts/restore-baseline.sh` (on the host) |
 | Open a shell in work-vm | `./scripts/work-vm-shell.sh` (as dev; `./scripts/work-vm-shell.sh root` for root) |
 | Recreate the work-vm snapshot (after changing work-vm) | `ansible-playbook -i inventory.yml site.yml -K -e claude_incus_sandbox_work_refresh_snapshot=true` |
 | Update Claude Code | `ansible-playbook -i inventory.yml site.yml -K -e claude_incus_sandbox_claude_code_update=true` |
@@ -200,7 +200,7 @@ Set `claude_incus_sandbox_skills_src` to a host directory with reviewed skills (
 | Delete the whole environment (the source code and Claude's state are kept) | `ansible-playbook -i inventory.yml site.yml --tags teardown -e claude_incus_sandbox_state=absent -K` |
 | Move an environment of the older claude-dev / build-vm layout to this one | [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) |
 
-For an environment created from a variables file in `envs/`, add `-e @envs/<name>.yml` to the playbook, `BASELINE_PROJECT=<Incus project>` to `make restore-baseline`, and `INCUS_PROJECT=<Incus project>` to the scripts.
+For an environment created from a variables file in `envs/`, add `-e @envs/<name>.yml` to the playbook, and `INCUS_PROJECT=<Incus project>` to the scripts.
 
 The root disks can only grow (the playbook stops if a size is smaller than the current one). After enlarging a disk, restart the VM if it does not see the new size, and run the playbook again.
 
@@ -210,7 +210,7 @@ The root disks can only grow (the playbook stops if a size is smaller than the c
 
 - **Not safe against power loss**: the defaults (`noatime,data=writeback,barrier=0,commit=60`, Incus `io.cache=unsafe`) trade safety for speed. Keep only data that can be regenerated there. For the usual crash-safe behavior, set `claude_incus_sandbox_work_data_mount_options: "defaults"` and `claude_incus_sandbox_work_data_io_cache: "none"`.
 - **Size**: it can only grow. Restart work-vm if it does not see a new or grown disk, and run the playbook again.
-- **Snapshots**: the volume is not part of the work-vm snapshots, so `make restore-baseline` keeps it. **Teardown deletes it.**
+- **Snapshots**: the volume is not part of the work-vm snapshots, so `scripts/restore-baseline.sh` keeps it. **Teardown deletes it.**
 
 Teardown runs only when both `--tags teardown` and `-e claude_incus_sandbox_state=absent` are given (to prevent accidents).
 
@@ -240,7 +240,6 @@ Run in work-vm:
 | `make syntax` | `ansible-playbook --syntax-check` |
 | `make integration` | Install Incus in the VM, then with Molecule (`molecule/`): build one environment (`tests/integration_vars.yml`) with the playbook (converge), run it again and check that nothing changed (idempotence), then check the isolation (verify: (`tests/check_sandbox.sh`: egress, read-only Claude configuration, build containers, test-vm through testctl incl. USB allowlist, deadline and automatic stop, hostdiag, dedicated sshd). `IT_ENVS=2` adds a second environment (scenario `env2`) |
 | `make integration-teardown` | Tear down the environments created by the integration test |
-| `make restore-baseline` | **Run on the host.** Restore work-vm to the `clean-baseline` snapshot (refuses to run inside a sandbox VM) |
 | `make clean` | Delete the work directory `/var/tmp/ansible-test` |
 
 Notes:
@@ -254,7 +253,7 @@ Notes:
   - '^ansible-galaxy-ng\.s3\.dualstack\.us-east-1\.amazonaws\.com$'  # Ansible Galaxy (collection tarballs)
   ```
 
-- The integration test needs `sudo` and nested virtualization (`/dev/kvm`) in the VM, and changes the VM itself (Incus, tinyproxy, sshd, firewall, users). Afterwards, run `make restore-baseline` on the host.
+- The integration test needs `sudo` and nested virtualization (`/dev/kvm`) in the VM, and changes the VM itself (Incus, tinyproxy, sshd, firewall, users). Afterwards, run `scripts/restore-baseline.sh` on the host.
 - It runs only inside a sandbox VM, never on the host. It uses dedicated values (`tests/integration_vars.yml`: Incus project `claude-sandbox-it`, storage pool `ansible-it`, workspace and state directory under `/var/tmp/ansible-test`); `group_vars/` is not used.
 - The source is copied to `/var/tmp/ansible-test/src`; logs are in `/var/tmp/ansible-test/logs` (with task durations).
 - Molecule only runs the steps; it does not create or delete the instances (the playbook creates them, `make integration-teardown` deletes them). Its scenarios select the variable files (`IT_VARS_FILES` in `molecule/*/molecule.yml`), which take precedence like `-e`.
@@ -311,7 +310,7 @@ The host resolves and reaches the internal servers; work-vm does not resolve the
 ## Security model and limitations
 
 - **Egress**: an Incus Network ACL rejects everything from work-vm except tinyproxy, the dedicated sshd and SSH to test-vm; tinyproxy allows only `claude_incus_sandbox_allowed_domains`. The bridges have no NAT, and their dnsmasq answers local names only, so DNS cannot carry data out. Build containers in work-vm go through work-vm and get the same restrictions. test-vm has no egress at all.
-- **sudo in work-vm**: Claude Code asks the user before every command that uses sudo or runs outside its own sandbox. Whatever root does in work-vm stays in work-vm and is undone by `make restore-baseline`; the VM boundary, the ACL and the read-only mounts do not depend on it.
+- **sudo in work-vm**: Claude Code asks the user before every command that uses sudo or runs outside its own sandbox. Whatever root does in work-vm stays in work-vm and is undone by `scripts/restore-baseline.sh`; the VM boundary, the ACL and the read-only mounts do not depend on it.
 - **Claude's own rules**: `/etc/claude-code` (managed settings, CLAUDE.md) and the skills are mounted read-only from the host, so neither Claude nor root in work-vm can change them. Memory (`~/.claude/projects`) is writable and can be poisoned; review it on the host (`<state dir>/claude-home`).
 - **Paths to the host**: only the forced commands of the dedicated sshd (`claude-testctl`, `claude-hostdiag`), with strictly checked arguments. hostdiag reads diagnostics only (no arbitrary files, user journal, home directories, `/etc`, process memory or command lines). testctl attaches only the USB devices in `claude_incus_sandbox_test_usb_devices`; PCI passthrough is not offered. Extending test-vm's deadline needs the user's approval.
 - **No push credentials**: do not put credentials that can write to external services into work-vm. CLAUDE.md tells Claude never to `git push`; review the commits and push them from the host.
@@ -327,10 +326,11 @@ The host resolves and reaches the internal servers; work-vm does not resolve the
 ├── group_vars/all.yml            # environment-specific settings
 ├── envs/example.yml              # example variables for one more environment
 ├── requirements.yml              # required Ansible collections
-├── Makefile                      # tests (lint, syntax, integration) and restore-baseline
+├── Makefile                      # tests (lint, syntax, integration)
 ├── docs/                         # design and comparison with other tools, migration notes
 ├── scripts/claude.sh             # start Claude Code in work-vm
 ├── scripts/work-vm-shell.sh      # shell in work-vm from the host (incus exec)
+├── scripts/restore-baseline.sh   # restore work-vm to the clean-baseline snapshot (host)
 ├── scripts/migrate-claude-memory.sh # copy Claude's memory from an older layout (see docs/migrating-from-claude-dev.md)
 ├── molecule/                     # integration test scenarios (default, env2) for make integration
 ├── tests/                        # integration variables, isolation checks

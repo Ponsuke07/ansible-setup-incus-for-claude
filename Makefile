@@ -12,14 +12,13 @@
 #                       environment with the playbook (two with IT_ENVS=2), check
 #                       idempotence and the isolation (tests/check_sandbox.sh)
 #   make integration-teardown : delete the integration test environment with teardown
-#   make restore-baseline     : [run on the host] restore work-vm to the clean-baseline snapshot
 #   make clean        : delete the work directory (/var/tmp/ansible-test)
 #
 # Notes:
 #   - Accesses external networks such as pip, Ansible Galaxy, apt, and the Incus image
 #     server: these domains must be in the allowlist of the outer environment (see README.md).
 #   - The integration test changes the state of the VM itself (Incus, tinyproxy, sshd,
-#     firewall, etc.). Afterwards, run make restore-baseline on the host to revert it.
+#     firewall, etc.). Afterwards, run scripts/restore-baseline.sh on the host to revert it.
 #   - Integration test targets can only run inside work-vm. The integration test changes the
 #     settings of the machine it runs on, so never run it on the host.
 #   - The integration test overrides the Incus project, storage pool, and workspace with
@@ -98,7 +97,7 @@ ROOT  = $(SUDO) -E env "PATH=$(PATH)" "ANSIBLE_HOME=$(WORK_DIR)/ansible-home-roo
 
 .PHONY: help build deps sync lint yamllint ansible-lint templates syntax \
         integration incus-ready integration-status integration-teardown \
-        ensure-sandbox-vm restore-baseline clean
+        ensure-sandbox-vm clean
 
 help:
 	@echo "Targets:"
@@ -110,7 +109,6 @@ help:
 	@echo "  integration           build one environment (IT_ENVS=2: two) inside the VM, check idempotency and isolation"
 	@echo "  integration-status    show the state of the integration test environment (for debugging)"
 	@echo "  integration-teardown  delete the integration test environment"
-	@echo "  restore-baseline      [run on the host] restore work-vm to the clean-baseline snapshot"
 	@echo "  clean                 delete the work directory $(WORK_DIR)"
 
 build: lint syntax
@@ -248,36 +246,6 @@ integration-teardown: ensure-sandbox-vm sync
 	@echo "=== Integration teardown (environment 1: $(IT_PROJECT)) ==="
 	cd $(SRC_DIR) && $(ROOT) ansible-playbook -i inventory.yml site.yml $(IT_EXTRA_ARGS) \
 	  --tags teardown -e claude_incus_sandbox_state=absent
-
-# ---- Restore work-vm to its initial state (run on the host) ---------------------
-# Snapshots of work-vm can only be managed by Incus on the host, so run
-#   make restore-baseline
-# on the host. Inside a sandbox VM it would
-# restore the nested VM created by the integration test, so it refuses to run there.
-BASELINE_PROJECT  ?= claude-sandbox
-BASELINE_VM       ?= work-vm
-BASELINE_SNAPSHOT ?= clean-baseline
-
-restore-baseline:
-	@for m in $(SANDBOX_VM_MARKERS); do \
-	  if [ -e "$$m" ]; then \
-	    echo "ERROR: run restore-baseline on the host (it cannot run inside a sandbox VM)." >&2; \
-	    exit 1; \
-	  fi; \
-	done
-	@echo "=== Restore $(BASELINE_VM) to snapshot '$(BASELINE_SNAPSHOT)' (project: $(BASELINE_PROJECT)) ==="
-	incus --project $(BASELINE_PROJECT) snapshot restore $(BASELINE_VM) $(BASELINE_SNAPSHOT)
-	incus --project $(BASELINE_PROJECT) start $(BASELINE_VM) 2>/dev/null || true
-	@echo "Waiting for $(BASELINE_VM) to start ..."
-	@for i in $$(seq 1 90); do \
-	  if incus --project $(BASELINE_PROJECT) exec $(BASELINE_VM) -- systemctl is-system-running --wait >/dev/null 2>&1 \
-	     || incus --project $(BASELINE_PROJECT) exec $(BASELINE_VM) -- true 2>/dev/null; then \
-	    echo "$(BASELINE_VM) is ready."; exit 0; \
-	  fi; \
-	  sleep 2; \
-	done; \
-	echo "ERROR: $(BASELINE_VM) did not start. Check its state with incus info --show-log." >&2; \
-	exit 1
 
 clean:
 	$(SUDO) rm -rf $(WORK_DIR)

@@ -179,7 +179,7 @@ testctl は代わりに決まった操作だけを提供します。clean スナ
 - dev は `incus-admin` ではなく `incus` グループに入れます。
   - dev 専用の制限付きプロジェクトになり、特権コンテナを作ったり、work-vm のファイルをコンテナにマウントしたりできません。
   - Incus を完全に操作できると、sudo の承認なしに root と同じことができてしまうためです。
-- 構築が終わったら、スナップショット `clean-baseline` を作ります。ホストで `make restore-baseline` を実行すると復元します。
+- 構築が終わったら、スナップショット `clean-baseline` を作ります。ホストで `scripts/restore-baseline.sh` を実行すると復元します。
 
 ### 外部への通信（work ブリッジ）
 

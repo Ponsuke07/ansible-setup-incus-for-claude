@@ -164,7 +164,7 @@ the clean snapshot, start / stop, the console log, attaching only the allowliste
 - dev is in the `incus` group, not `incus-admin`: it gets a restricted project of its own and
   cannot create privileged containers or mount files of work-vm into them. Full control of
   Incus would equal root without the approval that sudo needs.
-- Snapshot `clean-baseline` after provisioning; `make restore-baseline` on the host restores it.
+- Snapshot `clean-baseline` after provisioning; `scripts/restore-baseline.sh` on the host restores it.
 
 ### Egress (work bridge)
 

@@ -47,7 +47,7 @@ claude_incus_sandbox_work_extra_config: {}
 # bitbake TMPDIR / SSTATE_DIR / DL_DIR). /workspace is shared from the host (virtiofs),
 # which is slow for builds that create many small files.
 # Empty size (default) = no data disk. The size can only grow.
-# The volume is not part of the VM's snapshots, so make restore-baseline keeps its
+# The volume is not part of the VM's snapshots, so scripts/restore-baseline.sh keeps its
 # contents (build caches survive); teardown deletes it.
 claude_incus_sandbox_work_data_size: ""
 claude_incus_sandbox_work_data_path: "/build"
@@ -63,7 +63,7 @@ claude_incus_sandbox_work_data_volume: "{{ claude_incus_sandbox_work_vm }}-data"
 claude_incus_sandbox_work_data_mount_options: "noatime,data=writeback,barrier=0,commit=60"
 claude_incus_sandbox_work_data_io_cache: "unsafe"
 
-# Take the clean-baseline snapshot of work-vm (make restore-baseline uses it)
+# Take the clean-baseline snapshot of work-vm (scripts/restore-baseline.sh uses it)
 claude_incus_sandbox_work_snapshot: true
 # If true, recreate the clean-baseline snapshot of work-vm (use after changing work-vm)
 claude_incus_sandbox_work_refresh_snapshot: false
