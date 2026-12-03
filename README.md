@@ -6,7 +6,7 @@ An Ansible playbook that builds a sandbox for Claude Code on an Incus host, for 
 - **test-vm** (VM): a disposable VM for kernel and driver tests, normally stopped. It has no outbound traffic at all; work-vm reaches it over SSH, and the host controls it (`ssh testctl`), including passing allowed USB devices and stopping it at a deadline.
 - **hostdiag**: read-only diagnostics of the host (`ssh hostdiag`), e.g. kernel log, PCI, USB, sound.
 
-The design and its reasons are in [docs/three-tier-design.md](docs/three-tier-design.md) ([日本語](docs/three-tier-design.ja.md)).
+It combines a VM boundary, a domain allowlist on the host, read-only agent configuration and a disposable test VM with real devices. General-purpose agent sandboxes cover the first parts but not kernel and driver work; kernel test tools cover the last part but do not confine an agent. See [Comparison with other approaches](#comparison-with-other-approaches) below, and the design and its reasons in [docs/three-tier-design.md](docs/three-tier-design.md) ([日本語](docs/three-tier-design.ja.md)).
 
 ## Architecture
 
@@ -33,6 +33,19 @@ Host
       Network ACL: everything rejected except SSH from work-vm
       DNS of both bridges: local names only; no NAT
 ```
+
+## Comparison with other approaches
+
+| Approach (examples) | Where the agent runs | Outbound traffic | Kernel / driver tests | Difference from this playbook |
+| --- | --- | --- | --- | --- |
+| Claude Code's built-in sandbox (bubblewrap on Linux, Seatbelt on macOS) | Each command in a process sandbox on the user's machine | Domain allowlist through a local proxy | No (same kernel, no root) | Used **inside** work-vm as an extra layer; the VM adds root with approval, Incus, and a boundary that does not depend on the agent's own settings |
+| Dev containers (e.g. the Claude Code reference `.devcontainer`, VS Code Dev Containers) | A container on Docker | iptables / ipset rules for the addresses that the allowed names resolve to when the container starts | No (shares the host kernel; nested containers need privileges) | A VM instead of a container; filtering by name on the host (no DNS for the agent, CDNs whose addresses change still work) |
+| Hardened runtimes (gVisor, Kata Containers) | A container with a user-space kernel or a lightweight VM | Not part of the runtime | No | Similar boundary, but egress policy, read-only configuration, test VM control and host diagnostics are what this playbook adds |
+| Hosted agent sandboxes (e.g. E2B on Firecracker microVMs) | A microVM of a cloud service | Set by the service | No local hardware | Runs on your own host: sources stay local and USB devices can be passed to test-vm |
+| Kernel test tools (virtme-ng, kdevops, KernelCI / LAVA) | Not an agent sandbox | Not covered | Yes: boot a kernel in QEMU, VM fleets for test suites, real boards | Complementary: test-vm is a place to run them; this playbook confines the agent that drives them |
+| Plain VMs (libvirt / virt-manager, Vagrant, Multipass, Lima) | A VM | Up to you | Possible | This playbook is that VM plus the glue: allowlist proxy, Network ACLs, read-only Claude configuration, snapshots, testctl / hostdiag |
+
+Incus is used because one tool provides what the layout needs: VMs and containers, restricted projects (dev can create build containers but not privileged ones), Network ACLs, virtiofs shares, USB passthrough and snapshots. Details and the reasons for each choice are in [docs/three-tier-design.md](docs/three-tier-design.md#comparison-with-other-approaches).
 
 ## Requirements
 
@@ -181,6 +194,7 @@ Set `claude_incus_sandbox_skills_src` to a host directory with reviewed skills (
 | Look at test-vm from the host | `incus --project claude-sandbox list`, `sudo env SSH_ORIGINAL_COMMAND=status /usr/local/sbin/claude-testctl claude-sandbox` |
 | Rebuild test-vm from scratch | `incus --project claude-sandbox delete --force test-vm`, then run the playbook |
 | Delete the whole environment (the source code and Claude's state are kept) | `ansible-playbook -i inventory.yml site.yml --tags teardown -e claude_incus_sandbox_state=absent -K` |
+| Move an environment of the older claude-dev / build-vm layout to this one | [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) |
 
 For an environment created from a variables file in `envs/`, add `-e @envs/<name>.yml` to the playbook, `BASELINE_PROJECT=<Incus project>` to `make restore-baseline`, and `INCUS_PROJECT=<Incus project>` to the scripts.
 
@@ -195,40 +209,6 @@ The root disks can only grow (the playbook stops if a size is smaller than the c
 - **Snapshots**: the volume is not part of the work-vm snapshots, so `make restore-baseline` keeps it. **Teardown deletes it.**
 
 Teardown runs only when both `--tags teardown` and `-e claude_incus_sandbox_state=absent` are given (to prevent accidents).
-
-## Migrating from claude-dev / build-vm
-
-The former layout (claude-dev container + build-vm with `ssh builder`) is replaced; the playbook stops if variables of the former layout are set.
-
-1. Copy Claude's memory out of claude-dev (on the host):
-
-   ```bash
-   sudo WORKSPACE=/srv/claude-workspace scripts/migrate-claude-memory.sh /var/lib/claude-incus-sandbox/claude-sandbox
-   ```
-
-2. Tear the former environment down **with the previous version of the playbook** (and the previous `group_vars/all.yml`), e.g. in a separate worktree:
-
-   ```bash
-   git worktree add /tmp/sandbox-old <previous commit>
-   cp group_vars/all.yml /tmp/sandbox-old/group_vars/all.yml
-   cd /tmp/sandbox-old && ansible-playbook -i inventory.yml site.yml --tags teardown -e claude_incus_sandbox_state=absent -K
-   ```
-
-3. Rename the variables in `group_vars/all.yml`:
-
-   | Former | New |
-   | --- | --- |
-   | `claude_incus_sandbox_build_cpu` / `_memory` / `_disk_size` | `claude_incus_sandbox_work_cpu` / `_memory` / `_disk_size` |
-   | `claude_incus_sandbox_build_data_*` | `claude_incus_sandbox_work_data_*` |
-   | `claude_incus_sandbox_build_allowed_domains` and `claude_incus_sandbox_allowed_domains` | `claude_incus_sandbox_allowed_domains` (one list for work-vm) |
-   | `claude_incus_sandbox_build_connect_ports` / `_ssh_via_proxy_hosts` | `claude_incus_sandbox_connect_ports` / `claude_incus_sandbox_ssh_via_proxy_hosts` |
-   | `claude_incus_sandbox_build_extra_config` (e.g. `security.secureboot`) | test-vm has secure boot off; `claude_incus_sandbox_work_extra_config` / `claude_incus_sandbox_test_extra_config` |
-   | `claude_incus_sandbox_build_image_alias` | per-OS build containers inside work-vm (no variable) |
-   | `claude_incus_sandbox_build_sudo`, `_build_tool`, `_build_targets_file` | removed (dev has sudo with approval; no `ssh builder`) |
-   | `claude_incus_sandbox_build_snapshot` / `_build_refresh_snapshot` | `claude_incus_sandbox_work_snapshot` / `claude_incus_sandbox_work_refresh_snapshot` |
-   | `claude_incus_sandbox_claude_cpu` / `_memory`, bridges, `_dns_local_only`, `_allow_host_mounts` | removed (see "Variables" for the new bridges) |
-
-4. Run the new playbook, then `./scripts/claude.sh` and log in.
 
 ## Multiple environments (one per project)
 
@@ -246,7 +226,7 @@ The playbook prevents mixing up environments: it records the owning environment 
 
 ## Tests
 
-Run in work-vm (or, in the former layout, from claude-dev with `ssh builder ansible-setup-incus-for-claude <target...>`):
+Run in work-vm:
 
 | Target | Description |
 | --- | --- |
@@ -343,10 +323,10 @@ The host resolves and reaches the internal servers; work-vm does not resolve the
 ├── envs/example.yml              # example variables for one more environment
 ├── requirements.yml              # required Ansible collections
 ├── Makefile                      # tests (lint, syntax, integration) and restore-baseline
-├── docs/                         # design of the three-tier layout
+├── docs/                         # design and comparison with other tools, migration notes
 ├── scripts/claude.sh             # start Claude Code in work-vm
 ├── scripts/work-vm-shell.sh      # shell in work-vm from the host (incus exec)
-├── scripts/migrate-claude-memory.sh # copy Claude's memory from claude-dev (former layout)
+├── scripts/migrate-claude-memory.sh # copy Claude's memory from an older layout (see docs/migrating-from-claude-dev.md)
 ├── tests/                        # integration variables, isolation and idempotency checks
 └── roles/claude_incus_sandbox/
     ├── defaults/main.yml         # variable defaults

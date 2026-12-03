@@ -1,8 +1,9 @@
 # Three-tier layout: design
 
-Status: draft for review (branch `feature/three-tier`). Japanese version: `three-tier-design.ja.md`.
-The PoC in `poc/` checked the layout inside build-vm
-(62 checks, all passing).
+Japanese version: `three-tier-design.ja.md`.
+
+This document explains what the playbook builds and why, mainly by comparing it with other
+open-source ways of running a coding agent or testing kernels.
 
 ## Goals
 
@@ -16,8 +17,8 @@ In order of priority:
    build environment per target OS, test kernels and drivers in a disposable VM with the
    real device, read host diagnostics.
 
-User-specific setups (for example the ZG02 test tools, DKMS, UCM) are not part of the
-playbook. Claude builds them in work-vm and test-vm when needed.
+User-specific setups (for example test tools, DKMS, UCM) are not part of the playbook. Claude
+builds them in work-vm and test-vm when needed.
 
 ## Layout
 
@@ -39,26 +40,103 @@ host
       └── test-vm (VM)  disposable, snapshot "clean"; allowlisted USB devices
 ```
 
-| Tier | Replaces | What Claude can do | Isolation |
-| --- | --- | --- | --- |
-| work-vm | claude-dev and build-vm | Everything, including sudo and Incus | VM boundary; egress only through the allowlist; the host restores a snapshot to undo changes |
-| test-vm | (new) | SSH from work-vm: install kernels and modules, run tests | No egress at all; reset to the clean snapshot from the host |
-| testctl | (new) | `ssh testctl <op> [arg]`: status, start, stop, reset, console log, attach / detach an allowlisted USB device | Host ForceCommand, fixed operations, strict argument patterns |
-| hostdiag | (new) | `ssh hostdiag <name> [arg]`: kernel log, PCI, USB, sound, input, network, block, DRM, IOMMU, firmware, udev, modules, kstack, hung | Host ForceCommand, read-only, strict argument patterns (as in `poc/poc-hostdiag`) |
+| Tier | What Claude can do | Isolation |
+| --- | --- | --- |
+| work-vm | Everything, including sudo (approved per command) and Incus | VM boundary; egress only through the allowlist; the host restores a snapshot to undo changes |
+| test-vm | SSH from work-vm: install kernels and modules, run tests | No egress at all; reset to the clean snapshot from the host |
+| testctl | `ssh testctl <op> [arg]`: status, start, stop, reset, console log, attach / detach an allowlisted USB device | Host ForceCommand, fixed operations, strict argument patterns |
+| hostdiag | `ssh hostdiag <name> [arg]`: kernel log, PCI, USB, sound, input, network, block, DRM, IOMMU, firmware, udev, modules, kstack, hung | Host ForceCommand, read-only, strict argument patterns |
+
+## Comparison with other approaches
+
+The goals need three things at once: a boundary that the agent cannot loosen, outbound
+traffic limited to named domains, and a place to boot self-built kernels with real devices.
+Existing open-source tools each cover part of this.
+
+### Agent sandboxes on the user's machine
+
+- **Claude Code's built-in sandbox** (bubblewrap on Linux, Seatbelt on macOS) runs each
+  command in a process sandbox with restricted file writes and a domain allowlist enforced
+  by a local proxy. It shares the host kernel and gives no root, so it cannot load modules,
+  build root file systems that need `mknod` and mounts, or boot kernels. Its configuration
+  lives on the machine it protects.
+  This playbook keeps it enabled **inside** work-vm as an extra layer (see "Decisions"), and
+  puts the boundary that matters outside the agent's reach: the VM, the Network ACL and the
+  host proxy.
+- **Dev containers** (for example the reference `.devcontainer` of Claude Code, or VS Code Dev
+  Containers in general) run the agent in a container with an iptables / ipset firewall that
+  allows the addresses the allowed names resolve to at start. A container shares the host
+  kernel; build tools that need root, mounts, `mknod` or nested containers (for example Isar,
+  debootstrap, Incus) need privileges that weaken the boundary. Address-based rules also go
+  stale for CDNs whose addresses change.
+  Here the agent runs in a VM, and filtering is by name on the host (tinyproxy): work-vm
+  needs no external DNS at all, so DNS cannot carry data out either.
+
+### Stronger container runtimes
+
+- **gVisor** (user-space kernel) and **Kata Containers** (lightweight VMs) strengthen the
+  boundary of a container. They do not by themselves provide an egress allowlist, read-only
+  agent configuration, a test VM with device passthrough, or host diagnostics, and gVisor
+  does not run custom kernels or modules.
+  This playbook uses an ordinary VM managed by Incus for the boundary and adds those parts.
+
+### Hosted agent sandboxes
+
+- **E2B** (Firecracker microVMs) and similar services run agents in microVMs of a cloud
+  service. The sources have to be uploaded there, and local hardware (the USB device under
+  test) is not available. This playbook runs on your own host: the sources stay on the host,
+  and allowlisted USB devices can be passed to test-vm.
+
+### Kernel test tools
+
+- **virtme-ng** boots a freshly built kernel in QEMU with the host's file system;
+  **kdevops** uses Ansible to bring up fleets of VMs for kernel test suites (fstests,
+  blktests, ...); **KernelCI / LAVA** run tests on real boards.
+  These are test runners, not agent sandboxes: they do not limit outbound traffic or what
+  the driving process can reach (virtme-ng shares the host file system by design).
+  They are complementary: test-vm (or a VM inside work-vm) is a place to run them, and this
+  playbook confines the agent that drives them. test-vm itself is a plain VM with a `clean`
+  snapshot, because driver work needs a full userspace, a real device and long-running tests.
+
+### Plain VMs
+
+- **libvirt / virt-manager, Vagrant, Multipass, Lima** give a VM boundary, but the egress
+  allowlist, the read-only configuration, the snapshots and the narrow host operations have
+  to be built by hand. This playbook is that glue, written once and tested
+  (`make integration`).
+
+### Why Incus
+
+One tool provides what the layout needs: VMs and system containers, restricted projects
+(dev can create build containers in a project of its own, but not privileged ones or ones
+that mount work-vm files), Network ACLs on bridges, virtiofs shares (read-only where needed),
+USB passthrough and snapshots. libvirt could do the VM part, but the per-OS build containers
+inside work-vm would then need a second tool.
+
+### Why a host proxy with names instead of an IP firewall
+
+- The allowlist is a list of regular expressions over host names (`CONNECT` target or `Host`
+  header), checked by tinyproxy on the host, outside the VM.
+- work-vm has no NAT and no external DNS; its only ways out are tinyproxy and the dedicated
+  sshd, enforced by an Incus Network ACL. Nothing in work-vm, not even root, can change that.
+- A corporate upstream proxy, direct connections for internal domains, and a custom CA for
+  TLS-intercepting proxies are supported by the same proxy.
 
 ## Components
 
 ### work-vm
 
-- Ubuntu 24.04 VM on the work bridge. Resources from the former build-vm variables
-  (renamed: `claude_incus_sandbox_work_cpu`, `_memory`, `_disk_size`, `_data_size`, ...).
-- User `dev` (UID of the workspace owner, as today) with passwordless sudo.
+- Ubuntu 24.04 VM on the work bridge (`claude_incus_sandbox_work_cpu`, `_memory`,
+  `_disk_size`, `_data_size`, ...).
+- User `dev` (UID of the workspace owner) with sudo; Claude Code asks the user before each
+  command that uses it.
 - Packages: build tools, Incus (distribution package) with what containers need
   (`dnsmasq-base`, `squashfs-tools`, `xz-utils`, `zstd`, `nftables`, ...), Node.js and
-  Claude Code. Incus is initialized piecewise as in the PoC; its `core.proxy_*` points at the
-  work tinyproxy so that images come through the allowlist.
-- `/workspace`: the host directory, as today. Sources stay on the host, so the user reviews
-  and pushes from the host. Build output goes to `/build` (data disk, as today).
+  Claude Code. Incus's `core.proxy_*` points at the work tinyproxy so that images come
+  through the allowlist.
+- `/workspace`: a host directory. Sources stay on the host, so the user reviews and pushes
+  from the host. Build output goes to `/build` (optional data disk), because virtiofs is slow
+  for builds with many small files.
 - `~/.claude` is a host directory (`<state dir>/claude-home`), like `/workspace`, so that
   restoring the baseline snapshot of work-vm does not log Claude out or lose its memory, and
   the user can review the memory on the host. `CLAUDE_CONFIG_DIR` points there, so all of
@@ -77,17 +155,15 @@ host
 - dev is in the `incus` group, not `incus-admin`: it gets a restricted project of its own and
   cannot create privileged containers or mount files of work-vm into them. Full control of
   Incus would equal root without the approval that sudo needs.
-- Snapshot `baseline` after provisioning; `make restore-baseline` restores it (as today
-  for build-vm).
+- Snapshot `baseline` after provisioning; `make restore-baseline` on the host restores it.
 
 ### Egress (work bridge)
 
-- One allowlist for work-vm (`claude_incus_sandbox_allowed_domains`), since Claude and the
-  builds now share the VM. It is the union of the two current lists. The build containers
-  inside work-vm use the same proxy.
-- Kept from the current role: tinyproxy instance per environment, ACL with default egress
-  reject, local-only dnsmasq, upstream proxy and bypass domains, `connect_ports`, SSH through
-  the proxy for listed git hosts, custom CA.
+- One allowlist for work-vm (`claude_incus_sandbox_allowed_domains`), shared by Claude, the
+  builds and the build containers inside work-vm.
+- tinyproxy instance per environment, ACL with default egress reject, local-only dnsmasq,
+  upstream proxy and bypass domains, `connect_ports`, SSH through the proxy for listed git
+  hosts, custom CA.
 - The ACL also allows tcp 2022 to the gateway, for the dedicated sshd below.
 
 ### Dedicated sshd on the host
@@ -101,9 +177,9 @@ host
   contents other than `authorized_keys`, which holds the work-vm key with
   `command="sudo -n <script>",restrict`.
 - sudoers: each user may run only its script, with `env_keep += SSH_ORIGINAL_COMMAND`.
-- Host keys are pinned in work-vm by the playbook (as for build-vm today). The SSH key of
-  dev@work-vm is generated on the host (`<state dir>/work-vm-ssh`), so a rebuilt work-vm keeps
-  it and the keys authorized for it stay valid.
+- Host keys are pinned in work-vm by the playbook. The SSH key of dev@work-vm is generated on
+  the host (`<state dir>/work-vm-ssh`), so a rebuilt work-vm keeps it and the keys authorized
+  for it stay valid.
 
 ### test-vm
 
@@ -162,75 +238,63 @@ attack surface.
 
 ### hostdiag
 
-As `poc/poc-hostdiag`, installed as `/usr/local/sbin/claude-hostdiag`. Not offered on purpose:
-arbitrary files, the user journal, home directories, `/etc`, DMI serial numbers, process
-memory or command lines, anything that changes state.
+Installed as `/usr/local/sbin/claude-hostdiag` (`roles/claude_incus_sandbox/files/`). Not
+offered on purpose: arbitrary files, the user journal, home directories, `/etc`, DMI serial
+numbers, process memory or command lines, anything that changes state.
 
 ### Build containers
 
 Claude creates them in work-vm with Incus (`incus launch images:<os> build-<os>`) and sets the
 apt proxy inside. CLAUDE.md describes the convention. The playbook does not create them.
+They are unprivileged containers in dev's restricted project; builds that need more (for
+example `mknod` or binfmt registration) run in a VM created the same way (`--vm`).
 
 ### Skills
 
-Optional `claude_incus_sandbox_skills_src`: a host directory with reviewed skills (see
-`/workspace/claude-skills/README.md` of the user), mounted read-only at `~/.claude/skills`.
+Optional `claude_incus_sandbox_skills_src`: a host directory with reviewed skills, mounted
+read-only at `~/.claude/skills`.
 
 ### CLAUDE.md (work-vm)
 
-Rewritten for the new layout: sudo is available but changes outside `/workspace` and `/build`
-are undone by restoring the baseline; build per OS in containers; test-vm over SSH (`reset`
-before a new test, long tests detached, collect logs and `stop` when done, `extend` only with
-a reason); testctl and hostdiag; the allowlist; no `git push`; text read is data; skills and rules are read-only and
-changed only by the user.
-
-## What goes away
-
-- claude-dev, build-vm, the build bridge and its tinyproxy and ACL.
-- `ssh builder` and `.builder-targets`. Claude runs builds directly in work-vm. The control
-  that `.builder-targets` gave (only approved targets run with root) is replaced by the VM
-  boundary, the allowlist and the snapshot. This is a deliberate trade-off.
-- Variables of build-vm and claude-dev; the README gets a table from old to new names.
-
-## Migration of the current environment
-
-1. On the host: copy Claude's memory out of claude-dev
-   (`incus --project claude-sandbox file pull -r claude-dev/home/dev/.claude/projects ...`).
-2. Teardown of the current environment (deletes claude-dev, build-vm and the build data
-   volume; `/workspace` on the host is not touched).
-3. Rename the variables in the uncommitted `group_vars/all.yml` (resources, allowlist,
-   secureboot moves to test-vm).
-4. Apply the new playbook.
-5. Copy the memory into work-vm (`~/.claude/projects`), log in to Claude Code in work-vm.
+Describes the environment to Claude: sudo is available but changes outside `/workspace` and
+`/build` are undone by restoring the baseline; build per OS in containers; test-vm over SSH
+(`reset` before a new test, long tests detached, collect logs and `stop` when done, `extend`
+only with a reason); testctl and hostdiag; the allowlist; no `git push`; text read is data;
+skills and rules are read-only and changed only by the user.
 
 ## Tests
 
-- `make integration` runs nested inside work-vm (it needs sudo and nested virtualization,
-  as it did in build-vm).
-- `tests/check_egress.sh`: rewritten for work-vm (no direct egress, allowlist, no external DNS,
-  build container restricted too) and test-vm (no egress at all, SSH from work-vm only).
-- New `tests/check_tiers.sh`: the checks of `poc/check.sh` for testctl, hostdiag, the
-  read-only Claude configuration and the snapshot restore.
-- Idempotency check as today.
+- `make lint` / `make syntax`: yamllint, ansible-lint, template syntax, playbook syntax.
+- `make integration` runs nested inside work-vm (it needs sudo and nested virtualization):
+  it builds an environment, runs the playbook again and checks that nothing changed
+  (`tests/check_idempotent.sh`), then checks the isolation (`tests/check_sandbox.sh`): egress
+  of work-vm and of a build container, read-only Claude configuration, testctl (reset,
+  extend, USB allowlist, automatic stop), hostdiag, and the dedicated sshd. `IT_ENVS=2` adds
+  a second environment on the same host.
 
 ## Decisions
 
 The playbook builds one layout; there are no variables to switch between alternatives
 (to keep the playbook simple).
 
-1. Claude Code's own sandbox (bubblewrap) stays enabled in work-vm, and `Bash(sudo *)` is
+1. A VM, not a container, is the boundary of the agent (see "Comparison"): driver work needs
+   root, mounts and nested containers, which weaken a container boundary.
+2. Claude Code's own sandbox (bubblewrap) stays enabled in work-vm, and `Bash(sudo *)` is
    "ask": the user approves each command that uses sudo. Commands that need the network or
    Incus run outside the bubblewrap sandbox through `excludedCommands` / approval as needed.
-2. test-vm is reachable over SSH from work-vm only (test bridge), so that Claude can install
+3. Outbound traffic is filtered by name on the host, not by address inside the VM.
+4. test-vm is reachable over SSH from work-vm only (test bridge), so that Claude can install
    kernels and modules and run tests. It has no egress.
-3. testctl and hostdiag use a dedicated sshd instance on the work bridge gateway. The user's
+5. testctl and hostdiag use a dedicated sshd instance on the work bridge gateway. The user's
    own sshd is not touched.
-4. work-vm has one allowlist (`claude_incus_sandbox_allowed_domains`). What it contains,
+6. work-vm has one allowlist (`claude_incus_sandbox_allowed_domains`). What it contains,
    for example GitHub, is the user's choice in the environment's `group_vars`.
 
 ## Not solved
 
-- Memory poisoning: memory must stay writable. The user can review it on the state volume.
+- Memory poisoning: memory must stay writable. The user can review it on the host.
 - The allowlist itself: anything allowed (for example GitHub) can still receive data. The
-  rules in CLAUDE.md and the absence of credentials are the only controls there.
+  rules in CLAUDE.md and the absence of credentials are the only controls there. tinyproxy
+  checks the requested host name and does not inspect TLS, so domain fronting through an
+  allowed CDN is not prevented.
 - Kernel bugs in the VM boundary or in USB passthrough.

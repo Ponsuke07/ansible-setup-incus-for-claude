@@ -35,7 +35,7 @@
       These variables belong to the former layout (claude-dev and build-vm) and are not used
       any more: {{ _claude_incus_sandbox_former | join(', ') }}.
       Tear the former environment down with the previous version of this playbook first, then
-      rename the variables (see "Migrating from claude-dev / build-vm" in README.md).
+      rename the variables (see docs/migrating-from-claude-dev.md).
     quiet: true
 
 - name: Run teardown tasks when requested

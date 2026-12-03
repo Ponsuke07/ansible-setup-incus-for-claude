@@ -1,7 +1,9 @@
 # 3 層構成の設計
 
-状態：レビュー用の草案です（ブランチ `feature/three-tier`）。`poc/` の PoC で、build-vm の中にこの構成を作り、
-確認しました（62 項目すべて成功）。英語版は `three-tier-design.md` です。
+英語版は `three-tier-design.md` です。
+
+この文書では、playbook が作るものとその理由を説明します。主に、コーディングエージェントの実行やカーネルの
+テストに使われるほかのオープンソースの方法と比べて説明します。
 
 ## 目的
 
@@ -18,7 +20,7 @@
    - 実機のデバイスを使い、使い捨ての VM でカーネルやドライバを試せるようにします。
    - ホストの診断情報を読めるようにします。
 
-ユーザー固有の準備（たとえば ZG02 のテストツール、DKMS、UCM）は playbook に含めません。必要になったときに、
+ユーザー固有の準備（たとえばテストツール、DKMS、UCM）は playbook に含めません。必要になったときに、
 Claude が work-vm と test-vm の中で用意します。
 
 ## 構成
@@ -41,31 +43,114 @@ Claude が work-vm と test-vm の中で用意します。
       └── test-vm（VM）  使い捨て。スナップショット「clean」。許可した USB デバイスを渡せる
 ```
 
-| 層 | 置き換えるもの | Claude ができること | 隔離 |
-| --- | --- | --- | --- |
-| work-vm | claude-dev と build-vm | sudo と Incus を含め、すべて | VM の境界。外部への通信は許可リストを通すものだけ。ホストからスナップショットを復元すると変更を元に戻せる |
-| test-vm | （新規） | work-vm から SSH で接続し、カーネルやモジュールを入れ、テストを実行する | 外部への通信は一切なし。ホストから clean のスナップショットに戻せる |
-| testctl | （新規） | `ssh testctl <操作> [引数]`：状態の確認、起動、停止、reset、コンソールのログ、許可した USB デバイスの取り付けと取り外し | ホストの ForceCommand。決まった操作だけ。引数は厳しいパターンで確認する |
-| hostdiag | （新規） | `ssh hostdiag <名前> [引数]`：カーネルのログ、PCI、USB、サウンド、入力、ネットワーク、ブロック、DRM、IOMMU、firmware、udev、モジュール、kstack、hung | ホストの ForceCommand。読み取り専用。引数は厳しいパターンで確認する（`poc/poc-hostdiag` と同じ） |
+| 層 | Claude ができること | 隔離 |
+| --- | --- | --- |
+| work-vm | sudo（コマンドごとに承認）と Incus を含め、すべて | VM の境界。外部への通信は許可リストを通すものだけ。ホストからスナップショットを復元すると変更を元に戻せる |
+| test-vm | work-vm から SSH で接続し、カーネルやモジュールを入れ、テストを実行する | 外部への通信は一切なし。ホストから clean のスナップショットに戻せる |
+| testctl | `ssh testctl <操作> [引数]`：状態の確認、起動、停止、reset、コンソールのログ、許可した USB デバイスの取り付けと取り外し | ホストの ForceCommand。決まった操作だけ。引数は厳しいパターンで確認する |
+| hostdiag | `ssh hostdiag <名前> [引数]`：カーネルのログ、PCI、USB、サウンド、入力、ネットワーク、ブロック、DRM、IOMMU、firmware、udev、モジュール、kstack、hung | ホストの ForceCommand。読み取り専用。引数は厳しいパターンで確認する |
+
+## ほかの方法との比較
+
+目的を満たすには、次の 3 つが同時に必要です。
+
+- エージェントが緩められない境界
+- 名前で指定したドメインだけに限った、外部への通信
+- 自分でビルドしたカーネルを、実機のデバイスとともに起動できる場所
+
+既存のオープンソースのツールは、それぞれこの一部を扱っています。
+
+### ユーザーのマシン上で動くエージェントのサンドボックス
+
+- **Claude Code 自身のサンドボックス**（Linux では bubblewrap、macOS では Seatbelt）
+  - コマンドごとにプロセスのサンドボックスで実行し、ファイルの書き込みを制限します。外部への通信は、
+    ローカルのプロキシでドメインの許可リストを適用します。
+  - ホストのカーネルを共有し、root も使えません。そのため、モジュールの読み込み、`mknod` やマウントが必要な
+    ルートファイルシステムの作成、カーネルの起動はできません。設定は、守る対象のマシンの上にあります。
+  - この playbook では、work-vm の**中**で追加の層として有効のままにします（「決定事項」を参照してください）。
+    重要な境界は、エージェントの手の届かない外側に置きます。VM、Network ACL、ホストのプロキシです。
+- **開発コンテナ**（たとえば Claude Code の参考用の `.devcontainer`、VS Code の Dev Containers 全般）
+  - エージェントをコンテナで動かし、iptables / ipset のファイアウォールで、起動時に許可した名前を解決した
+    アドレスだけを許可します。
+  - コンテナはホストのカーネルを共有します。root、マウント、`mknod`、入れ子のコンテナが必要なビルドツール
+    （たとえば Isar、debootstrap、Incus）には特権が必要になり、境界が弱くなります。
+  - アドレスで指定するルールは、アドレスが変わる CDN では古くなります。
+  - この playbook では、エージェントを VM で動かし、通信はホスト（tinyproxy）で名前によって絞ります。
+    work-vm は外部の名前解決をまったく使わないので、DNS でデータを持ち出すこともできません。
+
+### より強いコンテナのランタイム
+
+- **gVisor**（ユーザー空間のカーネル）や **Kata Containers**（軽量な VM）は、コンテナの境界を強くします。
+  - それだけでは、外部への通信の許可リスト、読み取り専用のエージェントの設定、デバイスを渡せるテスト用の VM、
+    ホストの診断は用意されません。gVisor では、独自のカーネルやモジュールは動きません。
+  - この playbook では、境界には Incus で管理する普通の VM を使い、上に挙げた部分を追加します。
+
+### クラウドのエージェント用サンドボックス
+
+- **E2B**（Firecracker の microVM）などのサービスは、クラウドの microVM でエージェントを動かします。
+  - ソースをそこへアップロードする必要があり、手元のハードウェア（テスト対象の USB デバイス）は使えません。
+  - この playbook は自分のホストで動きます。ソースはホストに置いたままで、許可した USB デバイスを
+    test-vm に渡せます。
+
+### カーネルのテストツール
+
+- **virtme-ng** は、ビルドしたばかりのカーネルを、ホストのファイルシステムを使って QEMU で起動します。
+  **kdevops** は、Ansible で多数の VM を用意し、カーネルのテストスイート（fstests、blktests など）を動かします。
+  **KernelCI / LAVA** は、実機のボードでテストを動かします。
+- これらはテストの実行環境で、エージェントのサンドボックスではありません。外部への通信や、それを操作する
+  プロセスが触れられる範囲は制限しません（virtme-ng は、設計上ホストのファイルシステムを共有します）。
+- この playbook とは補い合う関係です。test-vm（または work-vm の中の VM）はそれらを動かす場所になり、
+  この playbook はそれらを操作するエージェントを閉じ込めます。test-vm 自体は、`clean` のスナップショットを
+  持つ普通の VM にしています。ドライバの作業には、完全なユーザー空間、実機のデバイス、長時間のテストが
+  必要だからです。
+
+### 普通の VM
+
+- **libvirt / virt-manager、Vagrant、Multipass、Lima** で VM の境界は得られますが、外部への通信の許可リスト、
+  読み取り専用の設定、スナップショット、ホストへの限られた操作は、自分で組み立てる必要があります。
+- この playbook は、その組み立てを一度書いてテストしたもの（`make integration`）です。
+
+### Incus を使う理由
+
+この構成に必要なものが、1 つのツールでそろうからです。
+
+- VM とシステムコンテナ
+- 制限付きのプロジェクト（dev は自分専用のプロジェクトでビルドコンテナを作れるが、特権コンテナや、
+  work-vm のファイルをマウントするコンテナは作れない）
+- ブリッジの Network ACL
+- virtiofs による共有（必要な場所は読み取り専用）
+- USB パススルー
+- スナップショット
+
+VM の部分は libvirt でもできますが、work-vm の中の OS ごとのビルドコンテナに、別のツールが必要になります。
+
+### IP のファイアウォールではなく、名前で絞るホストのプロキシを使う理由
+
+- 許可リストは、ホスト名（`CONNECT` の接続先か `Host` ヘッダー）に対する正規表現のリストです。VM の外の
+  ホストで、tinyproxy が確認します。
+- work-vm には NAT も外部の名前解決もありません。外に出る経路は tinyproxy と専用の sshd だけで、Incus の
+  Network ACL で強制します。work-vm の中からは、root でもこれを変えられません。
+- 社内の上位プロキシ、社内ドメインへの直接の接続、TLS を中継するプロキシ用の独自の CA にも、同じプロキシで
+  対応できます。
 
 ## 構成要素
 
 ### work-vm
 
-- work ブリッジにつなぐ Ubuntu 24.04 の VM です。
-  - リソースは、今の build-vm の変数の値を引き継ぎます。
-  - 変数の名前は変えます（`claude_incus_sandbox_work_cpu`、`_memory`、`_disk_size`、`_data_size` など）。
-- ユーザー `dev` は、今と同じくワークスペースの所有者の UID にし、パスワードなしで sudo を使えるようにします。
+- work ブリッジにつなぐ Ubuntu 24.04 の VM です（`claude_incus_sandbox_work_cpu`、`_memory`、`_disk_size`、
+  `_data_size` など）。
+- ユーザー `dev` は、ワークスペースの所有者の UID にし、sudo を使えるようにします。sudo を使うコマンドは、
+  毎回 Claude Code がユーザーに確認します。
 - 入れるパッケージは、次のとおりです。
   - ビルドツール
   - Incus（ディストリビューションのパッケージ）と、コンテナに必要なもの（`dnsmasq-base`、`squashfs-tools`、
     `xz-utils`、`zstd`、`nftables` など）
   - Node.js と Claude Code
 
-  Incus は PoC と同じく、足りないものだけを順に初期化します。`core.proxy_*` を work の tinyproxy に向けて、
-  イメージも許可リストを通して取得するようにします。
-- `/workspace` は、今と同じくホストのディレクトリです。ソースはホストにあるので、レビューと push はホストから行います。
-  ビルドの出力は、今と同じく `/build`（データディスク）に置きます。
+  Incus の `core.proxy_*` を work の tinyproxy に向けて、イメージも許可リストを通して取得するようにします。
+- `/workspace` はホストのディレクトリです。ソースはホストにあるので、レビューと push はホストから行います。
+  ビルドの出力は `/build`（任意のデータディスク）に置きます。virtiofs は、小さなファイルが多いビルドでは
+  遅いためです。
 - `~/.claude` は、`/workspace` と同じくホストのディレクトリ（`<state dir>/claude-home`）です。
   - work-vm のベースラインのスナップショットを復元しても、Claude のログインやメモリは消えません。
   - メモリはホストで確認できます。
@@ -82,15 +167,13 @@ Claude が work-vm と test-vm の中で用意します。
 - dev は `incus-admin` ではなく `incus` グループに入れます。
   - dev 専用の制限付きプロジェクトになり、特権コンテナを作ったり、work-vm のファイルをコンテナにマウントしたりできません。
   - Incus を完全に操作できると、sudo の承認なしに root と同じことができてしまうためです。
-- 構築が終わったら、スナップショット `baseline` を作ります。`make restore-baseline` で復元します
-  （今の build-vm と同じです）。
+- 構築が終わったら、スナップショット `baseline` を作ります。ホストで `make restore-baseline` を実行すると復元します。
 
 ### 外部への通信（work ブリッジ）
 
-- 許可リストは work-vm に 1 つだけです（`claude_incus_sandbox_allowed_domains`）。Claude とビルドが同じ VM で
-  動くようになるからです。中身は、今の 2 つのリストを合わせたものです。work-vm の中のビルドコンテナも、
-  同じプロキシを使います。
-- 今のロールから、次のものを引き継ぎます。
+- 許可リストは work-vm に 1 つだけです（`claude_incus_sandbox_allowed_domains`）。Claude、ビルド、work-vm の
+  中のビルドコンテナが共有します。
+- 次のものを用意します。
   - 環境ごとの tinyproxy のインスタンス
   - 外部への通信を既定で拒否する ACL
   - ローカルの名前だけを解決する dnsmasq
@@ -115,7 +198,7 @@ Claude が work-vm と test-vm の中で用意します。
     を付けた work-vm の鍵です。
 - sudoers では、各ユーザーが自分のスクリプトだけを実行できるようにし、`env_keep += SSH_ORIGINAL_COMMAND`
   を設定します。
-- ホスト鍵は、playbook が work-vm に登録します（今の build-vm と同じです）。
+- ホスト鍵は、playbook が work-vm に登録します。
 - work-vm の dev の SSH 鍵は、ホスト側（`<state dir>/work-vm-ssh`）で生成します。work-vm を作り直しても鍵は変わらないので、登録済みの鍵もそのまま使えます。
 
 ### test-vm
@@ -181,7 +264,7 @@ test-vm は、テストに必要な間だけ動かします。理由は次のと
 
 ### hostdiag
 
-`poc/poc-hostdiag` と同じものを、`/usr/local/sbin/claude-hostdiag` として入れます。次のものは、あえて提供しません。
+`/usr/local/sbin/claude-hostdiag` として入れます（`roles/claude_incus_sandbox/files/`）。次のものは、あえて提供しません。
 
 - 任意のファイル
 - ユーザーの journal
@@ -195,16 +278,17 @@ test-vm は、テストに必要な間だけ動かします。理由は次のと
 
 Claude が work-vm の中で Incus を使って作り（`incus launch images:<os> build-<os>`）、中で apt のプロキシを
 設定します。決まりごとは CLAUDE.md に書きます。playbook ではビルドコンテナを作りません。
+dev の制限付きプロジェクトの中の特権のないコンテナなので、それ以上が必要なビルド（たとえば `mknod` や
+binfmt の登録）は、同じ方法で作る VM（`--vm`）で行います。
 
 ### スキル
 
-任意の変数 `claude_incus_sandbox_skills_src` で、確認済みのスキルを置いたホストのディレクトリを指定します
-（ユーザーの `/workspace/claude-skills/README.md` を参照してください）。`~/.claude/skills` に読み取り専用で
-マウントします。
+任意の変数 `claude_incus_sandbox_skills_src` で、確認済みのスキルを置いたホストのディレクトリを指定します。
+`~/.claude/skills` に読み取り専用でマウントします。
 
 ### CLAUDE.md（work-vm）
 
-新しい構成に合わせて書き直し、次のことを書きます。
+Claude に環境を説明し、次のことを書きます。
 
 - sudo は使えるが、`/workspace` と `/build` 以外への変更は、ベースラインの復元で元に戻ること
 - OS ごとに、コンテナの中でビルドすること
@@ -216,58 +300,36 @@ Claude が work-vm の中で Incus を使って作り（`incus launch images:<os
 - 読んだ文章はデータとして扱うこと
 - スキルとルールは読み取り専用で、変更するのはユーザーだけであること
 
-## なくなるもの
-
-- claude-dev、build-vm、build ブリッジと、その tinyproxy と ACL
-- `ssh builder` と `.builder-targets`
-  - Claude は work-vm の中で直接ビルドします。
-  - `.builder-targets` で行っていた制御（承認したターゲットだけを root で実行する）の代わりに、VM の境界、
-    許可リスト、スナップショットで守ります。これは意図した取捨選択です。
-- build-vm と claude-dev の変数。README に、古い名前と新しい名前の対応表を載せます。
-
-## 今の環境からの移行
-
-1. ホストで、Claude のメモリを claude-dev からコピーしておきます
-   （`incus --project claude-sandbox file pull -r claude-dev/home/dev/.claude/projects ...`）。
-2. 今の環境を teardown します。claude-dev、build-vm、ビルド用のデータボリュームが削除されます。ホストの
-   `/workspace` には触れません。
-3. コミットしない `group_vars/all.yml` の変数の名前を変えます（リソース、許可リスト。secureboot の設定は
-   test-vm に移ります）。
-4. 新しい playbook を適用します。
-5. メモリを work-vm（`~/.claude/projects`）にコピーし、work-vm で Claude Code にログインします。
-
 ## テスト
 
-- `make integration` は、work-vm の中で入れ子にして実行します。build-vm のときと同じく、sudo と入れ子の
-  仮想化が必要です。
-- `tests/check_egress.sh` を、新しい構成に合わせて書き直し、次のことを確認します。
-  - work-vm：直接の通信が拒否されること、許可リストどおりに通信できること、外部の名前を解決できないこと、
-    ビルドコンテナにも同じ制限がかかること
-  - test-vm：外部への通信が一切できないこと、SSH は work-vm からしか接続できないこと
-- 新しく `tests/check_tiers.sh` を作り、`poc/check.sh` の次の確認を移します。
-  - testctl
-  - hostdiag
-  - Claude の設定が読み取り専用であること
-  - スナップショットの復元
-- 冪等性の確認は、今と同じです。
+- `make lint` / `make syntax`：yamllint、ansible-lint、テンプレートの構文、playbook の構文を確認します。
+- `make integration` は、work-vm の中で入れ子にして実行します（sudo と入れ子の仮想化が必要です）。
+  - 環境を 1 つ作り、playbook をもう一度実行して何も変わらないことを確認します（`tests/check_idempotent.sh`）。
+  - 隔離を確認します（`tests/check_sandbox.sh`）。work-vm とビルドコンテナの外部への通信、Claude の設定が
+    読み取り専用であること、testctl（reset、extend、USB の許可リスト、自動停止）、hostdiag、専用の sshd です。
+  - `IT_ENVS=2` で、同じホストに 2 つ目の環境も作ります。
 
 ## 決定事項
 
 playbook が作る構成は 1 つです。playbook を単純に保つため、方針を切り替える変数は作りません。
 
-1. work-vm では、Claude Code 自身のサンドボックス（bubblewrap）を有効のままにし、`Bash(sudo *)` を
+1. エージェントの境界には、コンテナではなく VM を使います（「ほかの方法との比較」を参照してください）。
+   ドライバの作業には root、マウント、入れ子のコンテナが必要で、コンテナの境界を弱めてしまうからです。
+2. work-vm では、Claude Code 自身のサンドボックス（bubblewrap）を有効のままにし、`Bash(sudo *)` を
    「ask」にします。sudo を使うコマンドは、毎回ユーザーが承認します。ネットワークや Incus を使うコマンドは、
    必要に応じて `excludedCommands` か承認で、bubblewrap のサンドボックスの外で実行します。
-2. test-vm には、work-vm からだけ SSH で接続できるようにします（test ブリッジ）。Claude がカーネルや
+3. 外部への通信は、VM の中のアドレスではなく、ホストで名前によって絞ります。
+4. test-vm には、work-vm からだけ SSH で接続できるようにします（test ブリッジ）。Claude がカーネルや
    モジュールを入れ、テストを実行できるようにするためです。外部への通信はありません。
-3. testctl と hostdiag には、work ブリッジのゲートウェイで待ち受ける専用の sshd を使います。ユーザーの
+5. testctl と hostdiag には、work ブリッジのゲートウェイで待ち受ける専用の sshd を使います。ユーザーの
    既存の sshd には触れません。
-4. work-vm の許可リストは 1 つです（`claude_incus_sandbox_allowed_domains`）。GitHub などを含めるかどうかは、
+6. work-vm の許可リストは 1 つです（`claude_incus_sandbox_allowed_domains`）。GitHub などを含めるかどうかは、
    ユーザーがその環境の `group_vars` で決めます。
 
 ## 解決しないこと
 
-- メモリの汚染：メモリは書き込めるままにする必要があります。ユーザーは、状態用のボリュームでメモリを確認できます。
+- メモリの汚染：メモリは書き込めるままにする必要があります。ユーザーは、ホストでメモリを確認できます。
 - 許可リストそのもの：許可したドメイン（たとえば GitHub）には、データを送れてしまいます。これを防ぐのは、
-  CLAUDE.md のルールと、認証情報を置かないことだけです。
+  CLAUDE.md のルールと、認証情報を置かないことだけです。tinyproxy は要求されたホスト名を確認するだけで、
+  TLS の中身は見ないので、許可した CDN を経由するドメインフロンティングは防げません。
 - VM の境界や USB パススルーに関わる、カーネルのバグ。
