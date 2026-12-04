@@ -22,7 +22,8 @@
                     'features.networks': 'false'}) }}
 
 - name: Read the default profile of the project
-  ansible.builtin.command: "incus --project {{ claude_incus_sandbox_incus_project }} query /1.0/profiles/default"
+  # incus query takes the project in the URL (it refuses --project)
+  ansible.builtin.command: "incus query /1.0/profiles/default?project={{ claude_incus_sandbox_incus_project }}"
   register: _claude_incus_sandbox_profile_cur
   changed_when: false
 
