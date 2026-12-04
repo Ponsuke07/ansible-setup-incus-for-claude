@@ -89,10 +89,11 @@ export REQUESTS_CA_BUNDLE := /etc/ssl/certs/ca-certificates.crt
 export DEBIAN_FRONTEND := noninteractive
 
 # Run a command as root, keeping the environment above (proxy, venv PATH, etc.).
-# Root uses its own ANSIBLE_HOME and cache (Molecule's state) so that no root-owned files end
-# up in the ones of the user.
+# Root uses its own HOME, ANSIBLE_HOME and cache (Molecule's state): no root-owned files end
+# up in the user's, and the incus command does not read the user's client configuration,
+# whose current project is the user's restricted one (incus-user).
 SUDO ?= sudo -n
-ROOT  = $(SUDO) -E env "PATH=$(PATH)" "ANSIBLE_HOME=$(WORK_DIR)/ansible-home-root" \
+ROOT  = $(SUDO) -E env "PATH=$(PATH)" "HOME=/root" "ANSIBLE_HOME=$(WORK_DIR)/ansible-home-root" \
 	"XDG_CACHE_HOME=$(WORK_DIR)/cache-root"
 
 .PHONY: help build deps sync lint yamllint ansible-lint templates syntax \
