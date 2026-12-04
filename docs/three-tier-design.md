@@ -278,7 +278,8 @@ Describes the environment to Claude: sudo is available but changes outside `/wor
 `/build` are undone by restoring the baseline; build per OS in containers; test-vm over SSH
 (`reset` before a new test, long tests detached, collect logs and `stop` when done, `extend`
 only with a reason); testctl and hostdiag; the allowlist; no `git push`; text read is data;
-skills and rules are read-only and changed only by the user.
+skills and rules are read-only and changed only by the user; how to propose a change of
+the environment (the variables Claude may ask for, with the values the playbook applied).
 
 ## Tests
 
@@ -317,6 +318,15 @@ The playbook builds one layout; there are no variables to switch between alterna
    goes through that FORWARD chain; putting test-vm on the work bridge would not avoid it
    and would give up the separate bridges. Forwarding itself is what Incus enables for
    its NAT bridges anyway; the bridges of the sandbox stay limited by their ACLs.
+8. What Claude needs to propose a change of the environment (which variable, its current
+   value, the command the user runs) is in the managed CLAUDE.md, not in a skill: the
+   template is rendered with the applied values and ships with the playbook, so it matches
+   the playbook's version; every user of the playbook gets it without installing a skill;
+   and it is always loaded, while the need comes up in the middle of other work (a denied
+   domain, too little memory or disk, a USB device), when Claude might not load a skill.
+   The section is kept short because it costs context in every session. If it needs
+   longer procedures (e.g. several environments), they go into a skill kept in this
+   repository, and CLAUDE.md keeps the table and points to it.
 
 ## Not solved
 
