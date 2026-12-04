@@ -180,6 +180,7 @@ Log in to Claude Code on the first start. The login and the memory live on the h
 - Create build containers for other OSes with Incus (`incus launch images:debian/12 build-deb12`). dev is in the `incus` group, not `incus-admin`: it gets its own restricted project and cannot create privileged containers or mount files of work-vm into them. Builds that an unprivileged container does not allow (e.g. Isar: `mknod`, binfmt) run in a VM (`incus launch ... --vm`; needs nested virtualization).
 - Test kernels and drivers in test-vm: `ssh testctl reset` (clean state, started), `ssh test-vm`, `scp`, `ssh testctl attach-usb <vid:pid>` (devices in `claude_incus_sandbox_test_usb_devices` only), `ssh testctl stop`. test-vm stops automatically `claude_incus_sandbox_test_default_hours` after `start` / `reset`; `ssh testctl extend <hours>` (approved by the user) moves the deadline, up to `claude_incus_sandbox_test_max_hours`.
 - Read host diagnostics: `ssh hostdiag <name> [arg]` (`ssh hostdiag` lists them).
+- Propose changes to this environment: the managed CLAUDE.md lists the variables Claude may ask for (allowlist, resources, USB devices, test-vm hours) with their current values, so Claude can tell the user what to set before running the playbook again.
 
 The rules for Claude are in `/etc/claude-code/CLAUDE.md` (template `roles/claude_incus_sandbox/templates/CLAUDE.md.j2`).
 

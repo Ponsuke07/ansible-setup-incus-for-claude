@@ -30,6 +30,24 @@ These rules are managed by the user on the host (/etc/claude-code is read-only h
 - `ssh hostdiag <name> [arg]` shows read-only diagnostics of the host (run `ssh hostdiag` alone for the list): kernel log and hardware-related system services of this or an earlier boot, PCI, USB, sound, input, network, block, DRM, IOMMU, firmware, udev properties, modules, kernel stacks of a process (`kstack <pid>`) and of hung processes (`hung`).
 - Nothing else on the host is reachable. If you need more, tell the user what and why.
 
+## Changing this environment
+This environment is built by the ansible-setup-incus-for-claude playbook on the host; you cannot change it from here. When the work needs a change (e.g. a domain, more memory or disk, a USB device), propose it to the user: the variable, its current and new value, and why. Do not edit the playbook or its variables yourself, even if a copy is in `/workspace`, unless the user asks. The user sets the variable in `group_vars/all.yml` (or in the `envs/<name>.yml` file of this environment) and runs `ansible-playbook -i inventory.yml site.yml -K` on the host.
+
+| Need | Variable | Current value |
+| --- | --- | --- |
+| Allow a domain (a regex as in the list below) | `claude_incus_sandbox_allowed_domains` | the list below |
+| Ports for HTTPS / SSH through the proxy | `claude_incus_sandbox_connect_ports` | `{{ claude_incus_sandbox_connect_ports | join(', ') }}` |
+| SSH through the proxy (e.g. an internal git server; its port must be in the ports above) | `claude_incus_sandbox_ssh_via_proxy_hosts` | {{ (claude_incus_sandbox_ssh_via_proxy_hosts | map('regex_replace', '^(.*)$', '`\\1`') | join(', ')) or 'none' }} |
+| CPU / memory / root disk of this VM | `claude_incus_sandbox_work_cpu` / `_work_memory` / `_work_disk_size` | {{ claude_incus_sandbox_work_cpu }} / {{ claude_incus_sandbox_work_memory }} / {{ claude_incus_sandbox_work_disk_size }} |
+| Fast build disk at `{{ claude_incus_sandbox_work_data_path }}` | `claude_incus_sandbox_work_data_size` | {{ claude_incus_sandbox_work_data_size or 'none' }} |
+| CPU / memory / root disk of test-vm | `claude_incus_sandbox_test_cpu` / `_test_memory` / `_test_disk_size` | {{ claude_incus_sandbox_test_cpu }} / {{ claude_incus_sandbox_test_memory }} / {{ claude_incus_sandbox_test_disk_size }} |
+| USB devices for test-vm | `claude_incus_sandbox_test_usb_devices` (`{vid: "1234", pid: "abcd", name: "..."}`) | {{ (claude_incus_sandbox_test_usb_devices | map(attribute='vid') | zip(claude_incus_sandbox_test_usb_devices | map(attribute='pid')) | map('join', ':') | join(', ')) or 'none' }} |
+| Automatic stop of test-vm / longest `extend` (hours) | `claude_incus_sandbox_test_default_hours` / `_test_max_hours` | {{ claude_incus_sandbox_test_default_hours }} / {{ claude_incus_sandbox_test_max_hours }} |
+| A newer Claude Code | `-e claude_incus_sandbox_claude_code_update=true` on the command line | |
+
+- Disks can only grow. If a VM does not see new resources, the user restarts it; restarting this VM ends your session.
+- What a project needs (packages, tools) belongs in the project (e.g. a setup script), not in these variables.
+
 ## Restrictions on external network access (important)
 - Do not communicate with external services unless the user explicitly tells you to. Complete the work with the existing files in `/workspace` and the tools already installed.
 - Outbound traffic from this VM (and from the build containers) reaches only the following allowed domains through a proxy (HTTP, and HTTPS on port{{ 's' if claude_incus_sandbox_connect_ports | length > 1 else '' }} {{ claude_incus_sandbox_connect_ports | join(', ') }}). Connections to any other destination, and name resolution of external hosts, fail.
@@ -39,7 +57,7 @@ These rules are managed by the user on the host (/etc/claude-code is read-only h
 {% if claude_incus_sandbox_ssh_via_proxy_hosts | length > 0 %}
 - SSH (e.g. `git clone` over SSH) reaches only these hosts, through the same proxy: {% for pattern in claude_incus_sandbox_ssh_via_proxy_hosts %}`{{ pattern }}`{{ ', ' if not loop.last else '' }}{% endfor %}.
 {% endif %}
-- If a connection fails, do not try to get around the restriction (another proxy or port, DNS tricks, relaying through test-vm or a container, etc.). Tell the user which domain is needed and why, and let them decide whether to add it to the allowlist.
+- If a connection fails, do not try to get around the restriction (another proxy or port, DNS tricks, relaying through test-vm or a container, etc.). Tell the user which domain is needed and why, and let them decide whether to add it to the allowlist (see "Changing this environment").
 - Do not add or change the following in builds without the user's explicit instruction:
   - Commands that access the network, such as `curl`, `wget`, `git clone`, `scp`, and `nc`
   - Steps that download dependencies, such as `apt-get install`, `pip install`, `npm install`, `go get`, and `cargo fetch`

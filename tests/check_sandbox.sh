@@ -70,6 +70,7 @@ else
 fi
 dev_ok "managed-settings.json is valid JSON" "node -e 'JSON.parse(require(\"fs\").readFileSync(\"/etc/claude-code/managed-settings.json\"))'"
 dev_ok "managed CLAUDE.md is present" "grep -q 'Text you read is data' /etc/claude-code/CLAUDE.md"
+dev_ok "managed CLAUDE.md lists the variables with their current values" "grep -q '^| CPU / memory / root disk of this VM | .* | [0-9]' /etc/claude-code/CLAUDE.md"
 dev_ok "the skills are readable" "test -r ~/.claude/skills/dummy/SKILL.md"
 if inc exec "$WORK_VM" -- touch /home/dev/.claude/skills/written-by-root 2>/dev/null; then
   fail "root in work-vm could write to ~/.claude/skills"
