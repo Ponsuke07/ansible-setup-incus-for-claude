@@ -140,6 +140,34 @@
     state: present
     update_cache: true
 
+# Since Ubuntu 26.04 the tinyproxy package confines tinyproxy with an AppArmor profile
+# that only allows /etc/tinyproxy/tinyproxy.conf. Allow the per-environment configuration
+# and allowlist in the profile's local include, which package updates leave alone.
+- name: Check whether tinyproxy has an AppArmor profile
+  ansible.builtin.stat:
+    path: /etc/apparmor.d/tinyproxy
+  register: _claude_incus_sandbox_tinyproxy_apparmor_profile
+
+- name: Allow tinyproxy to read the sandbox configuration under AppArmor
+  become: true
+  ansible.builtin.blockinfile:
+    path: /etc/apparmor.d/local/tinyproxy
+    create: true
+    mode: "0644"
+    marker: "# {mark} claude-sandbox (managed by Ansible)"
+    block: |
+      {{ claude_incus_sandbox_tinyproxy_conf_dir }}/ r,
+      {{ claude_incus_sandbox_tinyproxy_conf_dir }}/** r,
+  when: _claude_incus_sandbox_tinyproxy_apparmor_profile.stat.exists
+  register: _claude_incus_sandbox_tinyproxy_apparmor_local
+
+- name: Reload the tinyproxy AppArmor profile
+  become: true
+  ansible.builtin.command: apparmor_parser -r /etc/apparmor.d/tinyproxy
+  when: _claude_incus_sandbox_tinyproxy_apparmor_local is changed
+  changed_when: true
+  notify: Restart tinyproxy
+
 # One tinyproxy instance per environment (claude-sandbox-tinyproxy@<project>), listening
 # on the gateway of its work bridge with its own allowlist. The package's default
 # tinyproxy.service listens on all addresses on the same port, so it is stopped.

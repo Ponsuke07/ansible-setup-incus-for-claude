@@ -150,6 +150,7 @@ ansible-playbook -i inventory.yml site.yml --tags teardown -e claude_incus_sandb
 | Incus daemon proxy settings (`core.proxy_*`, when `claude_incus_sandbox_upstream_proxy` is set) | **Not reverted by default**. `-e claude_incus_sandbox_teardown_unset_daemon_proxy=true` unsets them |
 | `net.ipv4.ip_forward=1` (persisted) | **Not reverted** |
 | Additions to the dnsmasq AppArmor local profile | **Not reverted** |
+| Read access to `/etc/tinyproxy/claude-sandbox/` in the tinyproxy AppArmor local profile (`/etc/apparmor.d/local/tinyproxy`, only where the package has a profile, e.g. Ubuntu 26.04) | **Not reverted** |
 | The source directory (`claude_incus_sandbox_project_src`) | Kept |
 
 ## Setup
@@ -221,7 +222,7 @@ One host can run several environments (a work-vm and test-vm pair each). With on
 
 Per environment: Incus project, work-vm and test-vm, bridges, Network ACLs, tinyproxy (with its allowlist), dedicated sshd, test-vm timer, firewall rules, state directory, and the `/workspace` mount source.
 
-Shared by all environments: `group_vars/all.yml`, the Incus daemon proxy settings, `net.ipv4.ip_forward`, the dnsmasq AppArmor settings, and the testctl / hostdiag users and commands.
+Shared by all environments: `group_vars/all.yml`, the Incus daemon proxy settings, `net.ipv4.ip_forward`, the dnsmasq and tinyproxy AppArmor settings, and the testctl / hostdiag users and commands.
 
 1. Copy `envs/example.yml` to `envs/<name>.yml` and set the Incus project, mount source, bridge names, address ranges, and ACL name to values not used by any other environment.
 2. Run the playbook: `ansible-playbook -i inventory.yml site.yml -K -e @envs/<name>.yml`.
