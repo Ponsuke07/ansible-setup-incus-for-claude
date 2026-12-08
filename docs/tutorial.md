@@ -1,11 +1,22 @@
 # Tutorial: developing with work-vm, build containers and test-vm
 
 This tutorial walks through the usual kinds of work in the sandbox, from the first session to
-testing a driver with a real USB device. It shows for each step what you ask Claude, what Claude
-runs, and what you approve or do on the host. The variables and operations are listed in the
+testing a driver with a real USB device. The variables and operations are listed in the
 [README](../README.md); the reasons behind the layout are in [three-tier-design.md](three-tier-design.md).
 
 [日本語](tutorial.ja.md)
+
+## How to read this tutorial
+
+Each example separates what you do from what Claude does:
+
+- **You ask Claude**: an example of the instruction you type into Claude Code.
+- **Claude does**: what Claude then does on its own, in work-vm. The commands are folded under
+  "Commands Claude runs"; you do not type them. Open them to know what to expect in the session
+  or to check what Claude did.
+- **Claude tells you**: a message from Claude that needs your decision.
+- **Your part**: what you approve in Claude Code, and what you run yourself in a terminal on
+  the host.
 
 ## 0. Before you start
 
@@ -20,84 +31,106 @@ Host                         you review, commit, push; run the playbook and scri
 ├── work-vm                  Claude Code runs here as dev
 │   ├── /workspace           your project directories (shared with the host in real time)
 │   ├── /build               fast scratch disk for builds (optional, not crash-safe)
-│   ├── ~/.claude            Claude's login and memory (stored on the host)
+│   ├── ~/.claude            Claude's login and memory files (stored on the host, section 8)
 │   └── build-<name>         build containers and VMs (Incus inside work-vm, on its root disk)
 └── test-vm                  disposable VM for kernels and drivers, no network
 ```
 
 Who does what:
 
-| | Claude (in work-vm) | You (on the host) |
+| | Claude (in work-vm) | You |
 | --- | --- | --- |
-| Code | edits, builds, tests, commits when you ask | reviews the commits, pushes |
-| Root in work-vm | asks for each `sudo` | approves or refuses it |
-| Network | only the allowed domains | adds a domain if you agree |
-| test-vm | starts, resets, tests, stops it | approves `extend`; allows USB devices |
-| Environment | proposes a variable and value | edits the variables, runs the playbook |
+| Code | edits, builds, tests, commits when you ask | review the commits on the host, push |
+| Root in work-vm | asks before each `sudo` | approve or refuse it |
+| Network | reaches only the allowed domains | add a domain if you agree |
+| Build containers and VMs | creates and deletes them | nothing |
+| test-vm | starts, resets, tests, stops it | approve `extend`; allow USB devices |
+| Environment | proposes a variable and value | edit the variables, run the playbook |
 
 ## 1. The first session
+
+**Your part**: start Claude Code on the host and log in on the first start (the login is kept
+on the host):
 
 ```bash
 ./scripts/claude.sh myproject      # cd /workspace/myproject && claude
 ```
 
-Log in on the first start; the login is kept on the host. Then ask Claude what it may do:
+**You ask Claude**:
 
 > Summarize the rules of this environment and what you can and cannot do here.
 
-Claude reads `/etc/claude-code/CLAUDE.md` (the rules the playbook installed) and should answer
-along these lines: builds in work-vm, build containers for other OSes, test-vm through `ssh
-testctl`, read-only host diagnostics through `ssh hostdiag`, no `git push`, only the listed domains.
+**Claude does**: reads `/etc/claude-code/CLAUDE.md` (the rules the playbook installed) and answers
+along these lines: builds in work-vm, build containers for other OSes, test-vm through
+`ssh testctl`, read-only host diagnostics through `ssh hostdiag`, no `git push`, only the listed
+domains.
 
-What you will see while working:
+What to expect in every session:
 
-- **Approval prompts.** Commands with `sudo`, `ssh testctl extend`, and other commands that
-  must run outside Claude Code's own sandbox ask you every time. The exceptions are allowed in
-  advance and run outside the sandbox without a prompt: `incus` (Claude's own Incus project),
-  `scp`, `ssh test-vm`, `ssh testctl` (other operations than `extend`) and `ssh hostdiag`. So
-  Claude creates and deletes build containers and resets test-vm without asking.
+- **Approval prompts.** Claude Code asks you before every command with `sudo`, before
+  `ssh testctl extend`, and before other commands that must run outside its own sandbox.
+  Some commands are allowed in advance and run without a prompt: `incus` (Claude's own Incus
+  project), `scp`, `ssh test-vm`, `ssh testctl` (except `extend`) and `ssh hostdiag`. So Claude
+  creates and deletes build containers and resets test-vm without asking.
   "Always allow" is not remembered on purpose (only the managed permission rules apply), so a
   prompt injection cannot collect permanent permissions. Read the command before you approve
   it; if Claude does not say why it needs root, ask.
 - **Changes outside `/workspace`, `/build` and `~/.claude` are temporary.** Packages Claude
-  installs with `sudo` disappear when you run `scripts/restore-baseline.sh`. Ask Claude to put what a
-  project needs into the project (a setup script or Makefile target you can review).
+  installs with `sudo` disappear when you run `scripts/restore-baseline.sh`. Ask Claude to put
+  what a project needs into the project (a setup script or Makefile target you can review).
 
 ## 2. Example: build and test in work-vm
 
 Most projects build directly in work-vm.
 
+**You ask Claude**:
+
 > In /workspace/myproject, fix the failing test in `make test` and commit the fix.
 
-Claude edits the files, runs `make test`, and commits locally. It does not push: work-vm has no
-credentials for that, and the rules forbid it. On the host:
+**Claude does**: edits the files, runs `make test` until it passes, and commits locally. It does
+not push: work-vm has no credentials for that, and the rules forbid it.
 
-```bash
-cd /srv/claude-workspace/myproject   # claude_incus_sandbox_project_src
-git log -p origin/main..             # review what Claude committed
-git push
-```
+**Your part**:
 
-When the build needs a package that is not installed, Claude explains which package and why, and
-asks before it runs `sudo apt-get install`. For a package the project always needs, have Claude
-add it to the project's setup script, so that it can be installed again after a restore.
+- If the build needs a package that is not installed, Claude explains which package and why;
+  approve or refuse its `sudo apt-get install`. For a package the project always needs, ask
+  Claude to add it to the project's setup script, so that it can be installed again after a
+  restore.
+- Review and push on the host:
 
-If git refuses to commit because no author is set, give the author on the command line
-(`git -c user.name=... -c user.email=... commit`) or set it in the repository (`git config
-user.name ...`), which is stored in `/workspace` and survives a restore.
+  ```bash
+  cd /srv/claude-workspace/myproject   # claude_incus_sandbox_project_src
+  git log -p origin/main..             # review what Claude committed
+  git push
+  ```
+
+**Note**: if git refuses to commit because no author is set, tell Claude which author to use. It
+can give the author on the command line (`git -c user.name=... -c user.email=... commit`) or set
+it in the repository (`git config user.name ...`), which is stored in `/workspace` and survives a
+restore.
 
 ## 3. Example: build for another OS in a build container
 
 When the project needs another distribution or release (an older toolchain, a Debian package),
-Claude creates a build container in its own Incus project. No `sudo` is needed.
+Claude builds in a container of its own Incus project.
+
+**You ask Claude**:
 
 > Build the Debian 12 package of myproject in a build container.
 
-What Claude runs, roughly:
+**Claude does**:
+
+1. creates a Debian 12 container and sets the proxy for apt in it (the container reaches the
+   network through the same proxy and allowlist as work-vm),
+2. installs the build tools in the container,
+3. copies the sources in, builds, and copies the package out to `/workspace`,
+4. deletes the container when it is no longer needed.
+
+<details>
+<summary>Commands Claude runs</summary>
 
 ```bash
 incus launch images:debian/12 build-deb12
-# apt in the container goes through the same proxy and allowlist as work-vm
 incus exec build-deb12 -- sh -c 'cat > /etc/apt/apt.conf.d/99proxy <<EOF
 Acquire::http::Proxy "http://10.10.130.1:8888";
 Acquire::https::Proxy "http://10.10.130.1:8888";
@@ -107,58 +140,75 @@ incus exec build-deb12 -- apt-get install -y build-essential devscripts
 incus file push -r /workspace/myproject build-deb12/root/
 incus exec build-deb12 -- sh -c 'cd /root/myproject && dpkg-buildpackage -us -uc -b'
 incus file pull build-deb12/root/myproject_1.0_amd64.deb /workspace/myproject/out/
-incus delete --force build-deb12       # when it is no longer needed
+incus delete --force build-deb12
 ```
 
-Points to know:
+</details>
 
-- The containers are unprivileged and cannot mount work-vm's files; copy sources in and results
-  out with `incus file push` / `pull` (or a disk device).
-- Ask Claude to keep these steps in a script in the project, so that the container can be
-  rebuilt the same way.
-- `incus list` in work-vm shows only Claude's own containers. Delete old ones from time to
-  time; they use work-vm's disk.
+**Your part**: nothing to approve (`incus` is allowed in advance). Ask Claude to keep these steps
+in a script in the project, so that the container can be created again the same way.
+
+**Notes**:
+
+- The containers are unprivileged and cannot mount work-vm's files, so sources and results are
+  copied in and out.
+- The containers use work-vm's disk. `incus list` in work-vm shows only Claude's own
+  containers; ask Claude to delete the old ones from time to time.
 
 ## 4. Example: heavy builds in a build VM and on `/build`
 
 Some builds do not run in an unprivileged container (they need `mknod`, mounts or binfmt, as
-Isar or sbuild do) or handle many small files (bitbake). For those:
+Isar or sbuild do) or handle many small files (bitbake).
 
-1. Give work-vm a fast build disk (on the host, in `group_vars/all.yml`, then run the playbook):
+**Your part, before you ask**: give work-vm a fast build disk. On the host, set in
+`group_vars/all.yml`:
 
-   ```yaml
-   claude_incus_sandbox_work_data_size: "200GiB"
-   ```
+```yaml
+claude_incus_sandbox_work_data_size: "200GiB"
+```
 
-   It is mounted at `/build`. `/workspace` is a folder shared with the host (virtiofs) and is
-   slow for many small files. `/build` is not safe against power loss with the default options;
-   keep only what can be rebuilt there.
+and run the playbook (section 7). It is mounted at `/build`. `/workspace` is a folder shared with
+the host (virtiofs) and is slow for many small files. `/build` is not safe against power loss
+with the default options; keep only what can be rebuilt there.
 
-2. Claude creates a VM instead of a container:
+**You ask Claude**:
 
-   ```bash
-   incus launch images:debian/12 build-isar --vm -d root,size=100GiB
-   # if its root file system does not use the whole disk, grow it (resize2fs on the root partition)
-   incus exec build-isar -- df -h /
-   ```
+> Build the Isar image of /workspace/myimage in a build VM.
 
-   This needs nested virtualization (`/dev/kvm` in work-vm). If `incus launch --vm` fails because
-   of it, Claude tells you; enable nested virtualization on the host.
+**Claude does**:
 
-   The Incus inside work-vm keeps its containers and VMs in a `dir` storage pool on work-vm's
-   root disk, not on `/build`. The disk of a build VM therefore takes space from
-   `claude_incus_sandbox_work_disk_size`: with a 40GiB root disk, a VM with `size=100GiB` fills
-   it up as soon as the build writes that much. Choose the size within the free space of work-vm,
-   or enlarge `claude_incus_sandbox_work_disk_size` first (section 7).
+1. creates a VM instead of a container, and grows its root file system if it does not use the
+   whole disk,
+2. copies the sources from `/workspace` (where you can review them on the host) into the VM and
+   builds there; the VM sees neither `/workspace` nor `/build`,
+3. copies the results it needs to `/workspace` or `/build`.
 
-3. Keep the sources in `/workspace` (so you can review them on the host). Put the build
-   directory on `/build` when the build runs in work-vm; a build inside the build VM writes to
-   the VM's disk, i.e. to work-vm's root disk.
+<details>
+<summary>Commands Claude runs</summary>
 
-4. `scripts/restore-baseline.sh` restores work-vm's root disk, so it deletes the build containers
-   and VMs created since the snapshot, together with the build output inside them. Copy results
-   you need to `/workspace` or `/build`, and keep the steps that create the VM in a script in the
-   project, so that it can be created again.
+```bash
+incus launch images:debian/12 build-isar --vm -d root,size=100GiB
+incus exec build-isar -- df -h /   # if the file system is smaller than the disk: resize2fs
+```
+
+</details>
+
+**Claude tells you**, if `incus launch --vm` fails: nested virtualization (`/dev/kvm` in work-vm)
+is missing. **Your part**: enable nested virtualization on the host.
+
+**Notes**:
+
+- `/build` is for builds that run directly in work-vm (e.g. bitbake, which needs no root). Ask
+  for it explicitly, e.g. "build in work-vm with the build directory on /build".
+- The Incus inside work-vm keeps its containers and VMs in a `dir` storage pool on work-vm's
+  root disk, not on `/build`. The disk of a build VM therefore takes space from
+  `claude_incus_sandbox_work_disk_size`: with a 40GiB root disk, a VM with `size=100GiB` fills
+  it up as soon as the build writes that much. A build inside the build VM writes to work-vm's
+  root disk as well. Choose the size within the free space of work-vm, or enlarge
+  `claude_incus_sandbox_work_disk_size` first (section 7).
+- `scripts/restore-baseline.sh` restores work-vm's root disk, so it deletes the build containers
+  and VMs created since the snapshot, together with the build output inside them. Ask Claude to
+  keep the steps that create the VM in a script in the project.
 
 ## 5. Example: test a kernel module in test-vm
 
@@ -166,118 +216,148 @@ test-vm is a VM that can be broken freely: a kernel panic, a bad module or a wro
 affects it, and `ssh testctl reset` brings back its clean state. It has no network except SSH from
 work-vm, so nothing in it can reach the Internet or your LAN.
 
+**You ask Claude**:
+
 > Build the `mydrv` module for test-vm's kernel, load it there and check dmesg.
 
-### 5.1 Start a clean test-vm
+**Claude does**:
+
+1. **starts a clean test-vm** with `ssh testctl reset` (restores the `clean` snapshot) and reads
+   its kernel version. `ssh testctl start` would instead resume the state of the last stop, e.g.
+   to collect results after an automatic stop.
+2. **builds the module for that kernel** in a build container with the same release as test-vm
+   (`claude_incus_sandbox_test_image_alias`, `ubuntu/24.04` by default), with the headers of
+   test-vm's kernel. test-vm itself cannot download anything.
+3. **loads the module in test-vm** and reads the kernel log. If test-vm hangs, it reads the
+   console log (`ssh testctl log`) and starts again with `reset`.
+4. **finishes**: copies the results and logs it needs to `/workspace`, stops test-vm, and deletes
+   the build container. The next `reset` discards everything inside test-vm.
+
+<details>
+<summary>Commands Claude runs</summary>
 
 ```bash
-ssh testctl reset       # restore the clean snapshot and start
-ssh testctl status      # state, automatic stop time, attached USB devices
-ssh test-vm uname -r    # e.g. 6.8.0-90-generic
-```
+# 1. start a clean test-vm
+ssh testctl reset
+ssh testctl status                       # state, automatic stop time, attached USB devices
+KVER=$(ssh test-vm uname -r)             # e.g. 6.8.0-90-generic
 
-Use `reset` before each new test. `start` keeps the state of the last stop, e.g. to collect
-results after an automatic stop.
-
-### 5.2 Build for its kernel
-
-test-vm cannot download anything, so the module is built in work-vm or in a build container with
-the same release as test-vm (`claude_incus_sandbox_test_image_alias`, `ubuntu/24.04` by default),
-with the headers of test-vm's kernel:
-
-```bash
-KVER=$(ssh test-vm uname -r)            # e.g. 6.8.0-90-generic
+# 2. build for its kernel
 incus launch images:ubuntu/24.04 build-tvm
-# write 99proxy as in section 3, then:
+# (write 99proxy as in section 3)
 incus exec build-tvm -- apt-get update
 incus exec build-tvm -- apt-get install -y build-essential "linux-headers-$KVER"
 incus file push -r /workspace/mydrv build-tvm/root/
 incus exec build-tvm -- make -C "/lib/modules/$KVER/build" M=/root/mydrv modules
 incus file pull build-tvm/root/mydrv/mydrv.ko /workspace/mydrv/out/
-```
 
-test-vm's kernel does not change: `reset` always returns to the `clean` snapshot, which keeps the
-kernel of the day test-vm was created. The archive's package index moves on to newer kernels,
-so after some weeks `linux-headers-$KVER` may no longer be found (`Unable to locate package`).
-Then either:
-
-- install a current kernel in test-vm: download `linux-image-*`, `linux-modules-*` (and
-  `linux-modules-extra-*` if needed) of the newest version in the container with
-  `apt-get download`, copy them to test-vm, install them with `dpkg -i`, reboot
-  (`ssh testctl restart`), and build for that kernel. This is lost at the next `reset`; or
-- have the user recreate test-vm on the host (`incus --project claude-sandbox delete --force
-  test-vm`, then run the playbook), which takes a new `clean` snapshot with the current kernel.
-
-Packages that test-vm itself needs (e.g. a test tool) are fetched in work-vm or a container with
-`apt-get download` and copied over.
-
-### 5.3 Load and check
-
-```bash
+# 3. load and check
 scp /workspace/mydrv/out/mydrv.ko test-vm:
 ssh test-vm 'sudo insmod mydrv.ko && sudo dmesg | tail -n 50'
-```
 
-If test-vm hangs or does not boot after installing a kernel, `ssh testctl log` shows the console
-log, and `ssh testctl reset` starts again from the clean state.
-
-### 5.4 With a real USB device
-
-1. Find the device's ID on the host (`lsusb`, e.g. `1234:abcd`) and allow it, then run the playbook:
-
-   ```yaml
-   claude_incus_sandbox_test_usb_devices:
-     - {vid: "1234", pid: "abcd", name: "USB audio interface"}
-   ```
-
-2. Claude passes it to test-vm and takes it back:
-
-   ```bash
-   ssh testctl usb-list                # allowed devices: present? attached?
-   ssh testctl attach-usb 1234:abcd
-   ssh test-vm lsusb
-   ...
-   ssh testctl detach-usb 1234:abcd    # also done by stop and reset
-   ```
-
-   While the device is attached, the host cannot use it. USB passthrough adds some latency, so
-   timing-sensitive results (e.g. audio dropouts of a few ms) may differ from the real host.
-
-### 5.5 Long tests
-
-test-vm stops automatically `claude_incus_sandbox_test_default_hours` (4) hours after `start` /
-`reset`. For a longer test, Claude explains why and asks you to approve:
-
-```bash
-ssh testctl extend 24
-```
-
-Long tests should run detached inside test-vm and write their results to its disk, so that they
-survive the end of the Claude session and an automatic stop:
-
-```bash
-ssh test-vm 'sudo systemd-run --unit=aging /home/dev/aging-test.sh /home/dev/results'
-```
-
-### 5.6 Finish
-
-```bash
+# 4. finish
 mkdir -p /workspace/mydrv/results
-scp test-vm:results/* /workspace/mydrv/results/
 ssh test-vm 'sudo dmesg' > /workspace/mydrv/results/dmesg.txt
 ssh testctl stop
 incus delete --force build-tvm
 ```
 
-Ask Claude to keep the results it needs in the project before it stops test-vm; the next `reset`
-discards everything inside test-vm.
+</details>
+
+**Your part**: nothing to approve for these steps.
+
+**Note: when the kernel headers cannot be found.** test-vm's kernel does not change: `reset`
+always returns to the `clean` snapshot, which keeps the kernel of the day test-vm was created.
+The archive's package index moves on to newer kernels, so after some weeks
+`linux-headers-$KVER` may no longer be found (`Unable to locate package`). Then either:
+
+- Claude installs a current kernel in test-vm: it downloads `linux-image-*`, `linux-modules-*`
+  (and `linux-modules-extra-*` if needed) of the newest version in the container with
+  `apt-get download`, copies them to test-vm, installs them with `dpkg -i`, reboots it (`ssh testctl restart`)
+  and builds for that kernel. This is lost at the next `reset`; or
+- you recreate test-vm on the host (`incus --project claude-sandbox delete --force test-vm`, then
+  run the playbook), which takes a new `clean` snapshot with the current kernel.
+
+Packages that test-vm itself needs (e.g. a test tool) are downloaded the same way and copied over.
+
+### 5.1 With a real USB device
+
+**Your part, before you ask**: find the device's ID on the host (`lsusb`, e.g. `1234:abcd`), allow
+it in `group_vars/all.yml`, and run the playbook:
+
+```yaml
+claude_incus_sandbox_test_usb_devices:
+  - {vid: "1234", pid: "abcd", name: "USB audio interface"}
+```
+
+**You ask Claude**:
+
+> Test mydrv with the USB audio interface 1234:abcd in test-vm.
+
+**Claude does**: passes the device to test-vm, tests, and takes it back (`stop` and `reset` also
+take it back).
+
+<details>
+<summary>Commands Claude runs</summary>
+
+```bash
+ssh testctl usb-list                # allowed devices: present on the host? attached?
+ssh testctl attach-usb 1234:abcd
+ssh test-vm lsusb
+...
+ssh testctl detach-usb 1234:abcd
+```
+
+</details>
+
+**Notes**: while the device is attached, the host cannot use it. USB passthrough adds some
+latency, so timing-sensitive results (e.g. audio dropouts of a few ms) may differ from the real
+host.
+
+### 5.2 Long tests
+
+test-vm stops automatically `claude_incus_sandbox_test_default_hours` (4) hours after `start` /
+`reset`.
+
+**You ask Claude**:
+
+> Run the aging test of mydrv in test-vm for 24 hours.
+
+**Claude tells you** why the test needs longer, and asks to run `ssh testctl extend 24`.
+**Your part**: approve or refuse it (at most `claude_incus_sandbox_test_max_hours`, 72).
+
+**Claude does**: runs the test detached inside test-vm and writes its results to test-vm's disk,
+so that they survive the end of the Claude session and an automatic stop. In a later session,
+ask Claude to collect the results; it uses `start` (not `reset`) to keep them.
+
+<details>
+<summary>Commands Claude runs</summary>
+
+```bash
+ssh testctl extend 24
+ssh test-vm 'sudo systemd-run --unit=aging /home/dev/aging-test.sh /home/dev/results'
+# later
+ssh testctl start
+scp 'test-vm:results/*' /workspace/mydrv/results/
+ssh testctl stop
+```
+
+</details>
 
 ## 6. Example: diagnose a problem of the host
 
 When a device misbehaves on the host itself (not in test-vm), Claude can read host diagnostics
-without any access to the rest of the host:
+without any access to the rest of the host.
+
+**You ask Claude**:
 
 > The front USB ports of this machine stopped working after the last boot. Find out why.
+
+**Claude does**: reads the kernel log of this and the previous boot, the USB devices and the
+IOMMU groups of the host, and reports what it found.
+
+<details>
+<summary>Commands Claude runs</summary>
 
 ```bash
 ssh hostdiag                 # list of diagnostics
@@ -287,25 +367,31 @@ ssh hostdiag usb
 ssh hostdiag iommu
 ```
 
-hostdiag shows only read-only, hardware-related information (no files, no user journal, no
-serial numbers). When Claude needs more, it tells you which command to run on the host and why;
-you decide whether to run it and what to paste back.
+</details>
+
+**Claude tells you**, when it needs more: which command to run on the host and why.
+**Your part**: decide whether to run it, and what to paste back. hostdiag shows only read-only,
+hardware-related information (no files, no user journal, no serial numbers).
 
 ## 7. When the work needs a change of the environment
 
-Claude cannot change the environment itself. When a connection is refused, or the VM is too
-small, Claude names the variable, its current and new value, and the reason:
+Claude cannot change the environment itself. When a connection is refused, or a VM is too small,
+it stops and asks you.
+
+**Claude tells you** the variable, its current and new value, and the reason, e.g.:
 
 > `https://example.org/...` is refused by the proxy (403). The build downloads its toolchain
 > from there. To allow it, add `'^example\.org$'` to `claude_incus_sandbox_allowed_domains`.
 
-You decide. Every allowed domain can also receive data, so keep the list short; do not allow
-general-purpose storage (S3, GCS, paste sites). To apply a change:
+**Your part**: decide. Every allowed domain can also receive data, so keep the list short; do not
+allow general-purpose storage (S3, GCS, paste sites). To apply a change, on the host:
 
 ```bash
 $EDITOR group_vars/all.yml                     # or envs/<name>.yml
 ansible-playbook -i inventory.yml site.yml -K  # add -e @envs/<name>.yml for that environment
 ```
+
+Then tell Claude to continue.
 
 - The new values also appear in the table of `/etc/claude-code/CLAUDE.md`, so Claude sees them in
   the next session.
@@ -314,15 +400,38 @@ ansible-playbook -i inventory.yml site.yml -K  # add -e @envs/<name>.yml for tha
 
 ## 8. Cleaning up and restoring
 
-| What | How |
-| --- | --- |
-| A build container or VM | Claude: `incus delete --force build-<name>` |
-| test-vm after a test | Claude: `ssh testctl stop` (it also stops at the deadline) |
-| Everything done with `sudo` in work-vm | Host: `./scripts/restore-baseline.sh` (keeps `/workspace`, `~/.claude`, `/build`; deletes the build containers and VMs, which are on work-vm's root disk) |
-| Claude's memory | Review it on the host in `<state dir>/claude-home/projects/`; delete what is wrong |
+| What | Who | How |
+| --- | --- | --- |
+| A build container or VM | Claude (ask it) | `incus delete --force build-<name>` |
+| test-vm after a test | Claude (ask it) | `ssh testctl stop`; it also stops at the deadline |
+| Everything done with `sudo` in work-vm | You, on the host | `./scripts/restore-baseline.sh`: keeps `/workspace`, `~/.claude`, `/build`; deletes the build containers and VMs, which are on work-vm's root disk |
+| Claude's memory files (`MEMORY.md` and the notes next to it) | You read them; Claude deletes wrong notes when you ask | see below |
 
-Memory is writable by Claude and can be poisoned by text it read. Look at it from time to time,
-especially after work with untrusted input.
+### Claude's memory files
+
+Claude keeps notes for later sessions in Markdown files (its "memory"): decisions, the state of
+unfinished work, your preferences. It writes them itself, and reads them at the start of every
+session. They are on the host, per working directory of Claude Code:
+
+```
+<state dir>/claude-home/projects/<working directory>/memory/
+├── MEMORY.md          index: one line per note; loaded into every session
+└── <name>.md          one note per file, linked from MEMORY.md
+```
+
+- `<state dir>` is `claude_incus_sandbox_state_dir` (default
+  `/var/lib/claude-incus-sandbox/<Incus project>`).
+- `<working directory>` is the directory Claude Code was started in, with `/` replaced by `-`:
+  `-workspace` for `./scripts/claude.sh`, `-workspace-myproject` for
+  `./scripts/claude.sh myproject`.
+
+Claude can write these files, so text it read (a web page, an issue, a log) can get into them
+and steer later sessions.
+
+Ask Claude to review its memory from time to time. But if something that reads like an instruction
+gets into the memory, Claude may behave unexpectedly, so check it with your own eyes as well:
+read `MEMORY.md` and the notes, especially after work with untrusted input. When you find a wrong
+note, ask Claude to delete it.
 
 ## 9. Common problems
 
@@ -330,9 +439,9 @@ especially after work with untrusted input.
 | --- | --- |
 | `apt-get` in a build container cannot connect | The proxy is not set in the container (section 3) |
 | `403` / `CONNECT` refused | The domain is not allowed: decide whether to add it (section 7). Claude does not work around it |
-| `apt-get` in test-vm fails | test-vm has no network: download in work-vm and `scp` the packages |
+| `apt-get` in test-vm fails | test-vm has no network: packages are downloaded in work-vm and copied over (section 5) |
 | `incus launch --vm` fails | No `/dev/kvm` in work-vm: nested virtualization is off on the host |
-| A package Claude installed is gone | `restore-baseline.sh` reverted it: put it in the project's setup script |
-| Build containers or VMs are gone | `restore-baseline.sh` restored work-vm's root disk, where they are (section 4): create them again from the project's script |
+| A package Claude installed is gone | `restore-baseline.sh` reverted it: have Claude put it in the project's setup script |
+| Build containers or VMs are gone | `restore-baseline.sh` restored work-vm's root disk, where they are (section 4): have Claude create them again from the project's script |
 | "Always allow" does not stick | On purpose: only the managed permission rules apply |
-| test-vm stopped in the middle of a test | Automatic stop: `ssh testctl status` shows the reason; `start` keeps the state, `extend` for long tests |
+| test-vm stopped in the middle of a test | Automatic stop: `ssh testctl status` shows the reason; `start` keeps the state, `extend` for long tests (section 5.2) |

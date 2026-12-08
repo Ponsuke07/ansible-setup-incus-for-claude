@@ -1,11 +1,21 @@
 # チュートリアル: work-vm、ビルドコンテナ、test-vm を使った開発
 
 このチュートリアルでは、サンドボックスでのよくある作業を、最初のセッションから、実機の USB
-デバイスを使ったドライバのテストまで順に説明します。各手順では、Claude への頼み方、Claude が
-実行すること、ユーザーが承認すること・ホストで行うことを示します。変数と操作の一覧は
-[README](../README.md) に、構成の理由は [three-tier-design.ja.md](three-tier-design.ja.md) にあります。
+デバイスを使ったドライバのテストまで順に説明します。変数と操作の一覧は [README](../README.md) に、
+構成の理由は [three-tier-design.ja.md](three-tier-design.ja.md) にあります。
 
 [English](tutorial.md)
+
+## このチュートリアルの読み方
+
+各例では、ユーザーがすることと Claude がすることを分けて書きます。
+
+- **Claude への指示**: Claude Code に入力する指示の例です。
+- **Claude がすること**: その指示を受けて、Claude が work-vm で自分で行うことです。コマンドは
+  「Claude が実行するコマンド」に折りたたんであります。ユーザーが入力するものではありません。
+  セッションで何が起きるかを知りたいときや、Claude がしたことを確かめたいときに開いてください。
+- **Claude からの相談**: ユーザーの判断が必要な、Claude からのメッセージです。
+- **ユーザーがすること**: Claude Code で承認すること、ホストの端末でユーザー自身が実行することです。
 
 ## 0. はじめに
 
@@ -20,84 +30,102 @@ playbook を実行し終え（[README: Setup](../README.md#setup)）、`./script
 ├── work-vm                  Claude Code が dev として動く
 │   ├── /workspace           プロジェクトのディレクトリ（ホストとリアルタイムに共有）
 │   ├── /build               ビルド用の速いディスク（任意、電源断に弱い）
-│   ├── ~/.claude            Claude のログイン情報とメモリ（実体はホスト）
+│   ├── ~/.claude            Claude のログイン情報とメモリファイル（実体はホスト、8 章）
 │   └── build-<名前>         ビルドコンテナとビルド用 VM（work-vm の中の Incus。work-vm のルートディスク上）
 └── test-vm                  カーネルとドライバのテスト用の使い捨て VM。ネットワークなし
 ```
 
 役割分担:
 
-| | Claude（work-vm） | ユーザー（ホスト） |
+| | Claude（work-vm） | ユーザー |
 | --- | --- | --- |
-| コード | 編集、ビルド、テスト、頼まれたらコミット | コミットをレビューして push |
-| work-vm の root | `sudo` のたびに確認を求める | 承認するか拒否する |
-| ネットワーク | 許可されたドメインだけ | 同意すればドメインを足す |
+| コード | 編集、ビルド、テスト、頼まれたらコミット | ホストでコミットをレビューして push |
+| work-vm の root | `sudo` の前に毎回確認を求める | 承認するか拒否する |
+| ネットワーク | 許可されたドメインだけに届く | 同意すればドメインを足す |
+| ビルドコンテナ・ビルド用 VM | 作成と削除 | なし |
 | test-vm | 起動、初期化、テスト、停止 | `extend` を承認、USB デバイスを許可 |
 | 環境 | 変数と値を提案する | 変数を編集して playbook を実行 |
 
 ## 1. 最初のセッション
 
+**ユーザーがすること**: ホストで Claude Code を起動し、初回はログインします（ログイン情報はホストに残ります）。
+
 ```bash
 ./scripts/claude.sh myproject      # cd /workspace/myproject && claude
 ```
 
-初回はログインします。ログイン情報はホストに残ります。まず、何ができるかを Claude に聞きます。
+**Claude への指示**:
 
 > この環境のルールと、ここでできること・できないことをまとめて
 
-Claude は `/etc/claude-code/CLAUDE.md`（playbook が置いたルール）を読み、おおむね次のように
+**Claude がすること**: `/etc/claude-code/CLAUDE.md`（playbook が置いたルール）を読み、おおむね次のように
 答えます。work-vm でのビルド、別の OS 用のビルドコンテナ、`ssh testctl` による test-vm、
 `ssh hostdiag` による読み取り専用のホスト診断、`git push` はしない、許可リストのドメインだけ。
 
-作業中に目にすること:
+どのセッションにも共通すること:
 
-- **承認の確認。** `sudo` を使うコマンド、`ssh testctl extend`、そのほか Claude Code 自身の
-  サンドボックスの外で動かすコマンドは、毎回確認が出ます。例外として、`incus`（Claude 専用の
-  Incus プロジェクト）、`scp`、`ssh test-vm`、`ssh testctl`（`extend` 以外の操作）、`ssh hostdiag`
-  はあらかじめ許可してあり、確認なしにサンドボックスの外で動きます。つまり Claude は、ビルド
-  コンテナの作成・削除や test-vm の初期化を、確認なしに行います。
-  「常に許可」は意図して記憶されません（管理された許可ルールだけが有効）。プロンプトインジェクション
-  で恒久的な許可を集められないようにするためです。承認する前にコマンドを読み、root が必要な理由を
+- **承認の確認。** `sudo` を使うコマンド、`ssh testctl extend`、Claude Code 自身のサンドボックスの外で
+  動かすその他のコマンドの前には、毎回確認が出ます。あらかじめ許可されていて確認なしで動くコマンドも
+  あります。`incus`（Claude 専用の Incus プロジェクト）、`scp`、`ssh test-vm`、`ssh testctl`
+  （`extend` 以外）、`ssh hostdiag` です。そのため、Claude はビルドコンテナの作成・削除や test-vm の
+  初期化を、確認なしで行います。
+  「常に許可」は、あえて記憶しないようにしています（管理された許可ルールだけが有効）。プロンプト
+  インジェクションによって恒久的な許可が積み重なるのを防ぐためです。承認する前にコマンドを読み、root が必要な理由を
   Claude が書いていなければ聞いてください。
 - **`/workspace`、`/build`、`~/.claude` の外の変更は一時的です。** Claude が `sudo` で入れた
   パッケージは、`scripts/restore-baseline.sh` を実行すると消えます。プロジェクトに必要なものは、
-  プロジェクトの中（レビューできるセットアップスクリプトや Makefile のターゲット）に書くよう頼みます。
+  プロジェクトの中（レビューできるセットアップスクリプトや Makefile のターゲット）に書いてもらいます。
 
 ## 2. 例: work-vm でビルドしてテストする
 
 たいていのプロジェクトは work-vm で直接ビルドします。
 
+**Claude への指示**:
+
 > /workspace/myproject の `make test` で失敗しているテストを直してコミットして
 
-Claude はファイルを編集し、`make test` を実行し、ローカルにコミットします。push はしません。
-work-vm には push の認証情報がなく、ルールでも禁止しています。ホストで:
+**Claude がすること**: ファイルを編集し、`make test` が通るまで直して、ローカルにコミットします。
+push はしません。work-vm には push の認証情報がなく、ルールでも禁止しています。
 
-```bash
-cd /srv/claude-workspace/myproject   # claude_incus_sandbox_project_src
-git log -p origin/main..             # Claude のコミットをレビュー
-git push
-```
+**ユーザーがすること**:
 
-ビルドに必要なパッケージが入っていないときは、Claude がパッケージ名と理由を説明し、
-`sudo apt-get install` の前に確認を求めます。プロジェクトに常に必要なパッケージは、復元後にも
-入れ直せるよう、プロジェクトのセットアップスクリプトに書かせます。
+- ビルドに必要なパッケージが入っていないときは、Claude がパッケージ名と理由を説明して
+  `sudo apt-get install` の確認を求めるので、承認するか拒否します。プロジェクトに常に必要な
+  パッケージは、復元後にも入れ直せるように、プロジェクトのセットアップスクリプトに書いてもらいます。
+- ホストでレビューして push します。
 
-作者が未設定で git がコミットを拒むときは、コマンドで指定する（`git -c user.name=... -c
-user.email=... commit`）か、リポジトリに設定します（`git config user.name ...`）。リポジトリの
-設定は `/workspace` にあるので、復元しても残ります。
+  ```bash
+  cd /srv/claude-workspace/myproject   # claude_incus_sandbox_project_src
+  git log -p origin/main..             # Claude のコミットをレビュー
+  git push
+  ```
+
+**補足**: 作者が未設定で git がコミットを拒むときは、どの作者を使うかを Claude に伝えます。Claude は
+コマンドで指定する（`git -c user.name=... -c user.email=... commit`）か、リポジトリに設定します
+（`git config user.name ...`）。リポジトリの設定は `/workspace` にあるので、復元しても残ります。
 
 ## 3. 例: ビルドコンテナで別の OS 向けにビルドする
 
 別のディストリビューションやリリース（古いツールチェーン、Debian パッケージなど）が必要な
-ときは、Claude が自分専用の Incus プロジェクトにビルドコンテナを作ります。`sudo` は要りません。
+ときは、Claude が自分専用の Incus プロジェクトのコンテナでビルドします。
+
+**Claude への指示**:
 
 > myproject の Debian 12 用パッケージをビルドコンテナで作って
 
-Claude が実行するのはおおむね次のとおりです。
+**Claude がすること**:
+
+1. Debian 12 のコンテナを作り、apt のプロキシを設定します（コンテナも work-vm と同じプロキシと
+   許可リストを通ります）。
+2. コンテナにビルドツールを入れます。
+3. ソースをコピーしてビルドし、パッケージを `/workspace` にコピーします。
+4. 要らなくなったらコンテナを削除します。
+
+<details>
+<summary>Claude が実行するコマンド</summary>
 
 ```bash
 incus launch images:debian/12 build-deb12
-# コンテナの apt も、work-vm と同じプロキシと許可リストを通る
 incus exec build-deb12 -- sh -c 'cat > /etc/apt/apt.conf.d/99proxy <<EOF
 Acquire::http::Proxy "http://10.10.130.1:8888";
 Acquire::https::Proxy "http://10.10.130.1:8888";
@@ -107,57 +135,73 @@ incus exec build-deb12 -- apt-get install -y build-essential devscripts
 incus file push -r /workspace/myproject build-deb12/root/
 incus exec build-deb12 -- sh -c 'cd /root/myproject && dpkg-buildpackage -us -uc -b'
 incus file pull build-deb12/root/myproject_1.0_amd64.deb /workspace/myproject/out/
-incus delete --force build-deb12       # 要らなくなったら
+incus delete --force build-deb12
 ```
 
-知っておくこと:
+</details>
 
-- コンテナは非特権で、work-vm のファイルをマウントできません。ソースと成果物は
-  `incus file push` / `pull`（またはディスクデバイス）でやり取りします。
-- 同じ手順でコンテナを作り直せるよう、手順をプロジェクトのスクリプトに残すよう頼みます。
-- work-vm の `incus list` には Claude のコンテナだけが出ます。work-vm のディスクを使うので、
-  古いものはときどき削除します。
+**ユーザーがすること**: 承認するものはありません（`incus` はあらかじめ許可されています）。同じ手順で
+コンテナを作り直せるように、手順をプロジェクトのスクリプトに残してもらいます。
+
+**補足**:
+
+- コンテナは非特権で、work-vm のファイルをマウントできないので、ソースと成果物はコピーでやり取りします。
+- コンテナは work-vm のディスクを使います。work-vm の `incus list` には Claude のコンテナだけが
+  出ます。古いものは、ときどき Claude に削除してもらいます。
 
 ## 4. 例: 重いビルドはビルド用 VM と `/build` で
 
-非特権コンテナでは動かないビルド（Isar や sbuild のように `mknod`、マウント、binfmt が必要）や、
-小さなファイルを大量に扱うビルド（bitbake）は、次のようにします。
+非特権コンテナでは動かないビルド（Isar や sbuild のように `mknod`、マウント、binfmt が必要）には
+ビルド用 VM を、小さなファイルを大量に扱うビルド（bitbake）には `/build` を使います。
 
-1. work-vm に速いビルド用ディスクを付けます（ホストで `group_vars/all.yml` に書いて playbook を実行）。
+**ユーザーがすること（指示の前に）**: work-vm に速いビルド用ディスクを付けます。ホストで
+`group_vars/all.yml` に
 
-   ```yaml
-   claude_incus_sandbox_work_data_size: "200GiB"
-   ```
+```yaml
+claude_incus_sandbox_work_data_size: "200GiB"
+```
 
-   `/build` にマウントされます。`/workspace` はホストとの共有フォルダ（virtiofs）なので、小さな
-   ファイルが多いと遅くなります。`/build` は既定のオプションでは電源断に弱いので、作り直せる
-   ものだけを置きます。
+と書き、playbook を実行します（7 章）。`/build` にマウントされます。`/workspace` はホストとの
+共有フォルダ（virtiofs）なので、小さなファイルが多いと遅くなります。`/build` は既定のオプションでは
+電源断に弱いので、作り直せるものだけを置きます。
 
-2. Claude はコンテナの代わりに VM を作ります。
+**Claude への指示**:
 
-   ```bash
-   incus launch images:debian/12 build-isar --vm -d root,size=100GiB
-   # ルートのファイルシステムがディスク全体を使っていなければ広げる（ルートパーティションに resize2fs）
-   incus exec build-isar -- df -h /
-   ```
+> /workspace/myimage の Isar イメージをビルド用 VM でビルドして
 
-   入れ子の仮想化（work-vm の `/dev/kvm`）が必要です。そのせいで `incus launch --vm` が失敗したら、
-   Claude がそう伝えます。ホストで入れ子の仮想化を有効にしてください。
+**Claude がすること**:
 
-   work-vm の中の Incus は、コンテナと VM を work-vm のルートディスク上の `dir` ストレージプールに
-   置きます。`/build` には置きません。そのため、ビルド用 VM のディスクは
-   `claude_incus_sandbox_work_disk_size` の容量を使います。ルートディスクが 40GiB の環境で
-   `size=100GiB` の VM を作ると、ビルドがそれだけ書き込んだ時点でルートディスクがあふれます。
-   サイズは work-vm の空き容量の範囲で決めるか、先に `claude_incus_sandbox_work_disk_size` を
-   広げてください（7 章）。
+1. コンテナの代わりに VM を作り、ルートのファイルシステムがディスク全体を使っていなければ広げます。
+2. `/workspace` のソース（ホストでレビューできる場所）を VM にコピーし、VM の中でビルドします。
+   VM からは `/workspace` も `/build` も見えません。
+3. 必要な結果を `/workspace` か `/build` にコピーします。
 
-3. ソースは `/workspace` に置きます（ホストでレビューできるように）。work-vm でビルドするときは、
-   ビルドディレクトリを `/build` に置きます。ビルド用 VM の中でビルドすると、出力は VM のディスク、
-   つまり work-vm のルートディスクに書かれます。
+<details>
+<summary>Claude が実行するコマンド</summary>
 
-4. `scripts/restore-baseline.sh` は work-vm のルートディスクを戻すので、スナップショットのあとに
-   作ったビルドコンテナとビルド用 VM は、中のビルド結果ごと消えます。必要な結果は `/workspace` か
-   `/build` にコピーし、VM を作る手順はプロジェクトのスクリプトに残して、作り直せるようにします。
+```bash
+incus launch images:debian/12 build-isar --vm -d root,size=100GiB
+incus exec build-isar -- df -h /   # ファイルシステムがディスクより小さければ resize2fs
+```
+
+</details>
+
+**Claude からの相談**（`incus launch --vm` が失敗したとき）: 入れ子の仮想化が有効になっていません
+（work-vm に `/dev/kvm` がありません）。**ユーザーがすること**: ホストで入れ子の仮想化を有効にします。
+
+**補足**:
+
+- `/build` は、work-vm で直接動かすビルド（root が要らない bitbake など）のためのものです。
+  使うときは「work-vm でビルドして、ビルドディレクトリは /build に置いて」のように頼みます。
+- work-vm の中の Incus は、コンテナと VM を work-vm のルートディスク上の `dir` ストレージプールに
+  置きます。`/build` には置きません。そのため、ビルド用 VM のディスクは
+  `claude_incus_sandbox_work_disk_size` の容量を使います。ルートディスクが 40GiB の環境で
+  `size=100GiB` の VM を作ると、ビルドが 40GiB 近く書き込んだ時点でルートディスクがあふれます。
+  VM の中でビルドした分も work-vm のルートディスクに書き込まれます。サイズは work-vm の空き容量の
+  範囲で選ぶか、先に `claude_incus_sandbox_work_disk_size` を広げます（7 章）。
+- `scripts/restore-baseline.sh` は work-vm のルートディスクを戻すので、スナップショットのあとに
+  作ったビルドコンテナと VM を、中のビルド結果ごと削除します。VM を作る手順は、プロジェクトの
+  スクリプトに残してもらいます。
 
 ## 5. 例: test-vm でカーネルモジュールをテストする
 
@@ -165,116 +209,144 @@ test-vm は壊してかまわない VM です。カーネルパニック、不�
 test-vm の中だけで済み、`ssh testctl reset` で初期状態に戻ります。work-vm からの SSH 以外の
 ネットワークはないので、中の何かがインターネットや家庭・社内の LAN に届くことはありません。
 
+**Claude への指示**:
+
 > `mydrv` モジュールを test-vm のカーネル向けにビルドして、ロードして dmesg を確認して
 
-### 5.1 初期状態の test-vm を起動する
+**Claude がすること**:
+
+1. **初期状態の test-vm を起動する**: `ssh testctl reset`（`clean` スナップショットに戻す）で起動し、
+   カーネルの版を調べます。`ssh testctl start` だと前回止めたときの状態のまま起動します（自動停止の
+   あとで結果を回収するときなど）。
+2. **そのカーネル向けにモジュールをビルドする**: test-vm と同じリリース
+   （`claude_incus_sandbox_test_image_alias`、既定は `ubuntu/24.04`）のビルドコンテナで、test-vm の
+   カーネルのヘッダーを使います。test-vm 自身は何もダウンロードできません。
+3. **test-vm でモジュールをロードする**: カーネルログを読みます。test-vm が固まったら、コンソールの
+   ログ（`ssh testctl log`）を読み、`reset` でやり直します。
+4. **後片付け**: 必要な結果とログを `/workspace` にコピーし、test-vm を止め、ビルドコンテナを
+   削除します。次の `reset` で test-vm の中身はすべて消えます。
+
+<details>
+<summary>Claude が実行するコマンド</summary>
 
 ```bash
-ssh testctl reset       # clean スナップショットに戻して起動
-ssh testctl status      # 状態、自動停止の時刻、渡している USB デバイス
-ssh test-vm uname -r    # 例: 6.8.0-90-generic
-```
+# 1. 初期状態の test-vm を起動
+ssh testctl reset
+ssh testctl status                       # 状態、自動停止の時刻、渡している USB デバイス
+KVER=$(ssh test-vm uname -r)             # 例: 6.8.0-90-generic
 
-新しいテストの前には `reset` を使います。`start` は前回止めたときの状態のまま起動します
-（自動停止のあとで結果を回収するときなど）。
-
-### 5.2 そのカーネル向けにビルドする
-
-test-vm は何もダウンロードできないので、モジュールは work-vm か、test-vm と同じリリース
-（`claude_incus_sandbox_test_image_alias`、既定は `ubuntu/24.04`）のビルドコンテナで、test-vm の
-カーネルのヘッダーを使ってビルドします。
-
-```bash
-KVER=$(ssh test-vm uname -r)            # 例: 6.8.0-90-generic
+# 2. そのカーネル向けにビルド
 incus launch images:ubuntu/24.04 build-tvm
-# 3 章と同じように 99proxy を書いてから:
+# （3 章と同じように 99proxy を書く）
 incus exec build-tvm -- apt-get update
 incus exec build-tvm -- apt-get install -y build-essential "linux-headers-$KVER"
 incus file push -r /workspace/mydrv build-tvm/root/
 incus exec build-tvm -- make -C "/lib/modules/$KVER/build" M=/root/mydrv modules
 incus file pull build-tvm/root/mydrv/mydrv.ko /workspace/mydrv/out/
-```
 
-test-vm のカーネルは変わりません。`reset` はいつも `clean` スナップショットに戻り、そこには
-test-vm を作った日のカーネルが入っています。一方、配布元のパッケージの索引は新しいカーネルに
-置き換わっていくので、数週間たつと `linux-headers-$KVER` が見つからなくなることがあります
-（`Unable to locate package`）。そのときは次のどちらかにします。
-
-- test-vm に今のカーネルを入れる: コンテナで最新版の `linux-image-*`、`linux-modules-*`（必要なら
-  `linux-modules-extra-*`）を `apt-get download` し、test-vm にコピーして `dpkg -i` で入れ、再起動（`ssh testctl restart`）
-  して、そのカーネル向けにビルドします。次の `reset` で元に戻ります。
-- ホストで test-vm を作り直してもらう（`incus --project claude-sandbox delete --force test-vm` の
-  あと playbook を実行）。今のカーネルで新しい `clean` スナップショットが作られます。
-
-test-vm 自身に必要なパッケージ（テストツールなど）は、work-vm かコンテナで `apt-get download` して
-コピーします。
-
-### 5.3 ロードして確認する
-
-```bash
+# 3. ロードして確認
 scp /workspace/mydrv/out/mydrv.ko test-vm:
 ssh test-vm 'sudo insmod mydrv.ko && sudo dmesg | tail -n 50'
-```
 
-カーネルを入れたあとに test-vm が固まったり起動しなかったりしたら、`ssh testctl log` で
-コンソールのログを見て、`ssh testctl reset` で初期状態からやり直します。
-
-### 5.4 実機の USB デバイスを使う
-
-1. ホストでデバイスの ID を調べて（`lsusb`、例: `1234:abcd`）許可し、playbook を実行します。
-
-   ```yaml
-   claude_incus_sandbox_test_usb_devices:
-     - {vid: "1234", pid: "abcd", name: "USB audio interface"}
-   ```
-
-2. Claude が test-vm に渡し、終わったら戻します。
-
-   ```bash
-   ssh testctl usb-list                # 許可されたデバイス: ホストにあるか、渡しているか
-   ssh testctl attach-usb 1234:abcd
-   ssh test-vm lsusb
-   ...
-   ssh testctl detach-usb 1234:abcd    # stop と reset でも戻る
-   ```
-
-   渡している間、ホストはそのデバイスを使えません。USB パススルーは遅延が増えるので、タイミングに
-   敏感な結果（数 ms の音の途切れなど）は実際のホストと違うことがあります。
-
-### 5.5 長いテスト
-
-test-vm は `start` / `reset` から `claude_incus_sandbox_test_default_hours`（4）時間で自動的に
-止まります。長いテストでは、Claude が理由を説明して承認を求めます。
-
-```bash
-ssh testctl extend 24
-```
-
-長いテストは test-vm の中で切り離して動かし、結果を test-vm のディスクに書きます。Claude の
-セッションが終わっても、自動停止しても結果が残ります。
-
-```bash
-ssh test-vm 'sudo systemd-run --unit=aging /home/dev/aging-test.sh /home/dev/results'
-```
-
-### 5.6 終わったら
-
-```bash
+# 4. 後片付け
 mkdir -p /workspace/mydrv/results
-scp test-vm:results/* /workspace/mydrv/results/
 ssh test-vm 'sudo dmesg' > /workspace/mydrv/results/dmesg.txt
 ssh testctl stop
 incus delete --force build-tvm
 ```
 
-次の `reset` で test-vm の中身はすべて消えるので、必要な結果は止める前にプロジェクトに残すよう頼みます。
+</details>
+
+**ユーザーがすること**: この手順で承認するものはありません。
+
+**補足: カーネルのヘッダーが見つからないとき。** test-vm のカーネルは変わりません。`reset` はいつも
+`clean` スナップショットに戻り、そこには test-vm を作った日のカーネルが入っています。一方、配布元の
+パッケージ一覧では古いカーネルが新しいものに置き換わっていくので、数週間たつと `linux-headers-$KVER` が
+見つからなくなることがあります（`Unable to locate package`）。そのときは次のどちらかにします。
+
+- Claude が test-vm に今のカーネルを入れる: コンテナで最新版の `linux-image-*`、`linux-modules-*`
+  （必要なら `linux-modules-extra-*`）を `apt-get download` して test-vm にコピーし、`dpkg -i` で
+  入れてから再起動（`ssh testctl restart`）し、そのカーネル向けにビルドします。次の `reset` で元に戻ります。
+- ユーザーがホストで test-vm を作り直す（`incus --project claude-sandbox delete --force test-vm` の
+  あと playbook を実行）: 今のカーネルで新しい `clean` スナップショットが作られます。
+
+test-vm 自身に必要なパッケージ（テストツールなど）も、同じようにダウンロードしてコピーします。
+
+### 5.1 実機の USB デバイスを使う
+
+**ユーザーがすること（指示の前に）**: ホストでデバイスの ID を調べ（`lsusb`、例: `1234:abcd`）、
+`group_vars/all.yml` で許可して playbook を実行します。
+
+```yaml
+claude_incus_sandbox_test_usb_devices:
+  - {vid: "1234", pid: "abcd", name: "USB audio interface"}
+```
+
+**Claude への指示**:
+
+> USB オーディオインターフェース 1234:abcd を test-vm に渡して mydrv をテストして
+
+**Claude がすること**: デバイスを test-vm に渡してテストし、終わったら戻します（`stop` と `reset` でも戻ります）。
+
+<details>
+<summary>Claude が実行するコマンド</summary>
+
+```bash
+ssh testctl usb-list                # 許可されたデバイス: ホストにあるか、渡しているか
+ssh testctl attach-usb 1234:abcd
+ssh test-vm lsusb
+...
+ssh testctl detach-usb 1234:abcd
+```
+
+</details>
+
+**補足**: 渡している間、ホストはそのデバイスを使えません。USB パススルーは遅延が増えるので、
+タイミングに敏感な結果（数 ms の音の途切れなど）は実際のホストと違うことがあります。
+
+### 5.2 長いテスト
+
+test-vm は `start` / `reset` から 4 時間（`claude_incus_sandbox_test_default_hours`）で自動的に止まります。
+
+**Claude への指示**:
+
+> test-vm で mydrv のエージングテストを 24 時間走らせて
+
+**Claude からの相談**: テストに長い時間が必要な理由を説明し、`ssh testctl extend 24` の実行の承認を
+求めます。**ユーザーがすること**: 承認するか拒否します（最長は `claude_incus_sandbox_test_max_hours`、72 時間）。
+
+**Claude がすること**: テストを test-vm の中で、セッションから切り離して（バックグラウンドで）動かし、結果を test-vm のディスクに書きます。
+Claude のセッションが終わっても、自動停止しても結果は残ります。後のセッションで結果の回収を頼むと、
+Claude は結果を残すために `reset` ではなく `start` を使います。
+
+<details>
+<summary>Claude が実行するコマンド</summary>
+
+```bash
+ssh testctl extend 24
+ssh test-vm 'sudo systemd-run --unit=aging /home/dev/aging-test.sh /home/dev/results'
+# 後で
+ssh testctl start
+scp 'test-vm:results/*' /workspace/mydrv/results/
+ssh testctl stop
+```
+
+</details>
 
 ## 6. 例: ホストの問題を調べる
 
 test-vm ではなくホスト自身でデバイスがおかしいときは、Claude はホストのほかの部分に触れずに、
 ホストの診断情報を読めます。
 
+**Claude への指示**:
+
 > 前回の起動からこのマシンの前面の USB ポートが使えない。原因を調べて
+
+**Claude がすること**: ホストの今回と前回の起動のカーネルログ、USB デバイス、IOMMU グループを読み、
+わかったことを報告します。
+
+<details>
+<summary>Claude が実行するコマンド</summary>
 
 ```bash
 ssh hostdiag                 # 診断の一覧
@@ -284,26 +356,32 @@ ssh hostdiag usb
 ssh hostdiag iommu
 ```
 
-hostdiag が見せるのは、ハードウェアに関する読み取り専用の情報だけです（ファイル、ユーザーの
-journal、シリアル番号は見せません）。それ以上が必要なときは、Claude がホストで実行するコマンドと
-理由を伝えます。実行するか、何を貼り返すかはユーザーが決めます。
+</details>
+
+**Claude からの相談**（それ以上が必要なとき）: ホストで実行するコマンドと理由を伝えます。
+**ユーザーがすること**: 実行するかどうか、結果のどこを Claude に貼り付けて渡すかを決めます。hostdiag が見せるのは、ハードウェアに
+関する読み取り専用の情報だけです（ファイル、ユーザーの journal、シリアル番号は見せません）。
 
 ## 7. 環境を変える必要が出たとき
 
-Claude は環境を自分では変えられません。接続を拒否されたときや VM が小さすぎるときは、変数、
-今の値と新しい値、理由を示します。
+Claude は環境を自分では変えられません。接続を拒否されたときや VM が小さすぎるときは、手を止めて
+ユーザーに相談します。
+
+**Claude からの相談**: 変数、今の値と新しい値、理由を示します。例:
 
 > `https://example.org/...` がプロキシに拒否されました（403）。ビルドがツールチェーンをそこから
 > ダウンロードします。許可するなら `claude_incus_sandbox_allowed_domains` に `'^example\.org$'` を
 > 足してください。
 
-決めるのはユーザーです。許可したドメインはデータの送り先にもなるので、リストは短く保ちます。
-汎用のストレージ（S3、GCS、ペーストサイト）は許可しないでください。変更の反映:
+**ユーザーがすること**: 許可するかどうかを決めます。許可したドメインはデータの送り先にもなるので、リストは短く
+保ちます。汎用のストレージ（S3、GCS、ペーストサイト）は許可しないでください。変更はホストで反映します。
 
 ```bash
 $EDITOR group_vars/all.yml                     # または envs/<名前>.yml
 ansible-playbook -i inventory.yml site.yml -K  # その環境なら -e @envs/<名前>.yml を付ける
 ```
+
+そのあと、Claude に続けるよう伝えます。
 
 - 新しい値は `/etc/claude-code/CLAUDE.md` の表にも反映され、Claude は次のセッションでそれを見ます。
 - ディスクは広げることしかできません。VM が増えたメモリやディスクを認識しなければ再起動します。
@@ -311,25 +389,47 @@ ansible-playbook -i inventory.yml site.yml -K  # その環境なら -e @envs/<�
 
 ## 8. 片付けと復元
 
-| 対象 | 方法 |
-| --- | --- |
-| ビルドコンテナ・ビルド用 VM | Claude: `incus delete --force build-<名前>` |
-| テスト後の test-vm | Claude: `ssh testctl stop`（期限でも止まる） |
-| work-vm で `sudo` を使ってしたことすべて | ホスト: `./scripts/restore-baseline.sh`（`/workspace`、`~/.claude`、`/build` は残る。ビルドコンテナとビルド用 VM は work-vm のルートディスクにあるので消える） |
-| Claude のメモリ | ホストの `<状態ディレクトリ>/claude-home/projects/` で確認し、誤りは削除 |
+| 対象 | 誰が | 方法 |
+| --- | --- | --- |
+| ビルドコンテナ・ビルド用 VM | Claude（ユーザーが頼む） | `incus delete --force build-<名前>` |
+| テスト後の test-vm | Claude（ユーザーが頼む） | `ssh testctl stop`。止め忘れても自動停止の時刻に止まる |
+| work-vm で `sudo` を使ってしたことすべて | ユーザー（ホスト） | `./scripts/restore-baseline.sh`。`/workspace`、`~/.claude`、`/build` は残る。ビルドコンテナとビルド用 VM は work-vm のルートディスクにあるので消える |
+| Claude のメモリファイル（`MEMORY.md` とその隣のメモ） | ユーザーが読み、誤ったメモは Claude に頼んで削除 | 下記 |
 
-メモリは Claude が書き込めるので、読んだテキストによって汚される可能性があります。とくに
-信頼できない入力を扱った作業のあとは、ときどき確認してください。
+### Claude のメモリファイル
+
+Claude は、後のセッションのためのメモを Markdown ファイルに残します（「メモリ」）。決めたこと、
+途中の作業の状態、ユーザーの好みなどです。Claude が自分で書き、毎回のセッションの最初に読みます。
+ファイルはホストにあり、Claude Code を起動したディレクトリごとに分かれています。
+
+```
+<状態ディレクトリ>/claude-home/projects/<起動したディレクトリ>/memory/
+├── MEMORY.md          目次: メモ 1 つにつき 1 行。毎回のセッションに読み込まれる
+└── <名前>.md          メモ 1 つにつき 1 ファイル。MEMORY.md からリンクされる
+```
+
+- `<状態ディレクトリ>` は `claude_incus_sandbox_state_dir`（既定は
+  `/var/lib/claude-incus-sandbox/<Incus プロジェクト>`）です。
+- `<起動したディレクトリ>` は Claude Code を起動したディレクトリの `/` を `-` に置き換えたものです。
+  `./scripts/claude.sh` なら `-workspace`、`./scripts/claude.sh myproject` なら `-workspace-myproject` です。
+
+これらのファイルは Claude が書き込めるので、Claude が読んだテキスト（Web ページ、issue、ログ）の
+内容が入り込み、後のセッションを誘導する可能性があります。
+
+定期的に Claude にメモリの内容をレビューさせるとよいでしょう。ただし、メモリに指示のような文が
+紛れ込むと、Claude が想定外の動きをするおそれがあるので、人の目でも確認してください。とくに
+信頼できない入力を扱った作業のあとは、`MEMORY.md` とメモを読んでください。誤ったメモを見つけたら、
+削除するよう Claude に頼みます。
 
 ## 9. よくあるつまずき
 
 | 症状 | 原因と対処 |
 | --- | --- |
 | ビルドコンテナの `apt-get` がつながらない | コンテナにプロキシを設定していない（3 章） |
-| `403` / `CONNECT` が拒否される | ドメインが許可されていない。足すかどうかを決める（7 章）。Claude は回避しない |
-| test-vm で `apt-get` が失敗する | test-vm にはネットワークがない。work-vm でダウンロードして `scp` する |
+| プロキシが `403` を返す、または `CONNECT` が拒否される | ドメインが許可されていない。足すかどうかを決める（7 章）。Claude は回避しない |
+| test-vm で `apt-get` が失敗する | test-vm にはネットワークがない。パッケージは work-vm でダウンロードしてコピーする（5 章） |
 | `incus launch --vm` が失敗する | work-vm に `/dev/kvm` がない。ホストで入れ子の仮想化が無効 |
-| Claude が入れたパッケージが消えた | `restore-baseline.sh` で戻った。プロジェクトのセットアップスクリプトに書く |
-| ビルドコンテナやビルド用 VM が消えた | `restore-baseline.sh` で、それらがある work-vm のルートディスクが戻った（4 章）。プロジェクトのスクリプトで作り直す |
+| Claude が入れたパッケージが消えた | `restore-baseline.sh` で戻った。プロジェクトのセットアップスクリプトに書くよう Claude に頼む |
+| ビルドコンテナやビルド用 VM が消えた | `restore-baseline.sh` で、それらがある work-vm のルートディスクが戻った（4 章）。プロジェクトのスクリプトで作り直すよう Claude に頼む |
 | 「常に許可」が効かない | 意図した動作。管理された許可ルールだけが有効 |
-| test-vm がテストの途中で止まった | 自動停止。`ssh testctl status` に理由が出る。`start` は状態を保つ。長いテストは `extend` |
+| test-vm がテストの途中で止まった | 自動停止。`ssh testctl status` に理由が出る。`start` は状態を保つ。長いテストは `extend`（5.2 節） |
