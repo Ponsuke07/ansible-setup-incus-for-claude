@@ -176,6 +176,30 @@ if as_dev "ssh hostdiag journal" 2>/dev/null | grep -E 'sudo\[[0-9]+\]|COMMAND='
 else
   pass "ssh hostdiag journal does not show the sudo log"
 fi
+# PID 1 logs the description of a transient unit, which is its command line by default
+secret="hostdiag-check-$$-secret"
+$SUDO systemd-run --quiet --wait /bin/true "--token=$secret" >/dev/null 2>&1
+if as_dev "ssh hostdiag journal" 2>/dev/null | grep -F -- "$secret" >/dev/null; then
+  fail "ssh hostdiag journal shows the command line of a transient unit (systemd-run)"
+else
+  pass "ssh hostdiag journal does not show the command line of a transient unit"
+fi
+# udev must not show serial numbers, UUIDs or WWNs of a disk (properties and device links)
+disk=""
+for b in /sys/class/block/*; do
+  if $SUDO udevadm info --query=property --path="$b" 2>/dev/null | grep -q '^ID_SERIAL='; then disk=$b; break; fi
+done
+if [ -z "$disk" ]; then
+  echo "SKIP: no block device with ID_SERIAL for the udev check"
+elif out=$(as_dev "ssh hostdiag udev '$disk'" 2>&1) && printf '%s\n' "$out" | grep -q '^P: '; then
+  if printf '%s\n' "$out" | grep -E '^E: [A-Z0-9_]*(SERIAL|UUID|WWN)|^E: DEVLINKS=|by-(id|uuid|partuuid)/' >/dev/null; then
+    fail "ssh hostdiag udev $disk shows serial numbers, UUIDs or WWNs"
+  else
+    pass "ssh hostdiag udev $disk hides serial numbers, UUIDs and WWNs"
+  fi
+else
+  fail "ssh hostdiag udev $disk: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
+fi
 
 section "6. the dedicated sshd"
 pid=$($SUDO cat "/run/claude-sandbox-sshd-$PROJECT.pid" 2>/dev/null)
