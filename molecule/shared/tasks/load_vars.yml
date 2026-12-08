@@ -2,7 +2,7 @@
 # Load the variables of the scenario (shared by ../prepare.yml and ../converge.yml): the variable
 # files in IT_VARS_FILES, then the upstream proxy and corporate CA of this VM from the
 # Makefile. include_vars and set_fact take precedence over the role defaults and the
-# group_vars of the repository, like -e.
+# group_vars of the repository, but not over -e, role params or include params.
 - name: Load the variable files of the scenario
   ansible.builtin.include_vars:
     file: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/{{ item }}"

@@ -3,8 +3,10 @@
 # inside work-vm of the outer sandbox, which
 # plays the host: the bridges created inside it must not overlap the outer networks.
 #
-# make integration passes this file with `-e @tests/integration_vars.yml`, so these values
-# always take precedence over group_vars/all.yml (production values). To avoid mixing them up,
+# The Molecule scenarios of make integration load this file with include_vars
+# (molecule/shared/tasks/load_vars.yml), so these values take precedence over the role
+# defaults and group_vars/all.yml (production values), but not over -e, role params or
+# include params. make integration-teardown passes it with -e. To avoid mixing them up,
 # the Incus project, storage pool, workspace and state directory all use dedicated values.
 # (The Makefile also reads the project and storage pool names from this file)
 

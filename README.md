@@ -258,7 +258,7 @@ Notes:
 - The integration test needs `sudo` and nested virtualization (`/dev/kvm`) in the VM, and changes the VM itself (Incus, tinyproxy, sshd, firewall, users). Afterwards, run `scripts/restore-baseline.sh` on the host.
 - It runs only inside a sandbox VM, never on the host. It uses dedicated values (`tests/integration_vars.yml`: Incus project `claude-sandbox-it`, storage pool `ansible-it`, workspace and state directory under `/var/tmp/ansible-test`); `group_vars/` is not used.
 - The source is copied to `/var/tmp/ansible-test/src`; logs are in `/var/tmp/ansible-test/logs` (with task durations).
-- Molecule only runs the steps; it does not create or delete the instances (the playbook creates them, `make integration-teardown` deletes them). Its scenarios select the variable files (`IT_VARS_FILES` in `molecule/*/molecule.yml`), which take precedence like `-e`.
+- Molecule only runs the steps; it does not create or delete the instances (the playbook creates them, `make integration-teardown` deletes them). Its scenarios select the variable files (`IT_VARS_FILES` in `molecule/*/molecule.yml`) and load them with `include_vars`: they take precedence over the role defaults and `group_vars/`, but not over `-e`, role params or include params. `make integration-teardown` passes them with `-e`.
 - Real USB passthrough is not tested (the test allows a device that does not exist).
 
 ## Variables
