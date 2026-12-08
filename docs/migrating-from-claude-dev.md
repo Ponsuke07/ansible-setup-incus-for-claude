@@ -1,6 +1,6 @@
 # Migrating from the claude-dev / build-vm layout
 
-Only for hosts that still run an environment created by versions of this playbook before the work-vm / test-vm layout.
+> **Most users do not need this document.** It applies only to a host that still runs an environment created with commit `8655355` ("Restrict the outbound traffic of build-vm to an allowlist") or older, i.e. the claude-dev / build-vm layout. If you set up the sandbox with a later version (work-vm / test-vm), skip it.
 
 The former layout (claude-dev container + build-vm with `ssh builder`) is replaced; the playbook stops if variables of the former layout are set.
 
@@ -10,10 +10,10 @@ The former layout (claude-dev container + build-vm with `ssh builder`) is replac
    sudo WORKSPACE=/srv/claude-workspace scripts/migrate-claude-memory.sh /var/lib/claude-incus-sandbox/claude-sandbox
    ```
 
-2. Tear the former environment down **with the previous version of the playbook** (and the previous `group_vars/all.yml`), e.g. in a separate worktree:
+2. Tear the former environment down **with the previous version of the playbook** (and the previous `group_vars/all.yml`), e.g. in a separate worktree. Use `8655355`, the last commit of the former layout; later commits stop at the check for variables of the former layout:
 
    ```bash
-   git worktree add /tmp/sandbox-old <previous commit>
+   git worktree add /tmp/sandbox-old 8655355
    cp group_vars/all.yml /tmp/sandbox-old/group_vars/all.yml
    cd /tmp/sandbox-old && ansible-playbook -i inventory.yml site.yml --tags teardown -e claude_incus_sandbox_state=absent -K
    ```

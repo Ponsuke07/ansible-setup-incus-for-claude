@@ -177,7 +177,7 @@ Log in to Claude Code on the first start. The login and the memory live on the h
 
 ### What Claude can do in work-vm
 
-- Build directly (`make`, compilers, ...). Commands that need `sudo`, or that must run outside Claude Code's own sandbox (bubblewrap), need the user's approval each time. Only the managed permission rules apply (`allowManagedPermissionRulesOnly`), so "always allow" answers do not persist.
+- Build directly (`make`, compilers, ...). Commands that need `sudo`, `ssh testctl extend`, and other commands that must run outside Claude Code's own sandbox (bubblewrap) need the user's approval each time. The managed settings allow `incus`, `scp`, `ssh test-vm`, `ssh testctl` and `ssh hostdiag` in advance: they run outside the sandbox without a prompt (they reach only Claude's own Incus project, test-vm and the fixed operations of the host). Only the managed permission rules apply (`allowManagedPermissionRulesOnly`), so "always allow" answers do not persist.
 - Create build containers for other OSes with Incus (`incus launch images:debian/12 build-deb12`). dev is in the `incus` group, not `incus-admin`: it gets its own restricted project and cannot create privileged containers or mount files of work-vm into them. Builds that an unprivileged container does not allow (e.g. Isar: `mknod`, binfmt) run in a VM (`incus launch ... --vm`; needs nested virtualization).
 - Test kernels and drivers in test-vm: `ssh testctl reset` (clean state, started), `ssh test-vm`, `scp`, `ssh testctl attach-usb <vid:pid>` (devices in `claude_incus_sandbox_test_usb_devices` only), `ssh testctl stop`. test-vm stops automatically `claude_incus_sandbox_test_default_hours` after `start` / `reset`; `ssh testctl extend <hours>` (approved by the user) moves the deadline, up to `claude_incus_sandbox_test_max_hours`.
 - Read host diagnostics: `ssh hostdiag <name> [arg]` (`ssh hostdiag` lists them).
@@ -200,7 +200,7 @@ Set `claude_incus_sandbox_skills_src` to a host directory with reviewed skills (
 | Look at test-vm from the host | `incus --project claude-sandbox list`, `sudo env SSH_ORIGINAL_COMMAND=status /usr/local/sbin/claude-testctl claude-sandbox` |
 | Rebuild test-vm from scratch | `incus --project claude-sandbox delete --force test-vm`, then run the playbook |
 | Delete the whole environment (the source code and Claude's state are kept) | `ansible-playbook -i inventory.yml site.yml --tags teardown -e claude_incus_sandbox_state=absent -K` |
-| Move an environment of the older claude-dev / build-vm layout to this one | [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) |
+| Move an environment created with commit `8655355` or older (claude-dev / build-vm layout) to this one; not needed for environments set up later | [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) |
 
 For an environment created from a variables file in `envs/`, add `-e @envs/<name>.yml` to the playbook, and `INCUS_PROJECT=<Incus project>` to the scripts.
 
@@ -208,10 +208,11 @@ The root disks can only grow (the playbook stops if a size is smaller than the c
 
 ### Build data disk (`/build`)
 
-`/workspace` is a folder shared with the host (virtiofs), which is very slow for builds that handle many small files, such as bitbake (Yocto / Isar), and executables on it cannot be run in work-vm (`Bad address`). When `claude_incus_sandbox_work_data_size` is set, the playbook creates a block volume for work-vm (`<work-vm>-data`), formats it with ext4, and mounts it at `/build` (`claude_incus_sandbox_work_data_path`), owned by dev.
+`/workspace` is a folder shared with the host (virtiofs), which is very slow for builds that handle many small files, such as bitbake (Yocto / Isar). When `claude_incus_sandbox_work_data_size` is set, the playbook creates a block volume for work-vm (`<work-vm>-data`), formats it with ext4, and mounts it at `/build` (`claude_incus_sandbox_work_data_path`), owned by dev.
 
 - **Not safe against power loss**: the defaults (`noatime,data=writeback,barrier=0,commit=60`, Incus `io.cache=unsafe`) trade safety for speed. Keep only data that can be regenerated there. For the usual crash-safe behavior, set `claude_incus_sandbox_work_data_mount_options: "defaults"` and `claude_incus_sandbox_work_data_io_cache: "none"`.
 - **Size**: it can only grow. Restart work-vm if it does not see a new or grown disk, and run the playbook again.
+- **Build containers and VMs are not on it**: the Incus inside work-vm keeps them in a `dir` pool on work-vm's root disk. A build VM's disk takes space from `claude_incus_sandbox_work_disk_size`, and `scripts/restore-baseline.sh` deletes the containers and VMs created after the snapshot, with the build output inside them.
 - **Snapshots**: the volume is not part of the work-vm snapshots, so `scripts/restore-baseline.sh` keeps it. **Teardown deletes it.**
 
 Teardown runs only when both `--tags teardown` and `-e claude_incus_sandbox_state=absent` are given (to prevent accidents).
@@ -263,7 +264,7 @@ Notes:
 
 ## Variables
 
-The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/main.yml`. Override them in `group_vars/all.yml`.
+The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/main.yml`. Override them in `group_vars/all.yml`. The table lists the variables you usually set; the defaults file has all of them.
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -273,6 +274,7 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_work_cpu` / `_memory` / `_disk_size` | none (**required**) | Resources of work-vm (e.g. `8` / `16GiB` / `100GiB`). The disk can only grow |
 | `claude_incus_sandbox_work_data_size` | `""` (none) | Build data disk at `/build` (see above); `_data_path`, `_data_pool`, `_data_volume`, `_data_mount_options`, `_data_io_cache` |
 | `claude_incus_sandbox_work_extra_config` / `claude_incus_sandbox_test_extra_config` | `{}` | Extra Incus config keys of work-vm / test-vm |
+| `claude_incus_sandbox_image_alias` | `ubuntu/24.04` | Image of work-vm (and of test-vm unless set below) |
 | `claude_incus_sandbox_test_cpu` / `_memory` / `_disk_size` | `2` / `2GiB` / `20GiB` | Resources of test-vm |
 | `claude_incus_sandbox_test_image_alias` | `claude_incus_sandbox_image_alias` (`ubuntu/24.04`) | Image of test-vm |
 | `claude_incus_sandbox_test_usb_devices` | `[]` | USB devices work-vm may pass to test-vm: `{vid: "1234", pid: "abcd", name: "..."}` |
@@ -281,6 +283,11 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_connect_ports` | `[443]` | Ports reachable with HTTP CONNECT (HTTPS, SSH ports of `claude_incus_sandbox_ssh_via_proxy_hosts`) |
 | `claude_incus_sandbox_ssh_via_proxy_hosts` | `[]` | ssh_config Host patterns reached through tinyproxy (`nc -X connect`), e.g. internal git servers |
 | `claude_incus_sandbox_upstream_proxy` / `_upstream_bypass_domains` / `claude_incus_sandbox_custom_ca_cert_src` | `""` / `[]` / `""` | Corporate proxy (see below) |
+| `claude_incus_sandbox_upstream_no_proxy` | local addresses and the two bridges | Entries added to `core.proxy_ignore_hosts` of the host Incus daemon when `claude_incus_sandbox_upstream_proxy` is set |
+| `claude_incus_sandbox_proxy_port` / `claude_incus_sandbox_sshd_port` | `8888` / `2022` | Ports of tinyproxy and of the dedicated sshd on the work bridge gateway |
+| `claude_incus_sandbox_nodejs_major` | `22` | Node.js major version in work-vm |
+| `claude_incus_sandbox_allow_workspace_switch` | `false` | Allow changing the `/workspace` source of an existing work-vm (the playbook stops otherwise) |
+| `claude_incus_sandbox_teardown_unset_daemon_proxy` | `false` | Teardown also removes the proxy settings of the host Incus daemon |
 | `claude_incus_sandbox_work_bridge` / `_work_cidr` / `_work_vm_ip`, `claude_incus_sandbox_test_bridge` / `_test_cidr` / `_test_vm_ip` | `incusbr-sbx-wrk` `10.10.130.1/24` `.10`, `incusbr-sbx-tst` `10.10.140.1/24` `.10` | Bridges and addresses |
 | `claude_incus_sandbox_acl_name` | `claude-sandbox-acl` | Prefix of the Network ACLs (`-work`, `-test`) |
 | `claude_incus_sandbox_host_uid` | `""` (detected) | UID of dev in work-vm (owner of `claude_incus_sandbox_project_src` if empty) |

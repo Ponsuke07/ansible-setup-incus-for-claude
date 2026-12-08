@@ -31,7 +31,7 @@ Claude が work-vm と test-vm の中で用意します。
 ├── sshd-claude（専用のインスタンス。work ブリッジのゲートウェイでだけ待ち受ける）
 │     testctl   強制コマンド claude-testctl    test-vm に対する決まった操作
 │     hostdiag  強制コマンド claude-hostdiag   ホストの読み取り専用の診断
-├── work ブリッジ   ACL：外部への通信はゲートウェイの tcp 8888 と 2022 だけ。DNS：ローカルの名前だけ
+├── work ブリッジ   ACL：外部への通信はゲートウェイの tcp 8888 と 2022、test-vm の tcp 22 だけ。DNS：ローカルの名前だけ
 │     └── work-vm（VM）  sudo を使える dev、Claude Code、Incus
 │           ├── /workspace           ホストのディレクトリ（virtiofs）
 │           ├── /build               ビルドの出力とキャッシュ用のデータディスク
@@ -47,8 +47,8 @@ Claude が work-vm と test-vm の中で用意します。
 | --- | --- | --- |
 | work-vm | sudo（コマンドごとに承認）と Incus を含め、すべて | VM の境界。外部への通信は許可リストを通すものだけ。ホストからスナップショットを復元すると変更を元に戻せる |
 | test-vm | work-vm から SSH で接続し、カーネルやモジュールを入れ、テストを実行する | 外部への通信は一切なし。ホストから clean のスナップショットに戻せる |
-| testctl | `ssh testctl <操作> [引数]`：状態の確認、起動、停止、reset、コンソールのログ、許可した USB デバイスの取り付けと取り外し | ホストの強制コマンド。決まった操作だけ。引数は厳しいパターンで確認する |
-| hostdiag | `ssh hostdiag <名前> [引数]`：カーネルのログ、PCI、USB、サウンド、入力、ネットワーク、ブロック、DRM、IOMMU、firmware、udev、モジュール、kstack、hung | ホストの強制コマンド。読み取り専用。引数は厳しいパターンで確認する |
+| testctl | `ssh testctl <操作> [引数]`：状態の確認、起動、停止、再起動、reset、extend（ユーザーが承認）、コンソールのログ、許可した USB デバイスの一覧・取り付け・取り外し | ホストの強制コマンド。決まった操作だけ。引数は厳しいパターンで確認する |
+| hostdiag | `ssh hostdiag <名前> [引数]`：システムの情報、起動の一覧、カーネルのログ、カーネルとハードウェア関連サービスの journal、失敗したユニット、PCI、USB（それぞれ 1 台の詳細も）、サウンド、入力、ネットワーク、ブロック、DRM、IOMMU、firmware、udev、モジュール、modinfo、kstack、hung | ホストの強制コマンド。読み取り専用。引数は厳しいパターンで確認する |
 
 ## ほかの方法との比較
 
@@ -139,8 +139,8 @@ testctl は代わりに決まった操作だけを提供します。clean スナ
 
 - 許可リストは、ホスト名（`CONNECT` の接続先か `Host` ヘッダー）に対する正規表現のリストです。VM の外の
   ホストで、tinyproxy が確認します。
-- work-vm には NAT も外部の名前解決もありません。外に出る経路は tinyproxy と専用の sshd だけで、Incus の
-  Network ACL で強制します。work-vm の中からは、root でもこれを変えられません。
+- work-vm には NAT も外部の名前解決もありません。外に出る経路は tinyproxy、専用の sshd、test-vm への
+  SSH（test-vm 自身は外に出られない）だけで、Incus の Network ACL で強制します。work-vm の中からは、root でもこれを変えられません。
 - 社内の上位プロキシ、社内ドメインへの直接の接続、TLS を中継するプロキシ用の独自の CA にも、同じプロキシで
   対応できます。
 
@@ -319,7 +319,7 @@ binfmt の登録）は、同じ方法で作る VM（`--vm`）で行います。�
 
 Claude に環境を説明し、次のことを書きます。
 
-- sudo は使えるが、`/workspace` と `/build` 以外への変更は、ベースラインの復元で元に戻ること
+- sudo は使えるが、`/workspace`、`/build`、`~/.claude` 以外への変更は、ベースラインの復元で元に戻ること
 - OS ごとに、コンテナの中でビルドすること
 - test-vm には SSH で接続すること。新しいテストの前に `reset` する。長時間のテストはバックグラウンドで動かす。
   終わったらログを回収して `stop` する。`extend` は理由を説明してから使う

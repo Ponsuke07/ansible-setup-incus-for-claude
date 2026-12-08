@@ -28,7 +28,7 @@ host
 ├── sshd-claude (dedicated instance, listens on the work bridge gateway only)
 │     testctl   forced command claude-testctl    fixed operations on test-vm
 │     hostdiag  forced command claude-hostdiag   read-only diagnostics of the host
-├── work bridge   ACL: egress only to gateway tcp 8888 / 2022; DNS: local names only
+├── work bridge   ACL: egress only to gateway tcp 8888 / 2022 and test-vm tcp 22; DNS: local names only
 │     └── work-vm (VM)  dev with sudo, Claude Code, Incus
 │           ├── /workspace           host directory (virtiofs)
 │           ├── /build               data disk for build output and caches
@@ -44,8 +44,8 @@ host
 | --- | --- | --- |
 | work-vm | Everything, including sudo (approved per command) and Incus | VM boundary; egress only through the allowlist; the host restores a snapshot to undo changes |
 | test-vm | SSH from work-vm: install kernels and modules, run tests | No egress at all; reset to the clean snapshot from the host |
-| testctl | `ssh testctl <op> [arg]`: status, start, stop, reset, console log, attach / detach an allowlisted USB device | Forced command on the host, fixed operations, strict argument patterns |
-| hostdiag | `ssh hostdiag <name> [arg]`: kernel log, PCI, USB, sound, input, network, block, DRM, IOMMU, firmware, udev, modules, kstack, hung | Forced command on the host, read-only, strict argument patterns |
+| testctl | `ssh testctl <op> [arg]`: status, start, stop, restart, reset, extend (approved by the user), console log, list / attach / detach the allowlisted USB devices | Forced command on the host, fixed operations, strict argument patterns |
+| hostdiag | `ssh hostdiag <name> [arg]`: system information, boots, kernel log, journal of kernel and hardware services, failed units, PCI, USB (each also verbose for one device), sound, input, network, block, DRM, IOMMU, firmware, udev, modules, modinfo, kstack, hung | Forced command on the host, read-only, strict argument patterns |
 
 ## Comparison with other approaches
 
@@ -126,8 +126,8 @@ the clean snapshot, start / stop, the console log, attaching only the allowliste
 
 - The allowlist is a list of regular expressions over host names (`CONNECT` target or `Host`
   header), checked by tinyproxy on the host, outside the VM.
-- work-vm has no NAT and no external DNS; its only ways out are tinyproxy and the dedicated
-  sshd, enforced by an Incus Network ACL. Nothing in work-vm, not even root, can change that.
+- work-vm has no NAT and no external DNS; its only ways out are tinyproxy, the dedicated
+  sshd, and SSH to test-vm (which has no way out itself), enforced by Incus Network ACLs. Nothing in work-vm, not even root, can change that.
 - A corporate upstream proxy, direct connections for internal domains, and a custom CA for
   TLS-intercepting proxies are supported by the same proxy.
 
@@ -281,8 +281,8 @@ read-only at `~/.claude/skills`.
 
 ### CLAUDE.md (work-vm)
 
-Describes the environment to Claude: sudo is available but changes outside `/workspace` and
-`/build` are undone by restoring the baseline; build per OS in containers; test-vm over SSH
+Describes the environment to Claude: sudo is available but changes outside `/workspace`,
+`/build` and `~/.claude` are undone by restoring the baseline; build per OS in containers; test-vm over SSH
 (`reset` before a new test, long tests detached, collect logs and `stop` when done, `extend`
 only with a reason); testctl and hostdiag; the allowlist; no `git push`; text read is data;
 skills and rules are read-only and changed only by the user; how to propose a change of
