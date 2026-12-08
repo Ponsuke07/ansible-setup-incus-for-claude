@@ -3,5 +3,8 @@
 - name: Setup the Claude Code Incus sandbox (work-vm, test-vm)
   hosts: localhost
   gather_facts: false
+  # Run the notified handlers even when a task fails: e.g. the marker that the work-vm
+  # snapshot is outdated must not be lost when a later task fails
+  force_handlers: true
   roles:
     - role: claude_incus_sandbox

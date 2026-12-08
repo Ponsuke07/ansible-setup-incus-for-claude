@@ -47,6 +47,7 @@
           Acquire::http::Proxy "{{ _claude_incus_sandbox_proxy_url }}";
           Acquire::https::Proxy "{{ _claude_incus_sandbox_proxy_url }}";
       register: _claude_incus_sandbox_work_apt_proxy
+      notify: Mark the work-vm snapshot as outdated
 
     - name: Ensure ca-certificates is present before CA update
       ansible.builtin.apt:
@@ -72,6 +73,7 @@
           NO_PROXY="{{ _claude_incus_sandbox_no_proxy }}"
           no_proxy="{{ _claude_incus_sandbox_no_proxy }}"
       register: _claude_incus_sandbox_work_env_proxy
+      notify: Mark the work-vm snapshot as outdated
 
     - name: Install packages (build tools, Incus for build containers and VMs, SSH client, sandbox tools)
       ansible.builtin.apt:
@@ -106,6 +108,7 @@
           - ovmf
         state: present
         update_cache: true
+      notify: Mark the work-vm snapshot as outdated
 
     # Grow the root partition and file system to the size of the (possibly enlarged) disk.
     # Shell on purpose: growpart is made for growing the partition of a mounted root file
@@ -140,6 +143,7 @@
       args:
         executable: /bin/bash
       register: _claude_incus_sandbox_growfs
+      notify: Mark the work-vm snapshot as outdated
       changed_when: "'CHANGED' in _claude_incus_sandbox_growfs.stdout"
 
     # The repository follows claude_incus_sandbox_nodejs_major on every run (the key is
@@ -155,6 +159,7 @@
       environment:
         https_proxy: "{{ _claude_incus_sandbox_proxy_url }}"
         http_proxy: "{{ _claude_incus_sandbox_proxy_url }}"
+      notify: Mark the work-vm snapshot as outdated
 
     # Written by earlier versions of the playbook; apt refuses the same repository twice
     # with different keys
@@ -165,13 +170,17 @@
       loop:
         - /etc/apt/sources.list.d/nodesource.list
         - /etc/apt/keyrings/nodesource.gpg
+      notify: Mark the work-vm snapshot as outdated
 
-    # The version pattern also upgrades an installed nodejs of another major version
+    # The version pattern also replaces an installed nodejs of another major version, newer
+    # or older (allow_downgrade)
     - name: Install Node.js {{ claude_incus_sandbox_nodejs_major }}
       ansible.builtin.apt:
         name: "nodejs={{ claude_incus_sandbox_nodejs_major }}.*"
         state: present
+        allow_downgrade: true
         update_cache: true
+      notify: Mark the work-vm snapshot as outdated
 
     # SSH (e.g. git clone over SSH) reaches only the listed hosts, tunneled through tinyproxy
     - name: Route SSH to the listed hosts through tinyproxy
@@ -186,6 +195,7 @@
           {% endfor %}
       when: claude_incus_sandbox_ssh_via_proxy_hosts | length > 0
       register: _claude_incus_sandbox_work_ssh_proxy
+      notify: Mark the work-vm snapshot as outdated
 
     - name: Remove the SSH proxy configuration (no hosts)
       ansible.builtin.file:
@@ -193,6 +203,7 @@
         state: absent
       when: claude_incus_sandbox_ssh_via_proxy_hosts | length == 0
       register: _claude_incus_sandbox_work_ssh_proxy_absent
+      notify: Mark the work-vm snapshot as outdated
 
     - name: Ensure dev user exists
       ansible.builtin.import_tasks: _ensure_user.yml
@@ -256,7 +267,8 @@
     # UUID, nofail so that the VM still boots without it), grow the file system to the volume
     # size, and hand the mount point to dev. An existing file system is never reformatted.
     # When the fstab entry changes (e.g. new mount options) the disk is unmounted and mounted
-    # again, because options such as data= cannot be changed by a remount.
+    # again, because options such as data= cannot be changed by a remount. fstab is written
+    # only after the unmount, so that a failed unmount is retried by the next run.
     - name: Build data disk
       when: claude_incus_sandbox_work_data_size | string | length > 0
       vars:
@@ -318,6 +330,34 @@
             state: directory
             mode: "0755"
 
+        - name: Check whether the fstab entry of the build data disk changes
+          ansible.posix.mount:
+            path: "{{ claude_incus_sandbox_work_data_path }}"
+            src: "UUID={{ _claude_incus_sandbox_data_uuid.stdout }}"
+            fstype: ext4
+            opts: "{{ _claude_incus_sandbox_data_opts }}"
+            dump: "0"
+            passno: "2"
+            state: present
+          check_mode: true
+          register: _claude_incus_sandbox_data_fstab_check
+
+        # Not a handler: the disk must be mounted again with the new options right after
+        - name: Unmount the build data disk to apply the changed mount options  # noqa: no-handler
+          when: _claude_incus_sandbox_data_fstab_check is changed
+          block:
+            - name: Unmount the build data disk
+              ansible.posix.mount:
+                path: "{{ claude_incus_sandbox_work_data_path }}"
+                state: unmounted
+          rescue:
+            - name: Explain why the build data disk could not be unmounted
+              ansible.builtin.fail:
+                msg: >-
+                  Could not unmount {{ claude_incus_sandbox_work_data_path }} to apply the new
+                  mount options (in use?). Stop what uses it (or restart work-vm) and run the
+                  playbook again.
+
         - name: Put the build data disk into /etc/fstab
           ansible.posix.mount:
             path: "{{ claude_incus_sandbox_work_data_path }}"
@@ -328,26 +368,12 @@
             passno: "2"
             state: present
           register: _claude_incus_sandbox_data_fstab_entry
+          notify: Mark the work-vm snapshot as outdated
 
-        # Not a handler: the disk must be mounted again with the new options right after
-        - name: Unmount the build data disk to apply the changed mount options  # noqa: no-handler
+        - name: Reload systemd (mount units from /etc/fstab)  # noqa: no-handler
           when: _claude_incus_sandbox_data_fstab_entry is changed
-          block:
-            - name: Reload systemd (mount units from /etc/fstab)
-              ansible.builtin.systemd:
-                daemon_reload: true
-
-            - name: Unmount the build data disk
-              ansible.posix.mount:
-                path: "{{ claude_incus_sandbox_work_data_path }}"
-                state: unmounted
-          rescue:
-            - name: Explain why the build data disk could not be unmounted
-              ansible.builtin.fail:
-                msg: >-
-                  Could not unmount {{ claude_incus_sandbox_work_data_path }} to apply the new
-                  mount options (in use?). Restart work-vm, or stop the build and run the
-                  playbook again.
+          ansible.builtin.systemd:
+            daemon_reload: true
 
         - name: Mount the build data disk
           ansible.posix.mount:
@@ -377,39 +403,44 @@
     # Images come through tinyproxy (allowlist); the containers on incusbr0 reach the Internet
     # only through work-vm, i.e. through the same proxy and allowlist. The preseed creates
     # what is missing and sets the listed keys on what exists (other keys are kept, e.g. the
-    # addresses Incus chose for incusbr0). It is applied when it changes and on a new work-vm.
+    # addresses Incus chose for incusbr0). It is applied when it differs from the file of the
+    # last successful run and on a new work-vm; the file is written only after the preseed
+    # was applied, so that a failed run applies it again next time.
     - name: Initialize Incus in work-vm for the build containers
+      vars:
+        _claude_incus_sandbox_work_preseed_content: |
+          # Managed by Ansible: applied with "incus admin init --preseed"
+          config:
+            core.proxy_http: "{{ _claude_incus_sandbox_proxy_url }}"
+            core.proxy_https: "{{ _claude_incus_sandbox_proxy_url }}"
+          networks:
+            - name: incusbr0
+              type: bridge
+          storage_pools:
+            - name: default
+              driver: dir
+          profiles:
+            - name: default
+              devices:
+                root:
+                  type: disk
+                  path: /
+                  pool: default
+                eth0:
+                  type: nic
+                  name: eth0
+                  network: incusbr0
       block:
         - name: Wait for the Incus daemon (socket activation)
           ansible.builtin.command: incus admin waitready --timeout=300
           changed_when: false
 
-        - name: Write the Incus preseed of work-vm
+        - name: Check whether the Incus preseed of work-vm changes
           ansible.builtin.copy:
             dest: /etc/claude-sandbox-incus-preseed.yaml
             mode: "0644"
-            content: |
-              # Managed by Ansible: applied with "incus admin init --preseed"
-              config:
-                core.proxy_http: "{{ _claude_incus_sandbox_proxy_url }}"
-                core.proxy_https: "{{ _claude_incus_sandbox_proxy_url }}"
-              networks:
-                - name: incusbr0
-                  type: bridge
-              storage_pools:
-                - name: default
-                  driver: dir
-              profiles:
-                - name: default
-                  devices:
-                    root:
-                      type: disk
-                      path: /
-                      pool: default
-                    eth0:
-                      type: nic
-                      name: eth0
-                      network: incusbr0
+            content: "{{ _claude_incus_sandbox_work_preseed_content }}"
+          check_mode: true
           register: _claude_incus_sandbox_work_preseed
 
         - name: Check whether Incus in work-vm is initialized
@@ -419,10 +450,19 @@
           failed_when: false
 
         - name: Apply the Incus preseed of work-vm
-          ansible.builtin.shell: incus admin init --preseed < /etc/claude-sandbox-incus-preseed.yaml
+          ansible.builtin.command:
+            cmd: incus admin init --preseed
+            stdin: "{{ _claude_incus_sandbox_work_preseed_content }}"
           when: (_claude_incus_sandbox_work_preseed is changed) or (_claude_incus_sandbox_work_incus_pool.rc != 0)
           register: _claude_incus_sandbox_work_incus
           changed_when: true
+          notify: Mark the work-vm snapshot as outdated
+
+        - name: Record the applied Incus preseed of work-vm
+          ansible.builtin.copy:
+            dest: /etc/claude-sandbox-incus-preseed.yaml
+            mode: "0644"
+            content: "{{ _claude_incus_sandbox_work_preseed_content }}"
 
         # Restricted per-user projects for the members of the incus group
         - name: Enable the Incus user socket
@@ -557,6 +597,7 @@
             'http_proxy': _claude_incus_sandbox_proxy_url}
            | combine({'NODE_EXTRA_CA_CERTS': '/etc/ssl/certs/ca-certificates.crt'}
                      if claude_incus_sandbox_custom_ca_cert_src | length > 0 else {}) }}
+      notify: Mark the work-vm snapshot as outdated
 
     # Marks this VM as the work-vm of the sandbox (the Makefile of this repository checks it)
     - name: Mark work-vm

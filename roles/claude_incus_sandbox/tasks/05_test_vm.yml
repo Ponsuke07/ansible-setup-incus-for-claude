@@ -112,6 +112,7 @@
       {{ claude_incus_sandbox_test_vm }} {{ line.split()[:2] | join(' ') }}
       {% endfor %}
   register: _claude_incus_sandbox_work_known_hosts
+  notify: Mark the work-vm snapshot as outdated
 
 # Each key runs only its command; "restrict" turns off forwarding, TTY and the like.
 # The project is part of the forced command, so work-vm cannot pick another environment.
@@ -132,26 +133,25 @@
   loop_control:
     label: "{{ item.user }}"
 
+# Write the marker of the handler above before the snapshot task reads it
+- name: Run the notified handlers (work-vm snapshot marker)
+  ansible.builtin.meta: flush_handlers
+
+# A change of work-vm (packages, Node.js, Claude Code, fstab, proxy, SSH, Incus settings) must
+# be in the snapshot, or restoring it would revert the change. The tasks that make such
+# changes leave a marker on the host (handler "Mark the work-vm snapshot as outdated").
 - name: Create (or refresh) the clean-baseline snapshot of work-vm
   when: claude_incus_sandbox_work_snapshot | bool
   ansible.builtin.shell: |
     set -eo pipefail
     P="{{ claude_incus_sandbox_incus_project }}"
     VM="{{ claude_incus_sandbox_work_vm }}"
+    MARKER="{{ claude_incus_sandbox_state_dir }}/work-vm-snapshot-outdated"
     if incus --project "$P" snapshot list "$VM" -f csv | grep "^clean-baseline," >/dev/null; then
-      {# A changed /etc/fstab, proxy or SSH setting must be in the snapshot, or restoring it would revert them #}
-      {% if (claude_incus_sandbox_work_refresh_snapshot | bool)
-            or ((_claude_incus_sandbox_data_fstab_entry | default({})) is changed)
-            or (_claude_incus_sandbox_work_apt_proxy is changed)
-            or (_claude_incus_sandbox_work_env_proxy is changed)
-            or (_claude_incus_sandbox_work_ssh_proxy is changed)
-            or (_claude_incus_sandbox_work_ssh_proxy_absent is changed)
-            or (_claude_incus_sandbox_work_incus is changed)
-            or (_claude_incus_sandbox_work_known_hosts is changed) %}
+      if [ "{{ claude_incus_sandbox_work_refresh_snapshot | bool }}" != True ] && [ ! -e "$MARKER" ]; then
+        exit 0
+      fi
       incus --project "$P" snapshot delete "$VM" clean-baseline
-      {% else %}
-      exit 0
-      {% endif %}
     fi
     # The VM is running, so flush recent writes to disk before taking the snapshot
     incus --project "$P" exec "$VM" -- sync
@@ -161,3 +161,10 @@
     executable: /bin/bash
   register: _claude_incus_sandbox_snapshot
   changed_when: "'CHANGED' in _claude_incus_sandbox_snapshot.stdout"
+
+- name: Remove the marker of an outdated work-vm snapshot
+  when: claude_incus_sandbox_work_snapshot | bool
+  become: true
+  ansible.builtin.file:
+    path: "{{ claude_incus_sandbox_state_dir }}/work-vm-snapshot-outdated"
+    state: absent

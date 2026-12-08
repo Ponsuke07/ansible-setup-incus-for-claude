@@ -195,7 +195,7 @@ Set `claude_incus_sandbox_skills_src` to a host directory with reviewed skills (
 | --- | --- |
 | Restore work-vm to its initial state (undo everything done with sudo; `/workspace`, `~/.claude` and `/build` are kept) | `./scripts/restore-baseline.sh` (on the host) |
 | Open a shell in work-vm | `./scripts/work-vm-shell.sh` (as dev; `./scripts/work-vm-shell.sh root` for root) |
-| Recreate the work-vm snapshot (after changing work-vm) | `ansible-playbook -i inventory.yml site.yml -K -e claude_incus_sandbox_work_refresh_snapshot=true` |
+| Recreate the work-vm snapshot (after changing work-vm by hand; the playbook recreates it itself after its own changes) | `ansible-playbook -i inventory.yml site.yml -K -e claude_incus_sandbox_work_refresh_snapshot=true` |
 | Update Claude Code | `ansible-playbook -i inventory.yml site.yml -K -e claude_incus_sandbox_claude_code_update=true` |
 | Look at test-vm from the host | `incus --project claude-sandbox list`, `sudo env SSH_ORIGINAL_COMMAND=status /usr/local/sbin/claude-testctl claude-sandbox` |
 | Rebuild test-vm from scratch | `incus --project claude-sandbox delete --force test-vm`, then run the playbook |

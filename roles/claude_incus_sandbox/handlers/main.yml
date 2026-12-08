@@ -14,3 +14,16 @@
     state: restarted
     enabled: true
     daemon_reload: true
+
+# Tasks that change what the clean-baseline snapshot of work-vm holds (its root disk) notify
+# this handler. The marker lives on the host, and the play runs the handlers even when a task
+# fails (force_handlers in site.yml), so a failed run does not lose it; the snapshot task in
+# 05_test_vm.yml recreates the snapshot when the marker exists and then removes it.
+- name: Mark the work-vm snapshot as outdated
+  become: true
+  ansible.builtin.copy:
+    dest: "{{ claude_incus_sandbox_state_dir }}/work-vm-snapshot-outdated"
+    content: "The clean-baseline snapshot of work-vm is older than its configuration.\n"
+    owner: root
+    group: root
+    mode: "0644"

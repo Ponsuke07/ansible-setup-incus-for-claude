@@ -165,6 +165,10 @@ the clean snapshot, start / stop, the console log, attaching only the allowliste
   cannot create privileged containers or mount files of work-vm into them. Full control of
   Incus would equal root without the approval that sudo needs.
 - Snapshot `clean-baseline` after provisioning; `scripts/restore-baseline.sh` on the host restores it.
+  The playbook recreates it when one of its tasks changed work-vm (e.g. packages, Node.js,
+  Claude Code, fstab, proxy, Incus settings), or restoring it would revert the change. Such a
+  task leaves a marker in the state directory, through a handler that runs even when the play
+  fails later (`force_handlers`), so a failed run does not lose it.
 
 ### Egress (work bridge)
 
