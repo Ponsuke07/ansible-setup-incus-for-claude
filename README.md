@@ -8,6 +8,15 @@ An Ansible playbook that builds a sandbox for Claude Code on an Incus host, for 
 
 It combines a VM boundary, a domain allowlist on the host, read-only agent configuration and a disposable test VM with real devices. General-purpose agent sandboxes cover the first parts but not kernel and driver work; kernel test tools cover the last part but do not confine an agent. See [Comparison with other approaches](#comparison-with-other-approaches) below, and the design and its reasons in [docs/three-tier-design.md](docs/three-tier-design.md) ([日本語](docs/three-tier-design.ja.md)).
 
+## Documentation
+
+| Read it | When |
+| --- | --- |
+| This README | Setup, operations, variables and security model (reference) |
+| [docs/tutorial.md](docs/tutorial.md) ([日本語](docs/tutorial.ja.md)) | After the setup: a walkthrough of the usual work (builds, build containers and VMs, test-vm, hostdiag) |
+| [docs/three-tier-design.md](docs/three-tier-design.md) ([日本語](docs/three-tier-design.ja.md)) | To understand why the sandbox is built this way, and how it compares with other tools |
+| [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) | Only if your host still runs an environment created with commit `8655355` or older (claude-dev / build-vm layout). Most users can skip it |
+
 ## Architecture
 
 ```
@@ -165,6 +174,8 @@ ansible-playbook -i inventory.yml site.yml -K
 The playbook is idempotent. Run the same command again after changing the settings.
 
 ## Usage
+
+A walkthrough of the usual work (builds, build containers and VMs, test-vm, hostdiag) is in [docs/tutorial.md](docs/tutorial.md) ([日本語](docs/tutorial.ja.md)).
 
 ### Starting Claude Code
 
@@ -336,7 +347,7 @@ The host resolves and reaches the internal servers; work-vm does not resolve the
 ├── envs/example.yml              # example variables for one more environment
 ├── requirements.yml              # required Ansible collections
 ├── Makefile                      # tests (lint, syntax, integration)
-├── docs/                         # design and comparison with other tools, migration notes
+├── docs/                         # tutorial, design and comparison with other tools, migration notes
 ├── scripts/claude.sh             # start Claude Code in work-vm
 ├── scripts/work-vm-shell.sh      # shell in work-vm from the host (incus exec)
 ├── scripts/restore-baseline.sh   # restore work-vm to the clean-baseline snapshot (host)
