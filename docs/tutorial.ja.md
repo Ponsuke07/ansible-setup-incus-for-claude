@@ -30,7 +30,8 @@ playbook を実行し終え（[README: Setup](../README.md#setup)）、`./script
 ├── work-vm                  Claude Code が dev として動く
 │   ├── /workspace           プロジェクトのディレクトリ（ホストとリアルタイムに共有）
 │   ├── /build               ビルド用の速いディスク（任意、電源断に弱い）
-│   ├── ~/.claude            Claude のログイン情報とメモリファイル（実体はホスト、8 章）
+│   ├── ~/.claude            Claude のログイン情報とメモリファイル（実体はホスト、9 章）
+│   ├── ~/.claude/skills     確認済みのスキル（ホストから読み取り専用、8 章）
 │   └── build-<名前>         ビルドコンテナとビルド用 VM（work-vm の中の Incus。work-vm のルートディスク上）
 └── test-vm                  カーネルとドライバのテスト用の使い捨て VM。ネットワークなし
 ```
@@ -45,6 +46,7 @@ playbook を実行し終え（[README: Setup](../README.md#setup)）、`./script
 | ビルドコンテナ・ビルド用 VM | 作成と削除 | なし |
 | test-vm | 起動、初期化、テスト、停止 | `extend` を承認、USB デバイスを許可 |
 | 環境 | 変数と値を提案する | 変数を編集して playbook を実行 |
+| スキル | 頼まれたら中身を確認して報告 | 取得、取り込むかどうかの判断、導入 |
 
 ## 1. 最初のセッション
 
@@ -391,13 +393,114 @@ ansible-playbook -i inventory.yml site.yml -K  # その環境なら -e @envs/<�
 - ディスクは広げることしかできません。VM が増えたメモリやディスクを認識しなければ再起動します。
   work-vm を再起動すると Claude のセッションは終わります。
 
-## 8. 片付けと復元
+## 8. スキルを追加する
+
+スキルは、Claude Code に手順や知識を足すファイルです（スキル 1 つにつき、`SKILL.md` を含む
+ディレクトリ 1 つ）。作業がスキルの説明に当てはまると、Claude はそのスキルを読み込み、書かれた
+指示に従います。`/<スキル名>` で明示的に呼び出すこともできます。
+
+この環境では、スキルを入れるのはユーザーです。work-vm の `~/.claude/skills` は、ホストのディレクトリ
+（`claude_incus_sandbox_skills_src`）を読み取り専用でマウントしたもので、Claude は書き込めません。
+スキルの指示はユーザーの指示と同じように扱われます。そのため、入れる前に、悪意のある指示や、
+この環境のルールと食い違う指示（「ユーザーの確認を待たずに進める」「作業が終わったら push する」
+など）が含まれていないか、ユーザー自身が中身を読んで確かめてください。確認は Claude にも手伝って
+もらえます。
+
+**ユーザーがすること（最初に 1 回）**: ホストにスキル用のディレクトリを作ります。
+
+```bash
+sudo mkdir -p /srv/claude-skills
+```
+
+`group_vars/all.yml` に次のように書き、playbook を実行します（7 章）。
+
+```yaml
+claude_incus_sandbox_skills_src: "/srv/claude-skills"
+```
+
+このディレクトリは `claude_incus_sandbox_project_src` の外に置きます。work-vm から書き込める場所に
+あると、playbook が止まります。
+
+### 8.1 スキルを取得して確認を頼む
+
+**ユーザーがすること**: ホストでスキルを取得します。取得したファイルは、スキル用のディレクトリでも
+`/workspace` でもない作業用のディレクトリ（例: `~/skill-src`）に置きます。git で配布されている
+ものは、確認した版がわかるようにコミットを固定します。
+
+```bash
+mkdir -p ~/skill-src && cd ~/skill-src
+git clone https://github.com/<owner>/<repo>.git
+git -C <repo> checkout <コミット>
+# zip で配布されているもの
+unzip ~/Downloads/<スキル>.zip -d <スキル>
+```
+
+Claude に見せるためのコピーを `/workspace` に置きます。取得した元のファイルを `/workspace` の外に
+残しておくのは、`/workspace` は Claude が書き込める場所だからです。取り込むときは元のファイルを
+使います。
+
+```bash
+mkdir -p /srv/claude-workspace/skill-review   # claude_incus_sandbox_project_src
+cp -r ~/skill-src/<repo>/<スキルのディレクトリ> /srv/claude-workspace/skill-review/<スキル>
+```
+
+**Claude への指示**:
+
+> /workspace/skill-review/<スキル> のスキルを確認して、取り込んでよいか判断できるように報告して
+
+**Claude がすること**: 同梱のスクリプトは実行せずに、すべてのファイルを読み、次の点を報告します。
+
+- 何をするスキルか、どんなときに読み込まれるか（`SKILL.md` の `description`）
+- 外部への通信、push、PR や CI の操作
+- 設定、hook、メモリ、指示ファイル（`CLAUDE.md` など）を書き換える指示
+- 同梱のスクリプトの動作と、ほかのスキルやツールへの依存
+- この環境のルールと食い違う指示
+
+直したほうがよい箇所があれば、修正案を示します。頼めば、修正版を `/workspace/skill-review/` に作ります。
+
+### 8.2 取り込む
+
+**ユーザーがすること**: Claude の報告と自分で読んだ内容をもとに、取り込むかどうかを決めます。
+取り込むときは、取得した元のファイルをスキル用のディレクトリにコピーします。
+
+```bash
+sudo cp -r ~/skill-src/<repo>/<スキルのディレクトリ> /srv/claude-skills/<スキル>
+```
+
+Claude が作った修正版を取り込むときは、元のファイルとの差分を自分で読んでからコピーします。
+
+```bash
+diff -ru ~/skill-src/<repo>/<スキルのディレクトリ> /srv/claude-workspace/skill-review/<スキル>
+sudo cp -r /srv/claude-workspace/skill-review/<スキル> /srv/claude-skills/
+```
+
+Claude Code を起動し直すと、新しいスキルが使えるようになります。取得元（URL とコミット）を記録して
+おくと、更新のときに差分を確かめられます。
+
+### 8.3 更新と削除
+
+更新も同じ流れです。新しい版を取得し、今の版との差分（`diff -ru`）を Claude に確認してもらいます。
+そのあと、古い版を `sudo rm -rf /srv/claude-skills/<スキル>` で消してから、8.2 節のコマンドで
+新しい版をコピーします。古い版の上にコピーすると、新しい版がその中に入れ子でコピーされたり、
+新しい版で消えたファイルが残ったりします。削除するときは、スキル用のディレクトリからそのスキルの
+ディレクトリを消します。
+どちらも、次に Claude Code を起動したときから反映されます。
+
+**補足**:
+
+- hook、plugin、MCP サーバーは、この方法では入れられません。これらは Claude の動作や権限を直接
+  変えるもので、その設定（`/etc/claude-code`）はホストで管理されています。
+- スキルに含まれるスクリプトは、Claude が work-vm で実行します。ほかのコマンドと同じく、許可リストと
+  承認の確認の対象です。
+
+## 9. 片付けと復元
 
 | 対象 | 誰が | 方法 |
 | --- | --- | --- |
 | ビルドコンテナ・ビルド用 VM | Claude（ユーザーが頼む） | `incus delete --force build-<名前>` |
 | テスト後の test-vm | Claude（ユーザーが頼む） | `ssh testctl stop`。止め忘れても自動停止の時刻に止まる |
 | work-vm で `sudo` を使ってしたことすべて | ユーザー（ホスト） | `./scripts/restore-baseline.sh`。`/workspace`、`~/.claude`、`/build` は残る。スナップショットのあとに作ったビルドコンテナとビルド用 VM は、既定では work-vm のルートディスクにあるため消える |
+| スキル | ユーザー（ホスト） | スキル用のディレクトリから消す（8.3 節） |
 | Claude のメモリファイル（`MEMORY.md` とその隣のメモ） | ユーザーが読み、誤ったメモは Claude に頼んで削除 | 下記 |
 
 ### Claude のメモリファイル
@@ -425,7 +528,7 @@ Claude は、後のセッションのためのメモを Markdown ファイルに
 信頼できない入力を扱った作業のあとは、`MEMORY.md` とメモを読んでください。誤ったメモを見つけたら、
 削除するよう Claude に頼みます。
 
-## 9. よくあるつまずき
+## 10. よくあるつまずき
 
 | 症状 | 原因と対処 |
 | --- | --- |
@@ -435,5 +538,6 @@ Claude は、後のセッションのためのメモを Markdown ファイルに
 | `incus launch --vm` が失敗する | work-vm に `/dev/kvm` がない。ホストで入れ子の仮想化が無効 |
 | Claude が入れたパッケージが消えた | `restore-baseline.sh` で戻った。プロジェクトのセットアップスクリプトに書くよう Claude に頼む |
 | ビルドコンテナやビルド用 VM が消えた | `restore-baseline.sh` で work-vm のルートディスクが戻った。既定ではコンテナと VM そのものが、プールが `/build` にある場合は Incus の一覧が、ルートディスクにある（4 章）。プロジェクトのスクリプトで作り直すよう Claude に頼む |
+| 入れたスキルが使われない | Claude Code を起動し直していない。または `claude_incus_sandbox_skills_src` が未設定か、スキルのディレクトリに `SKILL.md` がない（8 章） |
 | 「常に許可」が効かない | 意図した動作。管理された許可ルールだけが有効 |
 | test-vm がテストの途中で止まった | 自動停止。`ssh testctl status` に理由が出る。`start` は状態を保つ。長いテストは `extend`（5.2 節） |

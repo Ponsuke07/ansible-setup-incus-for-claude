@@ -31,7 +31,8 @@ Host                         you review, commit, push; run the playbook and scri
 ├── work-vm                  Claude Code runs here as dev
 │   ├── /workspace           your project directories (shared with the host in real time)
 │   ├── /build               fast scratch disk for builds (optional, not crash-safe)
-│   ├── ~/.claude            Claude's login and memory files (stored on the host, section 8)
+│   ├── ~/.claude            Claude's login and memory files (stored on the host, section 9)
+│   ├── ~/.claude/skills     reviewed skills (read-only from the host, section 8)
 │   └── build-<name>         build containers and VMs (Incus inside work-vm, on its root disk)
 └── test-vm                  disposable VM for kernels and drivers, no network
 ```
@@ -46,6 +47,7 @@ Who does what:
 | Build containers and VMs | creates and deletes them | nothing |
 | test-vm | starts, resets, tests, stops it | approve `extend`; allow USB devices |
 | Environment | proposes a variable and value | edit the variables, run the playbook |
+| Skills | reviews a skill and reports when you ask | get it, decide, add it |
 
 ## 1. The first session
 
@@ -401,13 +403,112 @@ Then tell Claude to continue.
 - Disks can only grow. If a VM does not see more memory or disk, restart it; restarting work-vm
   ends the Claude session.
 
-## 8. Cleaning up and restoring
+## 8. Adding a skill
+
+A skill is a set of files that adds a procedure or knowledge to Claude Code (one directory with a
+`SKILL.md` per skill). When the work matches a skill's description, Claude loads the skill and
+follows its instructions. You can also invoke it explicitly with `/<skill name>`.
+
+In this environment you add the skills. `~/.claude/skills` in work-vm is a host directory
+(`claude_incus_sandbox_skills_src`) mounted read-only, and Claude cannot write to it. Claude treats
+the instructions in a skill like your own, so read a skill before you add it: look for malicious
+instructions and for instructions that contradict the rules of this environment ("go on without
+waiting for the user", "push when you are done"). Claude can help you review it.
+
+**Your part, once**: create a directory for skills on the host:
+
+```bash
+sudo mkdir -p /srv/claude-skills
+```
+
+set in `group_vars/all.yml`:
+
+```yaml
+claude_incus_sandbox_skills_src: "/srv/claude-skills"
+```
+
+and run the playbook (section 7). The directory must be outside
+`claude_incus_sandbox_project_src`; the playbook stops if work-vm can write to it.
+
+### 8.1 Get a skill and ask Claude to review it
+
+**Your part**: get the skill on the host, into a working directory that is neither the skills
+directory nor `/workspace`. For a skill distributed with git, pin the commit so you know which
+version you reviewed.
+
+```bash
+mkdir -p ~/skill-src && cd ~/skill-src
+git clone https://github.com/<owner>/<repo>.git
+git -C <repo> checkout <commit>
+# a skill distributed as a zip file
+unzip ~/Downloads/<skill>.zip -d <skill>
+```
+
+Put a copy in `/workspace` for Claude to read. Keep the original outside `/workspace`, because
+Claude can write there; you add the skill from the original.
+
+```bash
+mkdir -p /srv/claude-workspace/skill-review   # claude_incus_sandbox_project_src
+cp -r ~/skill-src/<repo>/<skill directory> /srv/claude-workspace/skill-review/<skill>
+```
+
+**You ask Claude**:
+
+> Review the skill in /workspace/skill-review/<skill> and report what I need to decide whether to add it.
+
+**Claude does**: reads all its files without running the bundled scripts, and reports:
+
+- what the skill does and when it is loaded (`description` in `SKILL.md`),
+- communication with external services, pushes, PR or CI operations,
+- instructions to change settings, hooks, memory or instruction files (such as `CLAUDE.md`),
+- what the bundled scripts do, and dependencies on other skills or tools,
+- instructions that contradict the rules of this environment.
+
+If something should be changed, Claude proposes the change. If you ask, it writes a changed copy
+in `/workspace/skill-review/`.
+
+### 8.2 Add it
+
+**Your part**: decide from Claude's report and your own reading whether to add the skill. To add
+it, copy the original files into the skills directory:
+
+```bash
+sudo cp -r ~/skill-src/<repo>/<skill directory> /srv/claude-skills/<skill>
+```
+
+To add a copy that Claude changed, read the difference from the original yourself first:
+
+```bash
+diff -ru ~/skill-src/<repo>/<skill directory> /srv/claude-workspace/skill-review/<skill>
+sudo cp -r /srv/claude-workspace/skill-review/<skill> /srv/claude-skills/
+```
+
+Start Claude Code again to use the new skill. Note where it came from (URL and commit) so you can
+check the difference when you update it.
+
+### 8.3 Update and remove
+
+Update a skill the same way: get the new version and have Claude review the difference from
+the current one (`diff -ru`). Then delete the old version (`sudo rm -rf /srv/claude-skills/<skill>`)
+and copy the new one with the commands of section 8.2: copying it over the old directory would
+nest it inside, or keep files that the new version removed. To remove a skill, delete its
+directory from the skills directory. Both take effect the next time you start Claude Code.
+
+**Notes**:
+
+- Hooks, plugins and MCP servers cannot be added this way. They change Claude's behavior and
+  permissions directly, and their settings (`/etc/claude-code`) are managed on the host.
+- Claude runs the scripts of a skill in work-vm, under the same allowlist and approval prompts
+  as other commands.
+
+## 9. Cleaning up and restoring
 
 | What | Who | How |
 | --- | --- | --- |
 | A build container or VM | Claude (ask it) | `incus delete --force build-<name>` |
 | test-vm after a test | Claude (ask it) | `ssh testctl stop`; it also stops at the deadline |
 | Everything done with `sudo` in work-vm | You, on the host | `./scripts/restore-baseline.sh`: keeps `/workspace`, `~/.claude`, `/build`; deletes the build containers and VMs created since the snapshot (by default they are on work-vm's root disk) |
+| A skill | You, on the host | delete its directory from the skills directory (section 8.3) |
 | Claude's memory files (`MEMORY.md` and the notes next to it) | You read them; Claude deletes wrong notes when you ask | see below |
 
 ### Claude's memory files
@@ -436,7 +537,7 @@ gets into the memory, Claude may behave unexpectedly, so check it with your own 
 read `MEMORY.md` and the notes, especially after work with untrusted input. When you find a wrong
 note, ask Claude to delete it.
 
-## 9. Common problems
+## 10. Common problems
 
 | Symptom | Cause and fix |
 | --- | --- |
@@ -446,5 +547,6 @@ note, ask Claude to delete it.
 | `incus launch --vm` fails | No `/dev/kvm` in work-vm: nested virtualization is off on the host |
 | A package Claude installed is gone | `restore-baseline.sh` reverted it: have Claude put it in the project's setup script |
 | Build containers or VMs are gone | `restore-baseline.sh` restored work-vm's root disk, which holds the containers and VMs by default, and only the list of them (the database of Incus) with the pool on `/build` (section 4): have Claude create them again from the project's script |
+| A skill you added is not used | Claude Code was not started again, `claude_incus_sandbox_skills_src` is not set, or the skill's directory has no `SKILL.md` (section 8) |
 | "Always allow" does not stick | On purpose: only the managed permission rules apply |
 | test-vm stopped in the middle of a test | Automatic stop: `ssh testctl status` shows the reason; `start` keeps the state, `extend` for long tests (section 5.2) |
