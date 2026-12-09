@@ -37,13 +37,22 @@
           host, then restart the VM).
         quiet: true
 
+    # Without the recommended packages (GUI, OpenGL drivers, etc.): apt fetches the packages
+    # one by one through the proxy, so their number sets the time of this step. The
+    # recommended packages that Incus needs to run VMs are listed explicitly.
     - name: Install Incus and QEMU
       ansible.builtin.apt:
         name:
           - incus
+          - incus-agent                 # agent of the VMs (incus exec, file push)
+          - dnsmasq-base                # DHCP / DNS of the Incus bridges
+          - apparmor                    # confinement of the instances
           - qemu-system-x86
+          - qemu-system-modules-spice   # the spice devices in the QEMU config of Incus
+          - qemu-utils                  # qemu-img for the VM images
           - ovmf
         state: present
+        install_recommends: false
         update_cache: true
         cache_valid_time: 3600
 
