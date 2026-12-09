@@ -211,6 +211,17 @@ The root disks can only grow (the playbook stops if a size is smaller than the c
 - **Not safe against power loss**: the defaults (`noatime,data=writeback,barrier=0,commit=60`, Incus `io.cache=unsafe`) trade safety for speed. Keep only data that can be regenerated there. For the usual crash-safe behavior, set `claude_incus_sandbox_work_data_mount_options: "defaults"` and `claude_incus_sandbox_work_data_io_cache: "none"`.
 - **Size**: it can only grow. Restart work-vm if it does not see a new or grown disk, and run the playbook again.
 - **Snapshots**: the volume is not part of the work-vm snapshots, so `make restore-baseline` keeps it. **Teardown deletes it.**
+- **Location on the host**: the volume is created in the pool `claude_incus_sandbox_work_data_pool` (default: the pool of the root disks). To put it in a host directory of your choice, for example on another disk, create a pool there before running the playbook and set the variable to it. The directory must be empty. With the `dir` driver, the volume is an image file under `<directory>/custom/<project>_<volume>/`. Teardown deletes the volume but keeps the pool.
+
+  ```bash
+  sudo mkdir -p /data/build-vm
+  incus storage create build-vm dir source=/data/build-vm
+  ```
+
+  ```yaml
+  claude_incus_sandbox_work_data_size: "300GiB"
+  claude_incus_sandbox_work_data_pool: "build-vm"
+  ```
 
 Teardown runs only when both `--tags teardown` and `-e claude_incus_sandbox_state=absent` are given (to prevent accidents).
 

@@ -238,11 +238,19 @@
         that:
           - _claude_incus_sandbox_pool_check.results | selectattr('rc', 'ne', 0) | list | length == 0
         fail_msg: >-
+          {% set _missing = _claude_incus_sandbox_pool_check.results | selectattr('rc', 'ne', 0) | map(attribute='item') | list %}
           Incus storage pool(s) not found:
-          {{ _claude_incus_sandbox_pool_check.results | selectattr('rc', 'ne', 0) | map(attribute='item') | join(', ') }}
+          {% if claude_incus_sandbox_storage_pool in _missing %}
+          "{{ claude_incus_sandbox_storage_pool }}" (claude_incus_sandbox_storage_pool, root disks of the VMs)
+          {% endif %}
+          {% if claude_incus_sandbox_work_data_size | string | length > 0
+                and claude_incus_sandbox_work_data_pool in _missing
+                and claude_incus_sandbox_work_data_pool != claude_incus_sandbox_storage_pool %}
+          "{{ claude_incus_sandbox_work_data_pool }}" (claude_incus_sandbox_work_data_pool, build data disk)
+          {% endif %}
           (existing: see "incus storage list"). Create it, e.g.
           "incus storage create <name> dir source=/data/incus" (the directory must exist and be empty),
-          or set claude_incus_sandbox_storage_pool to an existing pool.
+          or set the variable named above to an existing pool.
         quiet: true
 
     # Stop if the workspace mount source of an existing work-vm differs from project_src.
