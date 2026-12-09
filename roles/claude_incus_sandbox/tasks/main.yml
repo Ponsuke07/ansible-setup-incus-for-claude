@@ -113,6 +113,21 @@
           claude_incus_sandbox_work_data_io_cache must be none, writeback, or unsafe.
         quiet: true
 
+    - name: Check the location of the Incus storage pool in work-vm
+      when: claude_incus_sandbox_work_incus_pool_path | length > 0
+      ansible.builtin.assert:
+        that:
+          - claude_incus_sandbox_work_data_size | string | length > 0
+          - claude_incus_sandbox_work_incus_pool_path | dirname == claude_incus_sandbox_work_data_path.rstrip('/')
+          - claude_incus_sandbox_work_incus_pool_path | basename is match('^[A-Za-z0-9_-][A-Za-z0-9._-]*$')
+        fail_msg: >-
+          claude_incus_sandbox_work_incus_pool_path must be a directory directly in
+          claude_incus_sandbox_work_data_path on the build data disk, e.g.
+          {{ claude_incus_sandbox_work_data_path.rstrip('/') }}/incus, with a name of letters, digits,
+          ".", "_" and "-" (now: {{ claude_incus_sandbox_work_incus_pool_path }}), and
+          claude_incus_sandbox_work_data_size must be set.
+        quiet: true
+
     # These values are written into the tinyproxy configuration, ssh_config, the testctl
     # configuration and paths as they are
     - name: Check the proxy, test-vm and path settings

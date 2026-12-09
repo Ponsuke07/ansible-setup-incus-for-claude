@@ -89,6 +89,18 @@ ver=$(as_dev "claude --version" 2>/dev/null)
 dev_ok "dev can use sudo (Claude Code asks the user first)" "sudo -n true"
 
 section "3. work-vm: build containers in dev's restricted Incus project"
+POOL_PATH=$(get_var claude_incus_sandbox_work_incus_pool_path)
+if [ -n "$POOL_PATH" ]; then
+  src=$(inc exec "$WORK_VM" -- incus storage get default source 2>/dev/null)
+  [ "$src" = "$POOL_PATH" ] && pass "the storage pool of Incus in work-vm is in $POOL_PATH" \
+    || fail "the storage pool of Incus in work-vm is in '${src}' (expected $POOL_PATH)"
+  if as_dev "mv $POOL_PATH $POOL_PATH.moved" >/dev/null 2>&1; then
+    inc exec "$WORK_VM" -- mv "$POOL_PATH.moved" "$POOL_PATH"
+    fail "dev could rename the storage pool directory $POOL_PATH"
+  else
+    pass "dev cannot rename the storage pool directory $POOL_PATH"
+  fi
+fi
 if as_dev "incus launch -q images:ubuntu/24.04 it-build" >/dev/null 2>&1 || as_dev "incus info it-build" >/dev/null 2>&1; then
   pass "dev launched a build container (image through the proxy)"
   as_dev "incus start it-build" >/dev/null 2>&1

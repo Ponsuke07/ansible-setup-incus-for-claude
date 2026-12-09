@@ -34,7 +34,10 @@ claude_incus_sandbox_test_memory: "1GiB"
 claude_incus_sandbox_test_disk_size: "8GiB"
 # Build data disk: created, formatted and mounted in environment 1;
 # environment 2 (integration_env2.yml) runs without it
-claude_incus_sandbox_work_data_size: "1GiB"
+claude_incus_sandbox_work_data_size: "4GiB"
+# The storage pool of Incus in work-vm on the build data disk (environment 1): the build
+# container of check_sandbox.sh is created there, so the data disk holds its image as well
+claude_incus_sandbox_work_incus_pool_path: "/build/incus"
 
 # Snapshots on the dir storage pool are full copies of the VM disk; skip the baseline of
 # work-vm to save space (the clean snapshot of test-vm is always taken)

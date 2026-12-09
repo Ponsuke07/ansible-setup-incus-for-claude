@@ -63,6 +63,14 @@ claude_incus_sandbox_work_data_volume: "{{ claude_incus_sandbox_work_vm }}-data"
 claude_incus_sandbox_work_data_mount_options: "noatime,data=writeback,barrier=0,commit=60"
 claude_incus_sandbox_work_data_io_cache: "unsafe"
 
+# Directory in work-vm for the storage pool "default" of Incus in work-vm (the disks of the
+# build containers and VMs). Empty (default): /var/lib/incus on the root disk of work-vm.
+# A directory directly in claude_incus_sandbox_work_data_path (e.g. "/build/incus"; needs
+# the build data disk) keeps them out of the root disk and its snapshots, so the root disk
+# stays small. The pool cannot move once it exists: the playbook stops if it is somewhere
+# else (see README).
+claude_incus_sandbox_work_incus_pool_path: ""
+
 # Take the clean-baseline snapshot of work-vm (make restore-baseline uses it)
 claude_incus_sandbox_work_snapshot: true
 # If true, recreate the clean-baseline snapshot of work-vm (use after changing work-vm)
