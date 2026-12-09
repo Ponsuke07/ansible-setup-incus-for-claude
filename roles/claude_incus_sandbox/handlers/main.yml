@@ -1,7 +1,7 @@
 ---
 - name: Restart tinyproxy
   become: true
-  ansible.builtin.systemd:
+  ansible.builtin.systemd_service:
     name: "{{ claude_incus_sandbox_tinyproxy_service }}"
     state: restarted
     enabled: true
@@ -9,7 +9,7 @@
 
 - name: Restart the dedicated sshd
   become: true
-  ansible.builtin.systemd:
+  ansible.builtin.systemd_service:
     name: "{{ claude_incus_sandbox_sshd_service }}"
     state: restarted
     enabled: true

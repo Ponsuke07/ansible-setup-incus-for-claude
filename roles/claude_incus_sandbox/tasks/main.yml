@@ -113,6 +113,21 @@
           claude_incus_sandbox_work_data_io_cache must be none, writeback, or unsafe.
         quiet: true
 
+    - name: Check the location of the Incus storage pool in work-vm
+      when: claude_incus_sandbox_work_incus_pool_path | length > 0
+      ansible.builtin.assert:
+        that:
+          - claude_incus_sandbox_work_data_size | string | length > 0
+          - claude_incus_sandbox_work_incus_pool_path | dirname == claude_incus_sandbox_work_data_path.rstrip('/')
+          - claude_incus_sandbox_work_incus_pool_path | basename is match('^[A-Za-z0-9_-][A-Za-z0-9._-]*$')
+        fail_msg: >-
+          claude_incus_sandbox_work_incus_pool_path must be a directory directly in
+          claude_incus_sandbox_work_data_path on the build data disk, e.g.
+          {{ claude_incus_sandbox_work_data_path.rstrip('/') }}/incus, with a name of letters, digits,
+          ".", "_" and "-" (now: {{ claude_incus_sandbox_work_incus_pool_path }}), and
+          claude_incus_sandbox_work_data_size must be set.
+        quiet: true
+
     # These values are written into the tinyproxy configuration, ssh_config, the testctl
     # configuration and paths as they are
     - name: Check the proxy, test-vm and path settings
@@ -238,11 +253,19 @@
         that:
           - _claude_incus_sandbox_pool_check.results | selectattr('rc', 'ne', 0) | list | length == 0
         fail_msg: >-
+          {% set _missing = _claude_incus_sandbox_pool_check.results | selectattr('rc', 'ne', 0) | map(attribute='item') | list %}
           Incus storage pool(s) not found:
-          {{ _claude_incus_sandbox_pool_check.results | selectattr('rc', 'ne', 0) | map(attribute='item') | join(', ') }}
+          {% if claude_incus_sandbox_storage_pool in _missing %}
+          "{{ claude_incus_sandbox_storage_pool }}" (claude_incus_sandbox_storage_pool, root disks of the VMs)
+          {% endif %}
+          {% if claude_incus_sandbox_work_data_size | string | length > 0
+                and claude_incus_sandbox_work_data_pool in _missing
+                and claude_incus_sandbox_work_data_pool != claude_incus_sandbox_storage_pool %}
+          "{{ claude_incus_sandbox_work_data_pool }}" (claude_incus_sandbox_work_data_pool, build data disk)
+          {% endif %}
           (existing: see "incus storage list"). Create it, e.g.
           "incus storage create <name> dir source=/data/incus" (the directory must exist and be empty),
-          or set claude_incus_sandbox_storage_pool to an existing pool.
+          or set the variable named above to an existing pool.
         quiet: true
 
     # Stop if the workspace mount source of an existing work-vm differs from project_src.

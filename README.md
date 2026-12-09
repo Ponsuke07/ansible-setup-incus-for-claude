@@ -91,12 +91,14 @@ Run these steps as the user who will run the playbook (a regular user with `sudo
 
    Add the `export` line to `~/.bashrc` for later shells. For a TLS-intercepting proxy, also install its CA certificate (`sudo cp corp-root-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates`) and set `claude_incus_sandbox_custom_ca_cert_src`.
 
-2. **Packages**: Incus, QEMU and UEFI firmware (work-vm and test-vm are VMs; without QEMU, Incus can only create containers), git, and venv for Ansible.
+2. **Packages**: Incus, QEMU and UEFI firmware (work-vm and test-vm are VMs; without QEMU, Incus can only create containers), virtiofsd, git, and venv for Ansible.
 
    ```bash
    sudo apt update
-   sudo apt install -y incus qemu-system-x86 ovmf git python3-venv
+   sudo apt install -y incus qemu-system-x86 ovmf virtiofsd git python3-venv
    ```
+
+   virtiofsd shares the host directories with work-vm (`/workspace`, `/etc/claude-code`, `~/.claude`). Without it, Incus 6.0 falls back to 9p, and the agent of work-vm does not start (`9pnet_virtio: no channels available for device config` on its console): the playbook stops while waiting for work-vm.
 
    Ubuntu 24.04 ships Incus 6.0 LTS (universe); the integration test uses it.
 
@@ -219,12 +221,37 @@ The root disks can only grow (the playbook stops if a size is smaller than the c
 
 ### Build data disk (`/build`)
 
-`/workspace` is a folder shared with the host (virtiofs), which is very slow for builds that handle many small files, such as bitbake (Yocto / Isar). When `claude_incus_sandbox_work_data_size` is set, the playbook creates a block volume for work-vm (`<work-vm>-data`), formats it with ext4, and mounts it at `/build` (`claude_incus_sandbox_work_data_path`), owned by dev.
+`/workspace` is a folder shared with the host (virtiofs), which is very slow for builds that handle many small files, such as bitbake (Yocto / Isar). When `claude_incus_sandbox_work_data_size` is set, the playbook creates a block volume for work-vm (`<work-vm>-data`), formats it with ext4, and mounts it at `/build` (`claude_incus_sandbox_work_data_path`). `/build` belongs to root and the group dev with mode `1775` (like `/tmp`): dev creates its files and directories there, but cannot rename or delete those of root (`lost+found`, the storage pool of Incus below).
 
 - **Not safe against power loss**: the defaults (`noatime,data=writeback,barrier=0,commit=60`, Incus `io.cache=unsafe`) trade safety for speed. Keep only data that can be regenerated there. For the usual crash-safe behavior, set `claude_incus_sandbox_work_data_mount_options: "defaults"` and `claude_incus_sandbox_work_data_io_cache: "none"`.
 - **Size**: it can only grow. Restart work-vm if it does not see a new or grown disk, and run the playbook again.
-- **Build containers and VMs are not on it**: the Incus inside work-vm keeps them in a `dir` pool on work-vm's root disk. A build VM's disk takes space from `claude_incus_sandbox_work_disk_size`, and `scripts/restore-baseline.sh` deletes the containers and VMs created after the snapshot, with the build output inside them.
+- **Build containers and VMs**: by default, the Incus inside work-vm keeps them in a `dir` pool on work-vm's root disk. A build VM's disk then takes space from `claude_incus_sandbox_work_disk_size`, and `scripts/restore-baseline.sh` deletes the containers and VMs created after the snapshot, with the build output inside them. To keep them on `/build`, see [below](#build-containers-and-vms-on-build).
 - **Snapshots**: the volume is not part of the work-vm snapshots, so `scripts/restore-baseline.sh` keeps it. **Teardown deletes it.**
+- **Location on the host**: the volume is created in the pool `claude_incus_sandbox_work_data_pool` (default: the pool of the root disks). To put it in a host directory of your choice, for example on another disk, create a pool there before running the playbook and set the variable to it. The directory must be empty. With the `dir` driver, the volume is an image file under `<directory>/custom/<project>_<volume>/`. Teardown deletes the volume but keeps the pool.
+
+  ```bash
+  sudo mkdir -p /data/build-vm
+  incus storage create build-vm dir source=/data/build-vm
+  ```
+
+  ```yaml
+  claude_incus_sandbox_work_data_size: "300GiB"
+  claude_incus_sandbox_work_data_pool: "build-vm"
+  ```
+
+#### Build containers and VMs on `/build`
+
+Incus in work-vm keeps the disks of the build containers and VMs in its storage pool `default`, by default in `/var/lib/incus` on the root disk of work-vm. They can be large (e.g. a VM for Isar builds), and they would make the root disk and its snapshots grow. To keep them on the build data disk instead, set:
+
+```yaml
+claude_incus_sandbox_work_data_size: "300GiB"           # holds the containers and VMs as well
+claude_incus_sandbox_work_incus_pool_path: "/build/incus"
+```
+
+- The directory must be directly in `/build` (`claude_incus_sandbox_work_data_path`), and needs the build data disk. The playbook creates it as root (it must be empty or not exist, and must not be a symbolic link), creates the pool there, and makes Incus in work-vm start only after the file system is mounted. If the build data disk is missing, Incus in work-vm does not start.
+- Size `claude_incus_sandbox_work_data_size` for the containers and VMs as well. Disk images in a `dir` pool are sparse, so the host uses only what is written; space freed inside work-vm returns to the host only after `fstrim` (`sudo fstrim -v /build` in work-vm).
+- `scripts/restore-baseline.sh` keeps the disks on `/build`, but the database of Incus is on the root disk: instances created after the snapshot disappear from `incus list`, and their files remain in the pool directory. Delete them there, or import them again with `incus admin recover` (as root in work-vm).
+- The pool cannot move, also not back to `/var/lib/incus` by emptying the variable. If work-vm already has the pool `default` elsewhere, the playbook stops. To move it, as root in work-vm (`./scripts/work-vm-shell.sh root`): delete all instances (`incus list --all-projects`), the images and custom volumes on the pool (`incus storage volume list default --all-projects`), the per-user projects (`incus project list`; they are created again on first use) and the root device of the default profile (`incus profile device remove default root`), then `incus storage delete default`, and run the playbook again.
 
 Teardown runs only when both `--tags teardown` and `-e claude_incus_sandbox_state=absent` are given (to prevent accidents).
 
@@ -284,6 +311,7 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_skills_src` | `""` | Reviewed skills, mounted read-only at `~/.claude/skills`. Outside the workspace |
 | `claude_incus_sandbox_work_cpu` / `_memory` / `_disk_size` | none (**required**) | Resources of work-vm (e.g. `8` / `16GiB` / `100GiB`). The disk can only grow |
 | `claude_incus_sandbox_work_data_size` | `""` (none) | Build data disk at `/build` (see above); `_data_path`, `_data_pool`, `_data_volume`, `_data_mount_options`, `_data_io_cache` |
+| `claude_incus_sandbox_work_incus_pool_path` | `""` (`/var/lib/incus`) | Directory of the storage pool of Incus in work-vm, directly in `/build`, e.g. `/build/incus` (see above) |
 | `claude_incus_sandbox_work_extra_config` / `claude_incus_sandbox_test_extra_config` | `{}` | Extra Incus config keys of work-vm / test-vm |
 | `claude_incus_sandbox_image_alias` | `ubuntu/24.04` | Image of work-vm (and of test-vm unless set below) |
 | `claude_incus_sandbox_test_cpu` / `_memory` / `_disk_size` | `2` / `2GiB` / `20GiB` | Resources of test-vm |

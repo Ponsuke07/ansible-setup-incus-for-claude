@@ -392,13 +392,94 @@
             fstype: ext4
             resizefs: true
 
-        - name: Hand the build data disk to dev
+        # Like /tmp, but only for dev: dev creates files and directories in it and renames
+        # or deletes its own, but not those of root (lost+found, the storage pool of Incus),
+        # which it could otherwise replace with a symbolic link
+        - name: Let dev use the build data disk
           ansible.builtin.file:
             path: "{{ claude_incus_sandbox_work_data_path }}"
             state: directory
-            owner: dev
+            owner: root
             group: dev
-            mode: "0755"
+            mode: "1775"
+
+    # The pool cannot move, also not back to /var/lib/incus when the variable is emptied.
+    # Checked before the drop-ins, so that a failed check leaves no mount dependency behind.
+    # A new pool on the build data disk gets an empty directory of root.
+    - name: Check the location of the storage pool of Incus in work-vm
+      ansible.builtin.shell: |
+        set -eo pipefail
+        POOL_PATH="{{ claude_incus_sandbox_work_incus_pool_path }}"
+        if [ -n "$POOL_PATH" ] && { [ -e "$POOL_PATH" ] || [ -L "$POOL_PATH" ]; }; then
+          if [ -L "$POOL_PATH" ] || [ ! -d "$POOL_PATH" ] || [ "$(stat -c %U "$POOL_PATH")" != root ]; then
+            echo "$POOL_PATH must be a directory owned by root, not a symbolic link." >&2
+            exit 1
+          fi
+        fi
+        # The daemon may still be starting (socket activation)
+        incus admin waitready --timeout=300
+        if incus storage show default >/dev/null 2>&1; then
+          CUR=$(incus storage get default source)
+          if [ -n "$POOL_PATH" ]; then
+            [ "$CUR" = "$POOL_PATH" ] && exit 0
+          else
+            case "$CUR" in /var/lib/incus/*) exit 0 ;; esac
+          fi
+          echo "The storage pool default of Incus in work-vm is in $CUR, not in ${POOL_PATH:-/var/lib/incus}" >&2
+          echo "(claude_incus_sandbox_work_incus_pool_path). A pool cannot move: delete the" >&2
+          echo "instances, custom volumes and images on it and the pool, then run the playbook" >&2
+          echo "again (see the README), or set claude_incus_sandbox_work_incus_pool_path to $CUR." >&2
+          exit 1
+        fi
+        [ -n "$POOL_PATH" ] || exit 0
+        if [ -d "$POOL_PATH" ] && [ -n "$(ls -A "$POOL_PATH")" ]; then
+          echo "$POOL_PATH is not empty; the storage pool of Incus needs an empty directory." >&2
+          echo "If it holds the pool of an earlier work-vm, see the README (incus admin recover)." >&2
+          exit 1
+        fi
+        if [ ! -d "$POOL_PATH" ]; then
+          mkdir -m 0711 "$POOL_PATH"
+          echo CHANGED
+        fi
+      args:
+        executable: /bin/bash
+      register: _claude_incus_sandbox_work_pool_dir
+      changed_when: "'CHANGED' in _claude_incus_sandbox_work_pool_dir.stdout"
+
+    # With the storage pool on another file system (e.g. the build data disk), Incus must
+    # not start before it is mounted: it would not find the pool (or write below the mount
+    # point). If the disk is missing, Incus does not start; the rest of work-vm still works.
+    - name: Create the drop-in directories of the Incus units
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ item }}.d"
+        state: directory
+        mode: "0755"
+      loop: "{{ ['incus.service', 'incus-startup.service']
+                if claude_incus_sandbox_work_incus_pool_path | length > 0 else [] }}"
+
+    - name: Start Incus in work-vm only after the file system of its storage pool is mounted
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item }}.d/claude-sandbox-pool.conf"
+        mode: "0644"
+        content: |
+          [Unit]
+          RequiresMountsFor={{ claude_incus_sandbox_work_incus_pool_path }}
+      loop: "{{ ['incus.service', 'incus-startup.service']
+                if claude_incus_sandbox_work_incus_pool_path | length > 0 else [] }}"
+      register: _claude_incus_sandbox_work_incus_dropin
+
+    - name: Remove the mount dependency of Incus when its pool is on the root disk
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ item }}.d/claude-sandbox-pool.conf"
+        state: absent
+      loop: "{{ ['incus.service', 'incus-startup.service']
+                if claude_incus_sandbox_work_incus_pool_path | length == 0 else [] }}"
+      register: _claude_incus_sandbox_work_incus_dropin_rm
+
+    - name: Reload systemd after changing the Incus unit drop-ins  # noqa: no-handler
+      when: _claude_incus_sandbox_work_incus_dropin is changed or _claude_incus_sandbox_work_incus_dropin_rm is changed
+      ansible.builtin.systemd_service:
+        daemon_reload: true
 
     # Images come through tinyproxy (allowlist); the containers on incusbr0 reach the Internet
     # only through work-vm, i.e. through the same proxy and allowlist. The preseed creates
@@ -406,7 +487,7 @@
     # addresses Incus chose for incusbr0). It is applied when it differs from the file of the
     # last successful run and on a new work-vm; the file is written only after the preseed
     # was applied, so that a failed run applies it again next time.
-    - name: Initialize Incus in work-vm for the build containers
+    - name: Initialize Incus in work-vm for the build containers  # noqa: jinja[spacing]
       vars:
         _claude_incus_sandbox_work_preseed_content: |
           # Managed by Ansible: applied with "incus admin init --preseed"
@@ -419,6 +500,12 @@
           storage_pools:
             - name: default
               driver: dir
+              {%- if claude_incus_sandbox_work_incus_pool_path | length > 0 %}
+
+              config:
+                source: {{ claude_incus_sandbox_work_incus_pool_path | to_json }}
+              {%- endif %}
+
           profiles:
             - name: default
               devices:

@@ -37,6 +37,7 @@ claude_incus_sandbox_work_disk_size: "40GiB"
 
 # Optional per-environment settings
 # claude_incus_sandbox_work_data_size: "200GiB"        # fast ext4 build disk at /build
+# claude_incus_sandbox_work_data_pool: "build-vm"      # pool of /build (default: claude_incus_sandbox_storage_pool)
 # claude_incus_sandbox_test_usb_devices:               # USB devices test-vm may get
 #   - {vid: "1234", pid: "abcd", name: "USB headset"}
 # Outbound allowlist of this work-vm. It replaces the whole list (role default or

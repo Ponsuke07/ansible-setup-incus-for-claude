@@ -54,7 +54,7 @@
             key: "{{ _claude_incus_sandbox_work_key.public_key }} {{ _claude_incus_sandbox_work_key.comment }}"
 
         - name: Ensure the SSH server of test-vm is enabled
-          ansible.builtin.systemd:
+          ansible.builtin.systemd_service:
             name: ssh
             state: started
             enabled: true

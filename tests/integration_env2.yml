@@ -17,4 +17,5 @@ claude_incus_sandbox_acl_name: "claude-sandbox-acl-it2"
 
 # No build data disk and no skills in this environment (environment 1 has them)
 claude_incus_sandbox_work_data_size: ""
+claude_incus_sandbox_work_incus_pool_path: ""
 claude_incus_sandbox_skills_src: ""
