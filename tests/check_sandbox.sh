@@ -29,7 +29,9 @@ SSHD_PORT=2022
 WORK_VM=work-vm
 TEST_VM=test-vm
 PROXY="http://$WORK_GW:$PORT"
-ALLOWED_URL="http://archive.ubuntu.com/ubuntu/"
+# A file, not a directory: some servers behind archive.ubuntu.com answer a directory
+# listing with 403, which looks like a refusal of tinyproxy
+ALLOWED_URL="http://archive.ubuntu.com/ubuntu/dists/noble/Release"
 DENIED_URL="https://example.com/"
 
 fails=0
