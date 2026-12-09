@@ -1,8 +1,9 @@
 ---
-# Prepare of the integration test scenarios: make this VM (work-vm of the outer sandbox,
-# which plays the host) ready to run the playbook. Every step is idempotent; make
-# integration runs it on every run (molecule prepare --force).
-- name: Prepare work-vm for the integration test
+# Prepare of the integration test scenarios: make this VM (the build VM of the integration
+# test, created by tests/integration_vm.sh, which plays the host) ready to run the
+# playbook. Every step is idempotent; make integration runs it on every run (molecule
+# prepare --force).
+- name: Prepare the build VM for the integration test
   hosts: localhost
   gather_facts: false
   tasks:
@@ -10,17 +11,18 @@
       ansible.builtin.import_tasks: tasks/load_vars.yml
 
     # The test changes the settings of the machine it runs on (tinyproxy, sshd, firewall)
-    - name: Check that this is work-vm (marker deployed by the playbook)
+    - name: Check that this is the build VM of the integration test (marker of tests/integration_vm.sh)
       ansible.builtin.stat:
-        path: /etc/claude-sandbox-work-vm
+        path: /etc/claude-sandbox-integration-vm
       register: _it_marker
 
-    - name: Refuse to run outside work-vm
+    - name: Refuse to run outside the build VM of the integration test
       ansible.builtin.assert:
         that: _it_marker.stat.exists
         fail_msg: >-
-          The integration test can only run inside work-vm. It changes the settings of the
-          machine it runs on (tinyproxy, sshd, firewall, etc.), so it must not run on the host.
+          The integration test can only run inside its build VM (make integration-vm in
+          work-vm creates it). It changes the settings of the machine it runs on (tinyproxy,
+          sshd, firewall, etc.), so it must not run in work-vm or on the host.
         quiet: true
 
     - name: Check for /dev/kvm

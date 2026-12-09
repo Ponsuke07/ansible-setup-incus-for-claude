@@ -103,7 +103,7 @@ Existing open-source tools each cover part of this.
 - **libvirt / virt-manager, Vagrant, Multipass, Lima** give a VM boundary, but the egress
   allowlist, the read-only configuration, the snapshots and the narrow host operations have
   to be built by hand. This playbook is that glue, written once and tested
-  (`make integration`).
+  (`make integration-vm`).
 
 ### Why Incus
 
@@ -291,8 +291,12 @@ the environment (the variables Claude may ask for, with the values the playbook 
 ## Tests
 
 - `make lint` / `make syntax`: yamllint, ansible-lint, template syntax, playbook syntax.
-- `make integration` runs nested inside work-vm (it needs sudo and nested virtualization),
-  with Molecule scenarios (`molecule/`, delegated driver: the playbook creates the instances):
+- `make integration-vm` (in work-vm, no sudo) creates a disposable build VM per Ubuntu
+  release (24.04 and 26.04 by default) and runs `make integration` in it as root: the test
+  changes the machine it runs on (tinyproxy, sshd, firewall, Incus), so it runs neither in
+  work-vm nor on the host (`make integration` refuses to run outside such a VM; it needs
+  nested virtualization). It uses Molecule scenarios (`molecule/`, delegated driver: the
+  playbook creates the instances):
   it builds an environment (converge), runs the playbook again and checks that nothing
   changed (idempotence), then checks the isolation (verify, `tests/check_sandbox.sh`): egress
   of work-vm and of a build container, read-only Claude configuration, testctl (reset,

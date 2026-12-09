@@ -108,7 +108,7 @@ Claude が work-vm と test-vm の中で用意します。
 
 - **libvirt / virt-manager、Vagrant、Multipass、Lima** で VM の境界は得られますが、外部への通信の許可リスト、
   読み取り専用の設定、スナップショット、ホストへの限られた操作は、自分で組み立てる必要があります。
-- この playbook は、その組み立てを一度書いてテストしたもの（`make integration`）です。
+- この playbook は、その組み立てを一度書いてテストしたもの（`make integration-vm`）です。
 
 ### Incus を使う理由
 
@@ -333,7 +333,10 @@ Claude に環境を説明し、次のことを書きます。
 ## テスト
 
 - `make lint` / `make syntax`：yamllint、ansible-lint、テンプレートの構文、playbook の構文を確認します。
-- `make integration` は、work-vm の中で入れ子にして実行します（sudo と入れ子の仮想化が必要です）。
+- `make integration-vm`（work-vm で実行、sudo は不要）は、Ubuntu のリリースごと（既定は 24.04 と 26.04）に
+  使い捨てのビルド VM を作り、その中で `make integration` を root で実行します。テストは実行したマシンの
+  設定（tinyproxy、sshd、ファイアウォール、Incus）を変えるので、work-vm でもホストでも実行しません
+  （`make integration` はそのような VM の外では動きません。入れ子の仮想化が必要です）。
   Molecule のシナリオ（`molecule/`、delegated ドライバ。インスタンスは playbook が作ります）で次を行います。
   - 環境を 1 つ作り（converge）、playbook をもう一度実行して何も変わらないことを確認します（idempotence）。
   - 隔離を確認します（verify、`tests/check_sandbox.sh`）。work-vm とビルドコンテナの外部への通信、Claude の設定が

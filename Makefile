@@ -1,28 +1,32 @@
 # ------------------------------------------------------------------------------
 # Makefile for testing the Ansible playbook inside a VM of the sandbox
 #
-# Run it in work-vm (make <target...>; the steps that need root use sudo, which Claude Code
-# asks the user to approve).
+# Run it in work-vm (make <target...>). make integration-vm needs no sudo.
 #
 #   make help         : list targets
 #   make build        : lint + syntax check
 #   make lint         : yamllint + ansible-lint + template syntax check
 #   make syntax       : ansible-playbook --syntax-check
-#   make integration  : with Molecule (molecule/): prepare the VM (Incus), build one
-#                       environment with the playbook (two with IT_ENVS=2), check
-#                       idempotence and the isolation (tests/check_sandbox.sh)
-#   make integration-teardown : delete the integration test environment with teardown
+#   make integration-vm : the integration test in disposable build VMs, one per Ubuntu
+#                       release in IT_VM_RELEASES (default: 24.04 26.04; make -j2 runs them
+#                       side by side): tests/integration_vm.sh creates the VM, runs make
+#                       integration in it, copies the logs and deletes the VM
+#   make integration  : (inside such a build VM only) with Molecule (molecule/): prepare
+#                       the VM (Incus), build one environment with the playbook (two with
+#                       IT_ENVS=2), check idempotence and the isolation (tests/check_sandbox.sh)
+#   make integration-teardown : (inside the build VM) delete the integration test environment
 #   make clean        : delete the work directory (/var/tmp/ansible-test)
 #
 # Notes:
 #   - Accesses external networks such as pip, Ansible Galaxy, apt, and the Incus image
 #     server: these domains must be in the allowlist of the outer environment (see README.md).
+#   - The integration test changes the settings of the machine it runs on (Incus, tinyproxy,
+#     sshd, firewall, etc.), so make integration runs only in a build VM made for it
+#     (marker /etc/claude-sandbox-integration-vm, set by tests/integration_vm.sh), never in
+#     work-vm or on the host.
 #   - The root steps need the environment kept with "sudo -E". On Ubuntu 26.04, sudo is
-#     sudo-rs, which ignores -E: run with SUDO="sudo.ws -n" (the classic sudo).
-#   - The integration test changes the state of the VM itself (Incus, tinyproxy, sshd,
-#     firewall, etc.). Afterwards, run scripts/restore-baseline.sh on the host to revert it.
-#   - Integration test targets can only run inside work-vm. The integration test changes the
-#     settings of the machine it runs on, so never run it on the host.
+#     sudo-rs, which ignores -E: run with SUDO="sudo.ws -n" (the classic sudo;
+#     tests/integration_vm.sh does this by itself).
 #   - The integration test overrides the Incus project, storage pool, and workspace with
 #     dedicated values in tests/integration_vars.yml (production values in group_vars/all.yml
 #     are not used). molecule/*/molecule.yml selects the variable files of each scenario.
@@ -99,8 +103,8 @@ ROOT  = $(SUDO) -E env "PATH=$(PATH)" "HOME=/root" "ANSIBLE_HOME=$(WORK_DIR)/ans
 	"XDG_CACHE_HOME=$(WORK_DIR)/cache-root"
 
 .PHONY: help build deps sync lint yamllint ansible-lint templates syntax \
-        integration integration-status integration-teardown \
-        ensure-sandbox-vm clean
+        integration integration-vm integration-status integration-teardown \
+        ensure-work-vm ensure-integration-vm clean
 
 help:
 	@echo "Targets:"
@@ -109,7 +113,8 @@ help:
 	@echo "  lint                  yamllint + ansible-lint + templates"
 	@echo "  templates             Jinja2 syntax check of roles/*/templates/*.j2"
 	@echo "  syntax                ansible-playbook --syntax-check"
-	@echo "  integration           build one environment (IT_ENVS=2: two) inside the VM, check idempotency and isolation"
+	@echo "  integration-vm        run the integration test in a disposable build VM per release ($(IT_VM_RELEASES))"
+	@echo "  integration           (in that build VM) build one environment (IT_ENVS=2: two), check idempotency and isolation"
 	@echo "  integration-status    show the state of the integration test environment (for debugging)"
 	@echo "  integration-teardown  delete the integration test environment"
 	@echo "  clean                 delete the work directory $(WORK_DIR)"
@@ -173,17 +178,32 @@ syntax: sync
 	@echo "=== ansible-playbook --syntax-check ==="
 	cd $(SRC_DIR) && ansible-playbook -i inventory.yml site.yml --syntax-check
 
-# ---- Integration test (actually runs the playbook inside a VM of the sandbox) ----
+# ---- Integration test (actually runs the playbook inside a build VM) ----
 
 # Marker deployed by the playbook only into work-vm
-SANDBOX_VM_MARKERS := /etc/claude-sandbox-work-vm
+WORK_VM_MARKER := /etc/claude-sandbox-work-vm
+# Marker set by tests/integration_vm.sh only in the build VM of the integration test
+IT_VM_MARKER := /etc/claude-sandbox-integration-vm
 
-# Integration test targets run only inside a VM of the sandbox
-ensure-sandbox-vm:
-	@for m in $(SANDBOX_VM_MARKERS); do [ -e "$$m" ] && exit 0; done; \
-	echo "ERROR: this target can only run inside work-vm." >&2; \
-	echo "       The integration test changes the settings of the machine it runs on (tinyproxy, sshd, firewall, etc.), so it must not run on the host." >&2; \
-	exit 1
+# Ubuntu releases of the build VMs of make integration-vm
+IT_VM_RELEASES ?= 24.04 26.04
+
+ensure-work-vm:
+	@[ -e "$(WORK_VM_MARKER)" ] || { \
+	echo "ERROR: this target can only run inside work-vm." >&2; exit 1; }
+
+# The integration test changes the settings of the machine it runs on: only in its build VM
+ensure-integration-vm:
+	@[ -e "$(IT_VM_MARKER)" ] || { \
+	echo "ERROR: this target can only run inside the build VM of the integration test." >&2; \
+	echo "       It changes the settings of the machine it runs on (tinyproxy, sshd, firewall, etc.)." >&2; \
+	echo "       Run \"make integration-vm\" in work-vm instead." >&2; exit 1; }
+
+# One disposable build VM per release (make -j2 integration-vm runs them side by side)
+integration-vm: $(addprefix integration-vm-,$(IT_VM_RELEASES))
+
+integration-vm-%: ensure-work-vm
+	tests/integration_vm.sh $* IT_ENVS=$(IT_ENVS)
 
 # Build environment 1 and verify that the second run is idempotent.
 # With IT_ENVS=2, also build environment 2 on the same host and verify that each run is
@@ -193,7 +213,7 @@ IT_ENVS ?= 1
 
 # Molecule scenarios: default (environment 1) and env2 (environment 2). prepare
 # (molecule/shared/prepare.yml: Incus, storage pool, dummy skill) runs on every run.
-integration: ensure-sandbox-vm syntax
+integration: ensure-integration-vm syntax
 	@case "$(IT_ENVS)" in 1|2) ;; *) echo "ERROR: IT_ENVS must be 1 or 2" >&2; exit 1 ;; esac
 	@echo "=== Integration test: prepare ($$(date +%T)) ==="
 	$(call it_molecule,prepare --force,default,integration-prepare)
@@ -222,7 +242,7 @@ integration-status:
 	-$(SUDO) systemctl --no-pager status 'claude-sandbox-*' 2>&1 | head -n 40
 	-$(SUDO) incus --project $(IT_PROJECT) exec work-vm -- su - dev -c 'command -v claude; claude --version; incus list' 2>&1
 
-integration-teardown: ensure-sandbox-vm sync
+integration-teardown: ensure-integration-vm sync
 	@echo "=== Integration teardown (environment 2: $(IT2_PROJECT)) ==="
 	cd $(SRC_DIR) && $(ROOT) ansible-playbook -i inventory.yml site.yml $(IT2_EXTRA_ARGS) \
 	  --tags teardown -e claude_incus_sandbox_state=absent

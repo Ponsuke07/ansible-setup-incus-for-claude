@@ -1,7 +1,7 @@
 ---
-# Integration test, environment 1 (make integration). It runs inside work-vm, as root, and
-# builds a nested environment on work-vm itself, which plays the host. prepare.yml makes
-# work-vm ready (Incus, storage pool). The playbook creates the instances, so Molecule does
+# Integration test, environment 1 (make integration). It runs inside the build VM of the
+# integration test (tests/integration_vm.sh), as root, and builds a nested environment on
+# that VM, which plays the host. prepare.yml makes the VM ready (Incus, storage pool). The playbook creates the instances, so Molecule does
 # not create or destroy them; make integration-teardown removes the environment.
 driver:
   name: default

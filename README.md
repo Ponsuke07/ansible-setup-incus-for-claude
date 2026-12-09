@@ -281,8 +281,9 @@ Run in work-vm:
 | `make build` | Run `lint` and `syntax` |
 | `make lint` | `yamllint`, `ansible-lint`, and the template syntax check (`make templates`) |
 | `make syntax` | `ansible-playbook --syntax-check` |
-| `make integration` | With Molecule (`molecule/`): prepare the VM (Incus, storage pool), build one environment (`tests/integration_vars.yml`) with the playbook (converge), run it again and check that nothing changed (idempotence), then check the isolation (verify, `tests/check_sandbox.sh`: egress, read-only Claude configuration, build containers, test-vm through testctl incl. USB allowlist, deadline and automatic stop, hostdiag, dedicated sshd). `IT_ENVS=2` adds a second environment (scenario `env2`) |
-| `make integration-teardown` | Tear down the environments created by the integration test |
+| `make integration-vm` | Run the integration test in disposable build VMs, one per Ubuntu release in `IT_VM_RELEASES` (default `24.04 26.04`; `make -j2` runs them side by side): `tests/integration_vm.sh` creates the VM in your Incus project, sets the proxy in it, copies the sources (without `group_vars/`), runs `make integration` in it, copies the logs to `/var/tmp/ansible-test/vm-logs/<VM>` and deletes the VM (`IT_VM_KEEP=1` keeps it). No sudo in work-vm. `IT_ENVS=2` is passed on |
+| `make integration` | Inside the build VM only (run by `make integration-vm`). With Molecule (`molecule/`): prepare the VM (Incus, storage pool), build one environment (`tests/integration_vars.yml`) with the playbook (converge), run it again and check that nothing changed (idempotence), then check the isolation (verify, `tests/check_sandbox.sh`: egress, read-only Claude configuration, build containers, test-vm through testctl incl. USB allowlist, deadline and automatic stop, hostdiag, dedicated sshd). `IT_ENVS=2` adds a second environment (scenario `env2`) |
+| `make integration-teardown` | Inside the build VM (`IT_VM_KEEP=1`): tear down the environments created by the integration test |
 | `make clean` | Delete the work directory `/var/tmp/ansible-test` |
 
 Notes:
@@ -296,9 +297,10 @@ Notes:
   - '^ansible-galaxy-ng\.s3\.dualstack\.us-east-1\.amazonaws\.com$'  # Ansible Galaxy (collection tarballs)
   ```
 
-- The integration test needs `sudo` and nested virtualization (`/dev/kvm`) in the VM, and changes the VM itself (Incus, tinyproxy, sshd, firewall, users). Afterwards, run `scripts/restore-baseline.sh` on the host.
-- It runs only inside a sandbox VM, never on the host. It uses dedicated values (`tests/integration_vars.yml`: Incus project `claude-sandbox-it`, storage pool `ansible-it`, workspace and state directory under `/var/tmp/ansible-test`); `group_vars/` is not used.
-- The source is copied to `/var/tmp/ansible-test/src`; logs are in `/var/tmp/ansible-test/logs` (with task durations).
+- The integration test changes the machine it runs on (Incus, tinyproxy, sshd, firewall, users), so `make integration` runs only in a build VM made for it (marker `/etc/claude-sandbox-integration-vm`), never in work-vm or on the host. The build VMs need nested virtualization (`/dev/kvm` in work-vm; the environment inside them nests one level deeper) and about 12GiB of memory and 80GiB of disk each.
+- On Ubuntu 26.04, `sudo` is sudo-rs, which ignores `-E`; `tests/integration_vm.sh` runs `make integration` there with `SUDO="sudo.ws -n"` (the classic sudo).
+- It never runs on the host. It uses dedicated values (`tests/integration_vars.yml`: Incus project `claude-sandbox-it`, storage pool `ansible-it`, workspace and state directory under `/var/tmp/ansible-test`); `group_vars/` is not used.
+- Inside the build VM, the source is copied to `/var/tmp/ansible-test/src`; logs are in `/var/tmp/ansible-test/logs` (with task durations), and `make integration-vm` copies them to work-vm.
 - Molecule only runs the steps; it does not create or delete the instances (the playbook creates them, `make integration-teardown` deletes them). Its scenarios select the variable files (`IT_VARS_FILES` in `molecule/*/molecule.yml`) and load them with `include_vars`: they take precedence over the role defaults and `group_vars/`, but not over `-e`, role params or include params. `make integration-teardown` passes them with `-e`.
 - Real USB passthrough is not tested (the test allows a device that does not exist).
 

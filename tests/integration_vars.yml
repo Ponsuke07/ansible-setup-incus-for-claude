@@ -1,7 +1,7 @@
 ---
 # Override variables for the integration test (used by make integration). The test runs
-# inside work-vm of the outer sandbox, which
-# plays the host: the bridges created inside it must not overlap the outer networks.
+# inside a build VM in work-vm of the outer sandbox (tests/integration_vm.sh), which plays
+# the host: the bridges created inside it must not overlap the outer networks.
 #
 # The Molecule scenarios of make integration load this file with include_vars
 # (molecule/shared/tasks/load_vars.yml), so these values take precedence over the role
