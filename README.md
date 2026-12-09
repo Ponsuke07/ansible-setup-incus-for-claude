@@ -82,12 +82,14 @@ Run these steps as the user who will run the playbook (a regular user with `sudo
 
    Add the `export` line to `~/.bashrc` for later shells. For a TLS-intercepting proxy, also install its CA certificate (`sudo cp corp-root-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates`) and set `claude_incus_sandbox_custom_ca_cert_src`.
 
-2. **Packages**: Incus, QEMU and UEFI firmware (work-vm and test-vm are VMs; without QEMU, Incus can only create containers), git, and venv for Ansible.
+2. **Packages**: Incus, QEMU and UEFI firmware (work-vm and test-vm are VMs; without QEMU, Incus can only create containers), virtiofsd, git, and venv for Ansible.
 
    ```bash
    sudo apt update
-   sudo apt install -y incus qemu-system-x86 ovmf git python3-venv
+   sudo apt install -y incus qemu-system-x86 ovmf virtiofsd git python3-venv
    ```
+
+   virtiofsd shares the host directories with work-vm (`/workspace`, `/etc/claude-code`, `~/.claude`). Without it, Incus 6.0 falls back to 9p, and the agent of work-vm does not start (`9pnet_virtio: no channels available for device config` on its console): the playbook stops while waiting for work-vm.
 
    Ubuntu 24.04 ships Incus 6.0 LTS (universe); the integration test uses it.
 
