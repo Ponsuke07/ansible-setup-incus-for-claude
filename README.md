@@ -98,7 +98,7 @@ Run these steps as the user who will run the playbook (a regular user with `sudo
    sudo apt install -y incus qemu-system-x86 ovmf virtiofsd git python3-venv
    ```
 
-   virtiofsd shares the host directories with work-vm (`/workspace`, `/etc/claude-code`, `~/.claude`). Without it, Incus 6.0 falls back to 9p, and the agent of work-vm does not start (`9pnet_virtio: no channels available for device config` on its console): the playbook stops while waiting for work-vm.
+   virtiofsd shares the host directories with work-vm (`/workspace`, `/etc/claude-code`, `~/.claude`) much faster than 9p, which Incus 6.0 uses without it.
 
    Ubuntu 24.04 ships Incus 6.0 LTS (universe); the integration test uses it.
 
