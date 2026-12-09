@@ -33,7 +33,7 @@ Host                         you review, commit, push; run the playbook and scri
 │   ├── /build               fast scratch disk for builds (optional, not crash-safe)
 │   ├── ~/.claude            Claude's login and memory files (stored on the host, section 9)
 │   ├── ~/.claude/skills     reviewed skills (read-only from the host, section 8)
-│   └── build-<name>         build containers and VMs (Incus inside work-vm, on its root disk)
+│   └── build-<name>         build containers and VMs (Incus inside work-vm; on its root disk by default, section 4)
 └── test-vm                  disposable VM for kernels and drivers, no network
 ```
 

@@ -36,8 +36,8 @@ Claude が work-vm と test-vm の中で用意します。
 │           ├── /workspace           ホストのディレクトリ（virtiofs）
 │           ├── /build               ビルドの出力とキャッシュ用のデータディスク
 │           ├── ~/.claude            ホストのディレクトリ（ログイン、メモリ）。スナップショットに含めない
-│           ├── /etc/claude-code     管理設定と CLAUDE.md。ホストから読み取り専用
-│           ├── ~/.claude/skills     確認済みのスキル。ホストから読み取り専用
+│           ├── /etc/claude-code     管理設定と CLAUDE.md。実体はホスト、work-vm からは読み取り専用
+│           ├── ~/.claude/skills     確認済みのスキル。実体はホスト、work-vm からは読み取り専用
 │           └── build-<os> コンテナ。対象の OS ごとに 1 つ（Claude が作る）
 └── test ブリッジ   ACL：受信は work-vm からの tcp 22 だけ。外部への通信はなし
       └── test-vm（VM）  使い捨て。スナップショット「clean」。許可した USB デバイスを渡せる
