@@ -11,7 +11,7 @@
 
 - name: 1. Stop the test-vm automatic stop and the dedicated sshd of this environment
   become: true
-  ansible.builtin.systemd:
+  ansible.builtin.systemd_service:
     name: "{{ item }}"
     state: stopped
     enabled: false
@@ -114,7 +114,7 @@
         - claude-hostdiag
 
     - name: Reload systemd
-      ansible.builtin.systemd:
+      ansible.builtin.systemd_service:
         daemon_reload: true
 
 - name: 7. Clean up host firewall rules (UFW, DOCKER-USER, and systemd unit)
@@ -122,7 +122,7 @@
   when: claude_incus_sandbox_manage_host_firewall | bool
   block:
     - name: Disable and remove DOCKER-USER persistence systemd unit
-      ansible.builtin.systemd:
+      ansible.builtin.systemd_service:
         name: "incus-fw-{{ claude_incus_sandbox_incus_project }}.service"
         state: stopped
         enabled: false
@@ -137,7 +137,7 @@
         - "/usr/local/sbin/incus-fw-{{ claude_incus_sandbox_incus_project }}.sh"
 
     - name: Reload systemd daemon
-      ansible.builtin.systemd:
+      ansible.builtin.systemd_service:
         daemon_reload: true
 
     - name: Remove matching rules from iptables DOCKER-USER chain

@@ -136,7 +136,7 @@
           WantedBy=multi-user.target docker.service
 
     - name: Enable firewall persistence unit
-      ansible.builtin.systemd:
+      ansible.builtin.systemd_service:
         name: "incus-fw-{{ claude_incus_sandbox_incus_project }}.service"
         daemon_reload: true
         enabled: true

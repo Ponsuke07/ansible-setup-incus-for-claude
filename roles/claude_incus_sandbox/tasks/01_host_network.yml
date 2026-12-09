@@ -145,7 +145,7 @@
 # tinyproxy.service listens on all addresses on the same port, so it is stopped.
 - name: Stop the package's default tinyproxy service
   become: true
-  ansible.builtin.systemd:
+  ansible.builtin.systemd_service:
     name: tinyproxy
     state: stopped
     enabled: false
@@ -205,7 +205,7 @@
 
 - name: Ensure the tinyproxy service is enabled and running
   become: true
-  ansible.builtin.systemd:
+  ansible.builtin.systemd_service:
     name: "{{ claude_incus_sandbox_tinyproxy_service }}"
     state: started
     enabled: true
