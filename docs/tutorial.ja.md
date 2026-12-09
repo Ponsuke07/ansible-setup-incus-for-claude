@@ -186,7 +186,8 @@ claude_incus_sandbox_work_data_size: "200GiB"
 <summary>Claude が実行するコマンド</summary>
 
 ```bash
-incus launch images:debian/12 build-isar --vm -d root,size=100GiB
+incus launch images:debian/12 build-isar --vm -d root,size=100GiB \
+  -d root,io.cache=unsafe -d root,io.bus=virtio-blk
 incus exec build-isar -- df -h /   # ファイルシステムがディスクより小さければ resize2fs
 ```
 
@@ -197,6 +198,10 @@ incus exec build-isar -- df -h /   # ファイルシステムがディスクよ�
 
 **補足**:
 
+- `io.cache=unsafe` と `io.bus=virtio-blk` は、入れ子の VM のディスクを速くします（測定では、dpkg の
+  ように fsync を多く使う処理が約 3 割速くなりました）。その代わり、クラッシュするとビルド用 VM の
+  ディスクが壊れることがあるので、作り直せるデータだけを置きます。それでも、入れ子の VM は
+  work-vm で直接動かすビルドよりかなり遅くなります。
 - `/build` は、work-vm で直接動かすビルド（root が要らない bitbake など）のためのものです。
   使うときは「work-vm でビルドして、ビルドディレクトリは /build に置いて」のように頼みます。
 - 既定では、work-vm の中の Incus は、コンテナと VM を work-vm のルートディスク上の `dir`

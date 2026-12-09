@@ -189,7 +189,8 @@ with the default options; keep only what can be rebuilt there.
 <summary>Commands Claude runs</summary>
 
 ```bash
-incus launch images:debian/12 build-isar --vm -d root,size=100GiB
+incus launch images:debian/12 build-isar --vm -d root,size=100GiB \
+  -d root,io.cache=unsafe -d root,io.bus=virtio-blk
 incus exec build-isar -- df -h /   # if the file system is smaller than the disk: resize2fs
 ```
 
@@ -200,6 +201,10 @@ is missing. **Your part**: enable nested virtualization on the host.
 
 **Notes**:
 
+- `io.cache=unsafe` and `io.bus=virtio-blk` speed up the disk of the nested VM (in a test,
+  fsync-heavy work such as dpkg got about 30% faster). The cost: a crash can corrupt the build
+  VM's disk, so it holds only data that can be regenerated. Even so, a nested VM stays well
+  behind a build that runs directly in work-vm.
 - `/build` is for builds that run directly in work-vm (e.g. bitbake, which needs no root). Ask
   for it explicitly, e.g. "build in work-vm with the build directory on /build".
 - By default, the Incus inside work-vm keeps its containers and VMs in a `dir` storage pool on
