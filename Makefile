@@ -17,6 +17,8 @@
 # Notes:
 #   - Accesses external networks such as pip, Ansible Galaxy, apt, and the Incus image
 #     server: these domains must be in the allowlist of the outer environment (see README.md).
+#   - The root steps need the environment kept with "sudo -E". On Ubuntu 26.04, sudo is
+#     sudo-rs, which ignores -E: run with SUDO="sudo.ws -n" (the classic sudo).
 #   - The integration test changes the state of the VM itself (Incus, tinyproxy, sshd,
 #     firewall, etc.). Afterwards, run scripts/restore-baseline.sh on the host to revert it.
 #   - Integration test targets can only run inside work-vm. The integration test changes the
