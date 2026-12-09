@@ -301,6 +301,47 @@
           To switch intentionally, run with -e claude_incus_sandbox_allow_workspace_switch=true.
         quiet: true
 
+    # The storage pool of Incus in work-vm cannot move (04_work_vm.yml stops then). Check it
+    # here as well, before 03_instances.yml changes the devices of work-vm: emptying
+    # claude_incus_sandbox_work_data_size would otherwise detach the build data disk, with
+    # the pool on it, from the running work-vm first. A stopped work-vm is checked in 04.
+    - name: Get the storage pool location of Incus in a running work-vm
+      ansible.builtin.shell: |
+        set -eo pipefail
+        P="{{ claude_incus_sandbox_incus_project }}"
+        VM="{{ claude_incus_sandbox_work_vm }}"
+        if incus project show "$P" >/dev/null 2>&1 \
+          && [ "$(incus --project "$P" list -f csv -c s "^${VM}\$" 2>/dev/null)" = RUNNING ]; then
+          incus --project "$P" exec "$VM" -- sh -c \
+            'command -v incus >/dev/null && incus storage get default source 2>/dev/null' || true
+        fi
+      args:
+        executable: /bin/bash
+      register: _claude_incus_sandbox_work_pool_cur
+      changed_when: false
+
+    - name: Refuse to move the storage pool of Incus in work-vm
+      vars:
+        _claude_incus_sandbox_pool_cur: "{{ _claude_incus_sandbox_work_pool_cur.stdout | trim }}"
+        _claude_incus_sandbox_pool_want: "{{ claude_incus_sandbox_work_incus_pool_path }}"
+      ansible.builtin.assert:
+        that:
+          - >-
+            _claude_incus_sandbox_pool_cur | length == 0
+            or (_claude_incus_sandbox_pool_want | length > 0 and _claude_incus_sandbox_pool_cur == _claude_incus_sandbox_pool_want)
+            or (_claude_incus_sandbox_pool_want | length == 0 and _claude_incus_sandbox_pool_cur.startswith('/var/lib/incus/'))
+        fail_msg: >-
+          The storage pool default of Incus in work-vm is in {{ _claude_incus_sandbox_pool_cur }}, not in
+          {{ _claude_incus_sandbox_pool_want or '/var/lib/incus' }} (claude_incus_sandbox_work_incus_pool_path).
+          A pool cannot move: delete the instances, custom volumes and images on it and the pool,
+          then run the playbook again (see the README), or
+          {{ 'set claude_incus_sandbox_work_incus_pool_path to "" (empty)'
+             if _claude_incus_sandbox_pool_cur.startswith('/var/lib/incus/')
+             else 'set claude_incus_sandbox_work_incus_pool_path to ' ~ _claude_incus_sandbox_pool_cur
+                  ~ ' (and keep claude_incus_sandbox_work_data_size)' }}.
+          Nothing was changed.
+        quiet: true
+
     - name: Ensure workspace directory exists on host
       ansible.builtin.file:
         path: "{{ claude_incus_sandbox_project_src }}"

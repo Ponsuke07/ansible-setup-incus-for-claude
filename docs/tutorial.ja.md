@@ -193,15 +193,19 @@ incus exec build-isar -- df -h /   # ファイルシステムがディスクよ�
 
 - `/build` は、work-vm で直接動かすビルド（root が要らない bitbake など）のためのものです。
   使うときは「work-vm でビルドして、ビルドディレクトリは /build に置いて」のように頼みます。
-- work-vm の中の Incus は、コンテナと VM を work-vm のルートディスク上の `dir` ストレージプールに
-  置きます。`/build` には置きません。そのため、ビルド用 VM のディスクは
+- 既定では、work-vm の中の Incus は、コンテナと VM を work-vm のルートディスク上の `dir`
+  ストレージプールに置きます。`/build` には置きません。そのため、ビルド用 VM のディスクは
   `claude_incus_sandbox_work_disk_size` の容量を使います。ルートディスクが 40GiB の環境で
   `size=100GiB` の VM を作ると、ビルドが 40GiB 近く書き込んだ時点でルートディスクがあふれます。
   VM の中でビルドした分も work-vm のルートディスクに書き込まれます。サイズは work-vm の空き容量の
-  範囲で選ぶか、先に `claude_incus_sandbox_work_disk_size` を広げます（7 章）。
-- `scripts/restore-baseline.sh` は work-vm のルートディスクを戻すので、スナップショットのあとに
-  作ったビルドコンテナと VM を、中のビルド結果ごと削除します。VM を作る手順は、プロジェクトの
-  スクリプトに残してもらいます。
+  範囲で選ぶか、先に `claude_incus_sandbox_work_disk_size` を広げます（7 章）。コンテナと VM の
+  ディスクを `/build` に置きたい場合は、最初のコンテナや VM を作る前に
+  `claude_incus_sandbox_work_incus_pool_path: "/build/incus"` を設定します（README の
+  「Build containers and VMs on `/build`」）。
+- `scripts/restore-baseline.sh` は work-vm のルートディスクを戻します。既定では、スナップショットの
+  あとに作ったビルドコンテナと VM は、中のビルド結果ごと消えます。プールを `/build` に置いた場合は、
+  ディスクのファイルは `/build` に残りますが、Incus の一覧からは消えます。VM を作る手順は、
+  プロジェクトのスクリプトに残してもらいます。
 
 ## 5. 例: test-vm でカーネルモジュールをテストする
 
@@ -393,7 +397,7 @@ ansible-playbook -i inventory.yml site.yml -K  # その環境なら -e @envs/<�
 | --- | --- | --- |
 | ビルドコンテナ・ビルド用 VM | Claude（ユーザーが頼む） | `incus delete --force build-<名前>` |
 | テスト後の test-vm | Claude（ユーザーが頼む） | `ssh testctl stop`。止め忘れても自動停止の時刻に止まる |
-| work-vm で `sudo` を使ってしたことすべて | ユーザー（ホスト） | `./scripts/restore-baseline.sh`。`/workspace`、`~/.claude`、`/build` は残る。ビルドコンテナとビルド用 VM は work-vm のルートディスクにあるので消える |
+| work-vm で `sudo` を使ってしたことすべて | ユーザー（ホスト） | `./scripts/restore-baseline.sh`。`/workspace`、`~/.claude`、`/build` は残る。スナップショットのあとに作ったビルドコンテナとビルド用 VM は、既定では work-vm のルートディスクにあるため消える |
 | Claude のメモリファイル（`MEMORY.md` とその隣のメモ） | ユーザーが読み、誤ったメモは Claude に頼んで削除 | 下記 |
 
 ### Claude のメモリファイル
@@ -430,6 +434,6 @@ Claude は、後のセッションのためのメモを Markdown ファイルに
 | test-vm で `apt-get` が失敗する | test-vm にはネットワークがない。パッケージは work-vm でダウンロードしてコピーする（5 章） |
 | `incus launch --vm` が失敗する | work-vm に `/dev/kvm` がない。ホストで入れ子の仮想化が無効 |
 | Claude が入れたパッケージが消えた | `restore-baseline.sh` で戻った。プロジェクトのセットアップスクリプトに書くよう Claude に頼む |
-| ビルドコンテナやビルド用 VM が消えた | `restore-baseline.sh` で、それらがある work-vm のルートディスクが戻った（4 章）。プロジェクトのスクリプトで作り直すよう Claude に頼む |
+| ビルドコンテナやビルド用 VM が消えた | `restore-baseline.sh` で work-vm のルートディスクが戻った。既定ではコンテナと VM そのものが、プールが `/build` にある場合は Incus の一覧が、ルートディスクにある（4 章）。プロジェクトのスクリプトで作り直すよう Claude に頼む |
 | 「常に許可」が効かない | 意図した動作。管理された許可ルールだけが有効 |
 | test-vm がテストの途中で止まった | 自動停止。`ssh testctl status` に理由が出る。`start` は状態を保つ。長いテストは `extend`（5.2 節） |

@@ -200,15 +200,18 @@ is missing. **Your part**: enable nested virtualization on the host.
 
 - `/build` is for builds that run directly in work-vm (e.g. bitbake, which needs no root). Ask
   for it explicitly, e.g. "build in work-vm with the build directory on /build".
-- The Incus inside work-vm keeps its containers and VMs in a `dir` storage pool on work-vm's
-  root disk, not on `/build`. The disk of a build VM therefore takes space from
+- By default, the Incus inside work-vm keeps its containers and VMs in a `dir` storage pool on
+  work-vm's root disk, not on `/build`. The disk of a build VM therefore takes space from
   `claude_incus_sandbox_work_disk_size`: with a 40GiB root disk, a VM with `size=100GiB` fills
   it up as soon as the build writes that much. A build inside the build VM writes to work-vm's
   root disk as well. Choose the size within the free space of work-vm, or enlarge
-  `claude_incus_sandbox_work_disk_size` first (section 7).
-- `scripts/restore-baseline.sh` restores work-vm's root disk, so it deletes the build containers
-  and VMs created since the snapshot, together with the build output inside them. Ask Claude to
-  keep the steps that create the VM in a script in the project.
+  `claude_incus_sandbox_work_disk_size` first (section 7). To keep them on `/build` instead, set
+  `claude_incus_sandbox_work_incus_pool_path: "/build/incus"` before creating the first ones
+  (README, "Build containers and VMs on `/build`").
+- `scripts/restore-baseline.sh` restores work-vm's root disk. By default, it deletes the build
+  containers and VMs created since the snapshot, together with the build output inside them.
+  With the pool on `/build`, their files remain there, but Incus no longer lists them. Ask Claude
+  to keep the steps that create the VM in a script in the project.
 
 ## 5. Example: test a kernel module in test-vm
 
@@ -404,7 +407,7 @@ Then tell Claude to continue.
 | --- | --- | --- |
 | A build container or VM | Claude (ask it) | `incus delete --force build-<name>` |
 | test-vm after a test | Claude (ask it) | `ssh testctl stop`; it also stops at the deadline |
-| Everything done with `sudo` in work-vm | You, on the host | `./scripts/restore-baseline.sh`: keeps `/workspace`, `~/.claude`, `/build`; deletes the build containers and VMs, which are on work-vm's root disk |
+| Everything done with `sudo` in work-vm | You, on the host | `./scripts/restore-baseline.sh`: keeps `/workspace`, `~/.claude`, `/build`; deletes the build containers and VMs created since the snapshot (by default they are on work-vm's root disk) |
 | Claude's memory files (`MEMORY.md` and the notes next to it) | You read them; Claude deletes wrong notes when you ask | see below |
 
 ### Claude's memory files
@@ -442,6 +445,6 @@ note, ask Claude to delete it.
 | `apt-get` in test-vm fails | test-vm has no network: packages are downloaded in work-vm and copied over (section 5) |
 | `incus launch --vm` fails | No `/dev/kvm` in work-vm: nested virtualization is off on the host |
 | A package Claude installed is gone | `restore-baseline.sh` reverted it: have Claude put it in the project's setup script |
-| Build containers or VMs are gone | `restore-baseline.sh` restored work-vm's root disk, where they are (section 4): have Claude create them again from the project's script |
+| Build containers or VMs are gone | `restore-baseline.sh` restored work-vm's root disk, which holds the containers and VMs by default, and only the list of them (the database of Incus) with the pool on `/build` (section 4): have Claude create them again from the project's script |
 | "Always allow" does not stick | On purpose: only the managed permission rules apply |
 | test-vm stopped in the middle of a test | Automatic stop: `ssh testctl status` shows the reason; `start` keeps the state, `extend` for long tests (section 5.2) |

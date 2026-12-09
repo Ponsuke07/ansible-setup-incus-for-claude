@@ -324,11 +324,15 @@
           register: _claude_incus_sandbox_data_uuid
           changed_when: false
 
+        # Same owner and mode as "Let dev use the build data disk" below: on later runs this
+        # task sees the mounted disk, and different values would change it back and forth
         - name: Ensure the mount point of the build data disk exists
           ansible.builtin.file:
             path: "{{ claude_incus_sandbox_work_data_path }}"
             state: directory
-            mode: "0755"
+            owner: root
+            group: root
+            mode: "1777"
 
         - name: Check whether the fstab entry of the build data disk changes
           ansible.posix.mount:
@@ -342,10 +346,32 @@
           check_mode: true
           register: _claude_incus_sandbox_data_fstab_check
 
-        # Not a handler: the disk must be mounted again with the new options right after
+        # Not a handler: the disk must be mounted again with the new options right after.
+        # With the storage pool of Incus on the disk, Incus bind-mounts the pool directory to
+        # /var/lib/incus/storage-pools/default: that mount keeps the file system (and its old
+        # options) alive after "umount /build", so Incus is stopped and the bind mount is
+        # unmounted first. Incus is stopped only when none of its instances runs.
         - name: Unmount the build data disk to apply the changed mount options  # noqa: no-handler
           when: _claude_incus_sandbox_data_fstab_check is changed
           block:
+            - name: Stop Incus in work-vm and unmount its storage pool on the build data disk
+              when: claude_incus_sandbox_work_incus_pool_path | length > 0
+              ansible.builtin.shell: |
+                set -eo pipefail
+                if systemctl is-active --quiet incus.service; then
+                  if incus list --all-projects -f csv -c s | grep -qx RUNNING; then
+                    echo "Instances of Incus in work-vm are running on the build data disk." >&2
+                    exit 1
+                  fi
+                fi
+                systemctl stop incus.socket incus.service
+                if mountpoint -q /var/lib/incus/storage-pools/default; then
+                  umount /var/lib/incus/storage-pools/default
+                fi
+              args:
+                executable: /bin/bash
+              changed_when: true
+
             - name: Unmount the build data disk
               ansible.posix.mount:
                 path: "{{ claude_incus_sandbox_work_data_path }}"
@@ -355,8 +381,9 @@
               ansible.builtin.fail:
                 msg: >-
                   Could not unmount {{ claude_incus_sandbox_work_data_path }} to apply the new
-                  mount options (in use?). Stop what uses it (or restart work-vm) and run the
-                  playbook again.
+                  mount options (in use?). Stop what uses it, including the instances of Incus
+                  in work-vm (incus stop --all --project <project>), or restart work-vm, and run
+                  the playbook again.
 
         - name: Put the build data disk into /etc/fstab
           ansible.posix.mount:
@@ -385,6 +412,15 @@
             passno: "2"
             state: mounted
 
+        # Incus was stopped above (or by an earlier run that failed after it); it mounts its
+        # pool again when it starts
+        - name: Start Incus in work-vm after the build data disk is mounted
+          when: claude_incus_sandbox_work_incus_pool_path | length > 0
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: started
+          loop: [incus.socket, incus.service]
+
         # Online: grows the mounted file system to a volume that was enlarged
         - name: Grow the file system of the build data disk to the volume size
           community.general.filesystem:
@@ -392,16 +428,16 @@
             fstype: ext4
             resizefs: true
 
-        # Like /tmp, but only for dev: dev creates files and directories in it and renames
-        # or deletes its own, but not those of root (lost+found, the storage pool of Incus),
-        # which it could otherwise replace with a symbolic link
+        # Like /tmp: dev creates files and directories in it and renames or deletes its own,
+        # but not those of root (lost+found, the storage pool of Incus), which it could
+        # otherwise replace with a symbolic link
         - name: Let dev use the build data disk
           ansible.builtin.file:
             path: "{{ claude_incus_sandbox_work_data_path }}"
             state: directory
             owner: root
-            group: dev
-            mode: "1775"
+            group: root
+            mode: "1777"
 
     # The pool cannot move, also not back to /var/lib/incus when the variable is emptied.
     # Checked before the drop-ins, so that a failed check leaves no mount dependency behind.
@@ -420,15 +456,24 @@
         incus admin waitready --timeout=300
         if incus storage show default >/dev/null 2>&1; then
           CUR=$(incus storage get default source)
-          if [ -n "$POOL_PATH" ]; then
-            [ "$CUR" = "$POOL_PATH" ] && exit 0
-          else
+          if [ -n "$POOL_PATH" ] && [ "$CUR" = "$POOL_PATH" ]; then
+            [ -d "$POOL_PATH" ] && exit 0
+            echo "The storage pool default of Incus in work-vm is in $POOL_PATH, but that directory" >&2
+            echo "is missing (was the build data disk replaced or emptied?). Delete the pool and what" >&2
+            echo "is on it in work-vm, then run the playbook again (see the README)." >&2
+            exit 1
+          fi
+          if [ -z "$POOL_PATH" ]; then
             case "$CUR" in /var/lib/incus/*) exit 0 ;; esac
           fi
+          case "$CUR" in
+            /var/lib/incus/*) HINT='set claude_incus_sandbox_work_incus_pool_path to "" (empty)' ;;
+            *) HINT="set claude_incus_sandbox_work_incus_pool_path to $CUR" ;;
+          esac
           echo "The storage pool default of Incus in work-vm is in $CUR, not in ${POOL_PATH:-/var/lib/incus}" >&2
           echo "(claude_incus_sandbox_work_incus_pool_path). A pool cannot move: delete the" >&2
           echo "instances, custom volumes and images on it and the pool, then run the playbook" >&2
-          echo "again (see the README), or set claude_incus_sandbox_work_incus_pool_path to $CUR." >&2
+          echo "again (see the README), or $HINT." >&2
           exit 1
         fi
         [ -n "$POOL_PATH" ] || exit 0
@@ -467,6 +512,7 @@
       loop: "{{ ['incus.service', 'incus-startup.service']
                 if claude_incus_sandbox_work_incus_pool_path | length > 0 else [] }}"
       register: _claude_incus_sandbox_work_incus_dropin
+      notify: Mark the work-vm snapshot as outdated
 
     - name: Remove the mount dependency of Incus when its pool is on the root disk
       ansible.builtin.file:
@@ -475,6 +521,7 @@
       loop: "{{ ['incus.service', 'incus-startup.service']
                 if claude_incus_sandbox_work_incus_pool_path | length == 0 else [] }}"
       register: _claude_incus_sandbox_work_incus_dropin_rm
+      notify: Mark the work-vm snapshot as outdated
 
     - name: Reload systemd after changing the Incus unit drop-ins  # noqa: no-handler
       when: _claude_incus_sandbox_work_incus_dropin is changed or _claude_incus_sandbox_work_incus_dropin_rm is changed
