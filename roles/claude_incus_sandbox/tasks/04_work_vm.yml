@@ -372,7 +372,7 @@
 
         - name: Reload systemd (mount units from /etc/fstab)  # noqa: no-handler
           when: _claude_incus_sandbox_data_fstab_entry is changed
-          ansible.builtin.systemd:
+          ansible.builtin.systemd_service:
             daemon_reload: true
 
         - name: Mount the build data disk
@@ -553,7 +553,7 @@
 
         # Restricted per-user projects for the members of the incus group
         - name: Enable the Incus user socket
-          ansible.builtin.systemd:
+          ansible.builtin.systemd_service:
             name: incus-user.socket
             enabled: true
             state: started
