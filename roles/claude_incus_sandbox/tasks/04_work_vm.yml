@@ -50,6 +50,12 @@
       notify: Mark the work-vm snapshot as outdated
 
     - name: Ensure ca-certificates is present before CA update
+      # A mirror can be out of step with its index for a while (404 for a listed
+      # package), and a download through the proxy can fail: try again
+      register: _claude_incus_sandbox_apt_work_ca_pkg
+      retries: 3
+      delay: 10
+      until: _claude_incus_sandbox_apt_work_ca_pkg is succeeded
       ansible.builtin.apt:
         name: ca-certificates
         state: present
@@ -76,6 +82,12 @@
       notify: Mark the work-vm snapshot as outdated
 
     - name: Install packages (build tools, Incus for build containers and VMs, SSH client, sandbox tools)
+      # A mirror can be out of step with its index for a while (404 for a listed
+      # package), and a download through the proxy can fail: try again
+      register: _claude_incus_sandbox_apt_work_pkgs
+      retries: 3
+      delay: 10
+      until: _claude_incus_sandbox_apt_work_pkgs is succeeded
       ansible.builtin.apt:
         name:
           - build-essential
@@ -175,6 +187,12 @@
     # The version pattern also replaces an installed nodejs of another major version, newer
     # or older (allow_downgrade)
     - name: Install Node.js {{ claude_incus_sandbox_nodejs_major }}
+      # A mirror can be out of step with its index for a while (404 for a listed
+      # package), and a download through the proxy can fail: try again
+      register: _claude_incus_sandbox_apt_work_nodejs_pkg
+      retries: 3
+      delay: 10
+      until: _claude_incus_sandbox_apt_work_nodejs_pkg is succeeded
       ansible.builtin.apt:
         name: "nodejs={{ claude_incus_sandbox_nodejs_major }}.*"
         state: present

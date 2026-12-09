@@ -15,6 +15,11 @@
       apt-get update && apt-get install -y python3
     fi
   changed_when: false
+  # apt can fail on a mirror that is out of step with its index, or on the proxy: try again
+  register: _claude_incus_sandbox_bootstrap_raw
+  retries: 3
+  delay: 10
+  until: _claude_incus_sandbox_bootstrap_raw is succeeded
 
 - name: Wait for Ansible connection over Incus
   ansible.builtin.wait_for_connection:

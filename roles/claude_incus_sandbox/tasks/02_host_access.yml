@@ -70,6 +70,12 @@
       environment:
         http_proxy: "{{ claude_incus_sandbox_upstream_proxy }}"
         https_proxy: "{{ claude_incus_sandbox_upstream_proxy }}"
+      # A mirror can be out of step with its index for a while (404 for a listed
+      # package), and a download through the proxy can fail: try again
+      register: _claude_incus_sandbox_apt_host_sshd_pkg
+      retries: 3
+      delay: 10
+      until: _claude_incus_sandbox_apt_host_sshd_pkg is succeeded
       ansible.builtin.apt:
         name: openssh-server
         state: present
@@ -106,6 +112,12 @@
   environment:
     http_proxy: "{{ claude_incus_sandbox_upstream_proxy }}"
     https_proxy: "{{ claude_incus_sandbox_upstream_proxy }}"
+  # A mirror can be out of step with its index for a while (404 for a listed
+  # package), and a download through the proxy can fail: try again
+  register: _claude_incus_sandbox_apt_host_diag_pkgs
+  retries: 3
+  delay: 10
+  until: _claude_incus_sandbox_apt_host_diag_pkgs is succeeded
   ansible.builtin.apt:
     name:
       - pciutils

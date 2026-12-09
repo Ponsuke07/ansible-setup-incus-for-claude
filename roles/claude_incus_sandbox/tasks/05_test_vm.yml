@@ -23,6 +23,12 @@
             _claude_incus_sandbox_bootstrap_apt_proxy: "{{ _claude_incus_sandbox_proxy_url }}"
 
         - name: Install the SSH server and sudo in test-vm
+          # A mirror can be out of step with its index for a while (404 for a listed
+          # package), and a download through the proxy can fail: try again
+          register: _claude_incus_sandbox_apt_test_vm_pkgs
+          retries: 3
+          delay: 10
+          until: _claude_incus_sandbox_apt_test_vm_pkgs is succeeded
           ansible.builtin.apt:
             name:
               - openssh-server

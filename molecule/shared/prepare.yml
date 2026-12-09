@@ -43,6 +43,12 @@
     # one by one through the proxy, so their number sets the time of this step. The
     # recommended packages that Incus needs to run VMs are listed explicitly.
     - name: Install Incus and QEMU
+      # A mirror can be out of step with its index for a while (404 for a listed
+      # package), and a download through the proxy can fail: try again
+      register: _it_apt_it_incus_pkgs
+      retries: 3
+      delay: 10
+      until: _it_apt_it_incus_pkgs is succeeded
       ansible.builtin.apt:
         name:
           - incus
