@@ -161,7 +161,8 @@
   when: _claude_incus_sandbox_tinyproxy_apparmor_profile.stat.exists
   register: _claude_incus_sandbox_tinyproxy_apparmor_local
 
-- name: Reload the tinyproxy AppArmor profile
+# Not a handler: the profile must be reloaded before tinyproxy starts below
+- name: Reload the tinyproxy AppArmor profile  # noqa: no-handler
   become: true
   ansible.builtin.command: apparmor_parser -r /etc/apparmor.d/tinyproxy
   when: _claude_incus_sandbox_tinyproxy_apparmor_local is changed
