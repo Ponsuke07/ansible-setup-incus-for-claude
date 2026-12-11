@@ -53,6 +53,11 @@ if "restart-test" in prompt:      # runs until the test creates $FAKE_LOG.releas
     if "silent" not in prompt:
         note("--status", "review")
     done(sid=f"s-restart-{n}")
+if "iactive-test" in prompt:      # cannot go on: needs hardware
+    note("needs real hardware; commands to run: ...")
+    note("--label", "interactive")
+    note("--status", "blocked")
+    done(sid=f"s-iactive-{n}")
 if "handoff-test" in prompt:
     note("--status", "review")
     done(sid=f"s-handoff-{n}")

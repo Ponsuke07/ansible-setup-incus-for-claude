@@ -105,11 +105,11 @@ def events():
 # --- setup
 r = subprocess.run(tix + ["setup", "--admin-token-file", "secrets/admin", "--bot", "claude-bot"],
                    capture_output=True, text=True)
-check(r.returncode == 0 and len(st.labels) == 10, "setup creates 10 org labels")
+check(r.returncode == 0 and len(st.labels) == 11, "setup creates 11 org labels (with interactive)")
 check(st.teams and st.teams[0]["units_map"] == {"repo.code": "read", "repo.issues": "write"}
       and st.teams[0]["members"] == ["claude-bot"], "setup: team claude (code read, issues write) with the bot")
 subprocess.run(tix + ["setup", "--admin-token-file", "secrets/admin", "--bot", "claude-bot"], capture_output=True)
-check(len(st.labels) == 10 and len(st.teams) == 1, "setup is idempotent")
+check(len(st.labels) == 11 and len(st.teams) == 1, "setup is idempotent")
 check({l["name"] for l in st.labels if l.get("is_archived")}
       == {"status/proposed", "status/in-progress", "status/blocked", "status/review",
           "status/failed"}, "setup archives the Claude-only labels")
@@ -429,6 +429,48 @@ r = subprocess.run([sys.executable, str(ROOT / "tix" / "tix-op"), "-c", str(cfg)
                    capture_output=True, text=True)
 check(r.returncode != 0 and "is the runner running" in r.stderr and not any((work / "ops" / "in").glob("*.json")),
       "tix-op without a runner: times out and takes its request back")
+
+# --- label interactive: the runner does not start it; the board lists it apart; tix-op sets and removes it
+api("POST", f"/repos/{ORG}/demo/issues", {"title": "needs hardware", "body": "iactive-test",
+                                          "labels": [lid("status/ready"), lid("interactive")]})
+inn = max(k[1] for k in st.issues if k[0] == "demo")
+n_before = len(events())
+run_once()
+check(not any(e.get("n") == inn for e in events()[n_before:]) and status(inn) == ["status/ready"],
+      "interactive: a ready ticket is not started")
+bn = json.loads((work / "state" / "board.json").read_text())["number"]
+bd = st.issues[("demo", bn)]["body"]
+check("## 🛠️ interactive" in bd and bd.index("## 🛠️ interactive") < bd.index(f"[demo#{inn}]")
+      and "`status/ready`" in bd.split(f"[demo#{inn}]")[1].splitlines()[0], "board: interactive tickets in their own section")
+rc, out, err = tix_op("list", "demo")
+check(rc == 0 and any(l.startswith(f"#{inn} ") and "interactive" in l for l in out.splitlines()),
+      "tix-op list shows the interactive label")
+rc, out, err = tix_op("label", "demo", str(inn), "--add", "status/done")
+check(rc != 0 and "changes only" in err, "tix-op label: only interactive and heavy")
+n_before = len(events())
+# removing the label lets the same runner round start it; the session cannot go on and hands it over
+rc, out, err = tix_op("label", "demo", str(inn), "--remove", "interactive")
+ie = [e for e in events()[n_before:] if e.get("n") == inn and "start" in e]
+check(rc == 0 and len(ie) == 1, "tix-op label --remove interactive: the ticket is started")
+check(len(ie) == 1 and "tix-note --label interactive" in ie[0]["prompt"]
+      and "does not start a" in ie[0]["prompt"], "session prompt tells how to hand over with interactive")
+names = [l["name"] for l in st.issues[("demo", inn)]["labels"]]
+check(status(inn) == ["status/blocked"] and "interactive" in names,
+      "a session that cannot go on sets interactive and blocked")
+rc, out, err = tix_op("label", "demo", str(inn), "--remove", "interactive")
+check(rc == 0 and "interactive" not in [l["name"] for l in st.issues[("demo", inn)]["labels"]]
+      and status(inn) == ["status/blocked"], "tix-op label --remove interactive (status kept)")
+rc, out, err = tix_op("label", "demo", str(inn), "--add", "interactive")
+check(rc == 0 and "interactive" in [l["name"] for l in st.issues[("demo", inn)]["labels"]], "tix-op label --add interactive")
+api("PUT", f"/repos/{ORG}/demo/issues/{inn}/labels", {"labels": [lid("status/ready"), lid("interactive")]})
+n_before = len(events())
+run_once()
+check(not any(e.get("n") == inn for e in events()[n_before:]), "interactive with status/ready (after blocked): still not started")
+rc, out, err = tix_op("create", "demo", "--title", "interactive from start", "--status", "in-progress",
+                      "--label", "interactive")
+check(rc == 0 and "interactive" in [l["name"] for l in st.issues[("demo", int(out.split()[0][1:]))]["labels"]],
+      "tix-op create --label interactive")
+st.issues[("demo", inn)]["state"] = "closed"   # keep it out of the later rounds
 
 # --- handover: the interactive session took a review ticket over; the resumed session gets its notes
 api("POST", f"/repos/{ORG}/demo/issues", {"title": "hand over", "body": "handoff-test", "labels": [lid("status/ready")]})

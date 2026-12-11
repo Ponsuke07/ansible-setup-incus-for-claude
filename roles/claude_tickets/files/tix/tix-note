@@ -4,6 +4,7 @@
 #   tix-note --status blocked  waiting for a human (post the question first)
 #   tix-note --status review   done (post the report first)
 #   tix-note --status done     a human asked to close the ticket: the runner closes it
+#   tix-note --label interactive  needs /build, Incus, test-vm or hardware: the runner will not start it
 #   tix-note --split < file    propose child tickets (format: see the session prompt)
 set -eu
 box=${TIX_OUTBOX:?TIX_OUTBOX is not set: tix-note works only in a session started by tix.py}
@@ -12,6 +13,9 @@ case "${1:-}" in
   --status)
     case "${2:-}" in blocked|review|done) printf '%s\n' "$2" > "$box/status.tmp" && mv "$box/status.tmp" "$box/status" ;;
       *) echo "usage: tix-note --status blocked|review|done" >&2; exit 2 ;; esac ;;
+  --label)
+    [ "${2:-}" = interactive ] || { echo "usage: tix-note --label interactive" >&2; exit 2; }
+    printf '%s\n' "$2" > "$box/label.tmp" && mv "$box/label.tmp" "$box/label" ;;
   --split)
     cat > "$box/split.tmp"; grep -q '^# ' "$box/split.tmp" || { echo "no '# title' line" >&2; rm "$box/split.tmp"; exit 2; }
     mv "$box/split.tmp" "$box/split.md" ;;

@@ -53,9 +53,23 @@ LABELS = [  # name, color, exclusive, description
     ("status/done", "cccccc", True, "Reviewed and merged"),
     ("status/failed", "b60205", True, "The session ended with an error"),
     ("heavy", "fbca04", False, "Uses VMs or large builds (limited concurrency)"),
+    ("interactive", "006b75", False, "Needs /build, Incus, test-vm or real hardware: the runner does not "
+     "start it; the interactive session takes it over"),
     ("model/opus", "c5def5", True, "Run with Opus"),
     ("model/sonnet", "c5def5", True, "Run with Sonnet"),
 ]
+
+
+SYSTEM_CONFIG = "/etc/claude-tix/config.toml"
+
+
+def default_config():
+    """TIX_CONFIG, else config.toml next to the tix directory (a checkout), else the one the
+    playbook generates in /etc/claude-tix (installed in /opt/claude-tix)."""
+    if os.environ.get("TIX_CONFIG"):
+        return os.environ["TIX_CONFIG"]
+    local = HERE.parent / "config.toml"
+    return str(local if local.exists() else SYSTEM_CONFIG)
 
 
 def log(*a):
@@ -207,7 +221,11 @@ class Runner:
         self.bot = self.fj.call("GET", "/user")["login"]
         labels = self.fj.call("GET", f"/orgs/{self.org}/labels", limit=100)
         self.label_id = {l["name"]: l["id"] for l in labels}
-        missing = [n for n, *_ in LABELS if n not in self.label_id]
+        # "interactive" is newer than the others: a Forgejo set up before it keeps working
+        # (run 'tix.py setup' once to create it)
+        if "interactive" not in self.label_id:
+            log("warning: label 'interactive' is missing in the org; run 'tix.py setup'")
+        missing = [n for n, *_ in LABELS if n not in self.label_id and n != "interactive"]
         if missing:
             sys.exit(f"labels missing in org {self.org}: {missing}; run 'tix.py setup' first")
         self.running = {}  # (repo, n) -> dict(proc, heavy, wt, ...)
@@ -296,6 +314,11 @@ class Runner:
   the description (goal, done criteria, dependencies such as "after #<n>"). Children are
   created as status/proposed; a human decides which ones run. Then report what this ticket
   still covers, and set its status (usually blocked, if it waits for the children).
+- If you cannot go on because the work needs `/build`, the Incus socket, `ssh testctl` / test-vm or
+  real hardware (this session runs in the sandbox and cannot use them): do what you can offline,
+  write what is left (commands to run, what to check) with `tix-note`, then set the label with
+  `tix-note --label interactive` and run `tix-note --status blocked`. The runner does not start a
+  ticket with the label `interactive`; the interactive session takes it over.
 - Name Incus instances you create "build-{re.sub('[^a-z0-9]+', '-', repo.lower())[:20]}-{n}-<purpose>"
   and delete them when done unless the ticket says otherwise.
 - Notes are visible to everyone with access to the ticket: summaries only, no secrets,
@@ -497,6 +520,16 @@ class Runner:
             text = sp.read_text()
             sp.unlink()
             self.split(repo, n, text)
+        lf = box / "label"
+        if lf.exists():
+            want = lf.read_text().strip()
+            lf.unlink()
+            if want == "interactive" and want in self.label_id:
+                have = self.fj.call("GET", f"/repos/{self.full(repo)}/issues/{n}")["labels"]
+                ids = [l["id"] for l in have if l["name"] != want] + [self.label_id[want]]
+                self.fj.call("PUT", f"/repos/{self.full(repo)}/issues/{n}/labels", {"labels": ids})
+            else:
+                self.fj.comment(self.full(repo), n, f"Runner: ignored label '{want}' from the session.")
         sf = box / "status"
         if sf.exists():
             want = sf.read_text().strip()
@@ -696,6 +729,7 @@ class Runner:
     BOARD_ORDER = [("in-progress", "🔵", "作業中"), ("blocked", "🟠", "人の返事待ち"),
                    ("review", "🟣", "レビュー待ち"), ("failed", "🔴", "失敗"),
                    ("ready", "🟢", "開始待ち"), ("proposed", "⚪", "提案 (人が判断)"),
+                   ("interactive", "🛠️", "対話セッションが引き取る (ランナーは始めない)"),
                    (None, "▫️", "ラベルなし")]
 
     def board_number(self):
@@ -711,7 +745,10 @@ class Runner:
                     continue
                 names = [l["name"] for l in i["labels"]]
                 status = next((x[7:] for x in names if x.startswith("status/")), None)
-                extra = [x for x in names if not x.startswith("status/")]
+                extra = [x for x in names if not x.startswith("status/") and x != "interactive"]
+                if "interactive" in names:   # own section, whatever the status
+                    extra = ([f"status/{status}"] if status else []) + extra
+                    status = "interactive"
                 line = f"- [{repo}#{i['number']}]({i.get('html_url', '')}) {i['title']}"
                 if extra:
                     line += " — " + ", ".join(f"`{x}`" for x in extra)
@@ -724,7 +761,7 @@ class Runner:
             lines = groups.get(key)
             if not lines:
                 continue
-            head = f"status/{key}" if key else "no status"
+            head = key if key == "interactive" else f"status/{key}" if key else "no status"
             out += [f"## {icon} {head} ({len(lines)}){' — ' + ja if ja else ''}", *lines, ""]
         if len(out) == 2:
             out.append("(no open tickets)")
@@ -762,6 +799,7 @@ class Runner:
 
     # -- requests of the interactive session (tix-op) --
     OP_STATUS = {"proposed", "in-progress", "blocked", "review", "failed"}
+    OP_LABELS = {"interactive", "heavy"}   # labels tix-op may add and remove
 
     def process_ops(self):
         """Handle ops/in/<id>.json, answer in ops/out/<id>.json (see tix-op)."""
@@ -787,7 +825,7 @@ class Runner:
 
     def op(self, req):
         op, repo = req.get("op"), req.get("repo")
-        if op in ("create", "comment", "status", "close") and repo not in self.projects:
+        if op in ("create", "comment", "status", "label", "close") and repo not in self.projects:
             raise ValueError(f"{repo} is not a project in config.toml")
         if not repo or not re.fullmatch(r"[\w.-]+", repo):
             raise ValueError("no valid repository")
@@ -838,6 +876,19 @@ class Runner:
                 raise ValueError(f"status/{status} cannot be set here (close sets done)")
             self.set_status(repo, n, status)
             return {}
+        if op == "label":
+            add, rm = req.get("add", []), req.get("remove", [])
+            bad = [x for x in add + rm if x not in self.OP_LABELS]
+            if bad or not (add or rm):
+                raise ValueError(f"labels {bad or ''}: tix-op label changes only {sorted(self.OP_LABELS)}")
+            missing = [x for x in add if x not in self.label_id]
+            if missing:
+                raise ValueError(f"label {missing} does not exist in the org (run 'tix.py setup')")
+            issue = self.fj.call("GET", f"{path}/{n}")
+            names = [l["name"] for l in issue["labels"]]
+            new = [x for x in names if x not in rm] + [x for x in add if x not in names]
+            self.fj.call("PUT", f"{path}/{n}/labels", {"labels": [self.label_id[x] for x in new]})
+            return {"labels": new}
         if op == "close":
             if req.get("body"):
                 self.fj.comment(self.full(repo), n, req["body"].rstrip() + "\n\n" + OP_MARK)
@@ -885,8 +936,8 @@ class Runner:
                     except Exception as e:
                         log(f"error closing {repo}#{issue['number']}: {e}")
                     continue
-                if "status/ready" not in names:
-                    continue
+                if "status/ready" not in names or "interactive" in names:
+                    continue   # interactive: the interactive session takes it over (tix-op)
                 if key in self.running or len(self.running) >= self.max_sessions:
                     continue
                 if self.too_many_starts(repo, issue["number"]):
@@ -932,7 +983,7 @@ class Runner:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("-c", "--config", default=str(HERE.parent / "config.toml"))
+    ap.add_argument("-c", "--config", default=default_config())
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("setup")
     s.add_argument("--admin-token-file", required=True)

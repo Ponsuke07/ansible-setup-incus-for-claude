@@ -7,6 +7,7 @@ write a request to <ops_dir>/in/, wait for the runner (tix.py run) to answer in 
   tix-op create  <repo> --title T [--status proposed|in-progress] [--label heavy ...] < body
   tix-op comment <repo> <n> < body
   tix-op status  <repo> <n> <proposed|in-progress|blocked|review|failed|ready>
+  tix-op label   <repo> <n> [--add L ...] [--remove L ...]   (L: interactive, heavy)
   tix-op close   <repo> <n> [< comment]          (sets status/done and closes)
 
 A ticket made here starts as status/proposed (or in-progress, when this session works on it).
@@ -25,6 +26,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
+def default_config():
+    """TIX_CONFIG, else config.toml next to the tix directory, else the one in /etc/claude-tix."""
+    if os.environ.get("TIX_CONFIG"):
+        return os.environ["TIX_CONFIG"]
+    local = HERE.parent / "config.toml"
+    return str(local if local.exists() else "/etc/claude-tix/config.toml")
+
+
 def ops_dir(config):
     cfg = tomllib.loads(Path(config).read_text()) if Path(config).exists() else {}
     d = Path(os.path.expanduser(cfg.get("runner", {}).get("ops_dir", "ops")))
@@ -41,7 +50,7 @@ def body_from_stdin(required):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("-c", "--config", default=str(HERE.parent / "config.toml"))
+    ap.add_argument("-c", "--config", default=default_config())
     ap.add_argument("--timeout", type=float, default=30)
     ap.add_argument("--json", action="store_true", help="print the raw answer")
     sub = ap.add_subparsers(dest="op", required=True)
@@ -51,6 +60,8 @@ def main():
     p.add_argument("--status", default="proposed"); p.add_argument("--label", action="append", default=[])
     p = sub.add_parser("comment"); p.add_argument("repo"); p.add_argument("n", type=int)
     p = sub.add_parser("status"); p.add_argument("repo"); p.add_argument("n", type=int); p.add_argument("status")
+    p = sub.add_parser("label"); p.add_argument("repo"); p.add_argument("n", type=int)
+    p.add_argument("--add", action="append", default=[]); p.add_argument("--remove", action="append", default=[])
     p = sub.add_parser("close"); p.add_argument("repo"); p.add_argument("n", type=int)
     a = ap.parse_args()
 
@@ -65,6 +76,8 @@ def main():
         req["body"] = body_from_stdin(True)
     elif a.op == "status":
         req["status"] = a.status
+    elif a.op == "label":
+        req.update(add=a.add, remove=a.remove)
     elif a.op == "close":
         req["body"] = body_from_stdin(False)
 
@@ -91,7 +104,9 @@ def main():
     elif a.op == "list":
         for i in res["issues"]:
             st = [x[7:] for x in i["labels"] if x.startswith("status/")]
-            print(f"#{i['number']:<4} {i['state']:6} {(st or ['-'])[0]:12} {i['title']}")
+            more = [x for x in i["labels"] if not x.startswith("status/")]
+            print(f"#{i['number']:<4} {i['state']:6} {(st or ['-'])[0]:12} {i['title']}"
+                  + (f"  [{', '.join(more)}]" if more else ""))
     elif a.op == "read":
         i = res["issue"]
         print(f"#{i['number']} [{i['state']}] {i['title']}  ({', '.join(i['labels'])})  by {i['author']}  {i['url']}")
