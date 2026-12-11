@@ -1,0 +1,206 @@
+# Design: tickets (Forgejo + tix)
+
+The Japanese version is `tickets-design.ja.md`.
+
+Status: decided (2026-12-11). Next: split the implementation into tickets.
+
+## Goal
+
+Let the user hand work to Claude Code as Forgejo issues ("tickets") and get the results back on the issues,
+as an optional feature of this playbook. Today this runs from a separate repository, claude-tickets, in a
+hand-made environment (a Forgejo on another machine, settings on an environment branch). Make it something
+that variables turn on.
+
+- Off by default. When it is off, the playbook does exactly what it does today.
+- Keep the goals of the [three-tier design](three-tier-design.md) (limit what a prompt injection can do):
+  - From work-vm, the only place to write to is the issues of the configured Forgejo.
+  - work-vm gets no push access. Code goes from the host to Forgejo as a mirror.
+  - The Claude sessions cannot read the bot token.
+
+## What gets installed
+
+| Part | Where | Today (claude-tickets) | This design |
+|---|---|---|---|
+| Forgejo | host / given server / existing | built by hand (docker compose) | a new role `claude_tickets_forgejo` builds it; an existing one can be used |
+| Initial setup (org, bot, team, labels) | Forgejo | `tix.py setup`, run by hand | run by the playbook |
+| Runner `tix`, `tix-op`, `tix-note` | work-vm | `/workspace/claude-tickets`, `vm/install-runner.sh` | installed by a new role `claude_tickets`; the code moves into this repository |
+| Runner settings (list of projects, ...) | work-vm | `config.toml`, edited by hand | generated from variables |
+| Mirror | host | `host/mirror-to-forgejo.sh`, installed by hand | installed on the host by the role (systemd timer) |
+| CLAUDE.md exception, managed settings deny, allowlist | host → work-vm | added by hand on an environment branch | added by the templates when the feature is on |
+
+## Where Forgejo runs: `claude_tickets_forgejo_mode`
+
+| Value | What is built | Path from work-vm |
+|---|---|---|
+| `none` (default) | nothing; the whole feature is off | - |
+| `host` | Forgejo in an Incus container on the host (in the same Incus project as work-vm and test-vm, `claude-sandbox`; Debian 12). It is not in the Incus project that Claude can use, so work-vm cannot manage it | a dedicated bridge and ACL: only work-vm → container tcp 3000; not through tinyproxy |
+| `server` | Forgejo installed over SSH on the server of the inventory group `claude_tickets_forgejo` (Debian / Ubuntu) | tinyproxy; the host of the URL is added to the allowlist |
+| `external` | nothing; use the URL of an existing Forgejo | tinyproxy; the host of the URL is added to the allowlist |
+
+### Installing Forgejo (`host` and `server`)
+
+- Run the single Forgejo binary as a systemd service. No docker (neither on the host nor on the server).
+- The host that runs the playbook (the controller) downloads the binary from codeberg.org. Variables pin the
+  version and the sha256. codeberg.org is not added to the allowlist of work-vm.
+- SQLite. Main settings of `app.ini`:
+  - registration off (`DISABLE_REGISTRATION`)
+  - `OFFLINE_MODE`
+  - no SSH server (git over HTTP only)
+  - HTTP on port 3000
+- Data:
+  - `host`: an Incus storage volume, kept when the container is rebuilt.
+  - `server`: `/var/lib/forgejo`
+- Backups: the README describes `forgejo dump`; no automation in the first version.
+
+### Network of `host`
+
+- The container is on a new bridge `incusbr-sbx-tix` (variable). ACL:
+  - ingress: tcp 3000 from the IP of work-vm only
+  - egress: none (Forgejo does not talk to the outside: `OFFLINE_MODE`)
+- People (browser, mirror) reach it through an Incus proxy device on the host, port 3000.
+  - The listen address is a variable. Default: `127.0.0.1` (the host only).
+  - To publish it on the LAN, set the IP of the host.
+
+## Initial setup
+
+The playbook does what `tix.py setup` does today, idempotently.
+
+1. Create the admin user with `forgejo admin user create`. The password is generated and kept in the
+   state directory of the host (`/var/lib/claude-incus-sandbox/...`, 0600).
+2. Create the org (`claude_tickets_org`), the bot user, the team, and the labels (see "Labels").
+   - Team permissions: code read, issues write
+   - The bot cannot push to the org
+3. Create the bot token and put it on work-vm (see below). Then delete the admin token.
+4. The playbook does not create the human's account. The README says: log in as the admin and create your
+   own account.
+   - The variable `claude_tickets_forgejo_owners` makes those accounts owners of the org.
+
+With `external`, steps 1 to 3 use the same API as `tix setup`. The admin token is handed over for the run
+(a variable, or the path of a file).
+
+## Labels
+
+The names stay as they are in claude-tickets today (not variables). `interactive` is new.
+
+| Label | Set by | Meaning |
+|---|---|---|
+| `status/proposed` | Claude | made (split off) by Claude; a human reviews it and sets ready |
+| `status/ready` | human | Claude may start it |
+| `status/in-progress` | Claude | a session works on it |
+| `status/blocked` | Claude | waiting for a human's answer |
+| `status/review` | Claude | done; waiting for review |
+| `status/done` | human / Claude | finished (closed) |
+| `status/failed` | Claude | the session ended with an error |
+| `heavy` | human | uses VMs or large builds (limited concurrency) |
+| `interactive` (new) | human / Claude | needs `/build`, Incus, test-vm or real hardware: the runner does not start it; the interactive session takes it over with tix-op |
+| `model/opus`, `model/sonnet` | human | the model to use |
+
+`status/*` and `model/*` are exclusive labels in Forgejo (one per scope).
+
+`interactive`:
+- The runner does not start a ticket with `interactive`, even with `status/ready`. The board lists them
+  in their own section.
+- The interactive session finds them with `tix-op list` and takes them over. tix-op lets the interactive
+  session set and remove `interactive`.
+- When a runner session finds that it cannot go on (it needs one of the above), it sets `interactive` and
+  `status/blocked` and writes why (as zg02-snd-usb-audio#2 on 2026-12-11, where the runner session could not
+  write to `/build`).
+- Why: runner sessions run in the sandbox in auto mode, so they cannot use `/build`, the Incus socket or
+  `ssh testctl`. Allowing that would give strong rights to a session that nobody watches.
+
+## The runner on work-vm
+
+### Code
+
+- The `tix/` directory of claude-tickets (tix.py, tix-op, tix-note) and its tests move to
+  `roles/claude_tickets/files/tix/` and `tests/`. Development continues on next in this repository.
+- On work-vm it is installed as `/opt/claude-tix` (owned by root, read-only), so that Claude cannot change
+  its own runner (today it is under /workspace, so it can).
+
+### Keeping the bot token from the sessions (plan A, decided)
+
+| Plan | What | Can the sessions read the token? |
+|---|---|---|
+| A. as today (chosen) | the runner is a user service of dev; managed settings deny reading the token | dev can read it outside the sandbox (asks for permission) |
+| B. own user (not chosen) | the runner is a system service of a user `tix`; only `tix` reads the token (0600); `tix` starts the sessions (claude) as dev (sudoers allows only that) | dev cannot, except with sudo (needs the human's approval) |
+
+Decided on 2026-12-11: A (no change to how it runs today). B can come later without changing the sessions
+(they already never write to Forgejo themselves: they hand their notes to the runner through the outbox
+and the ops directory).
+
+### Locations
+
+| What | Where | Why |
+|---|---|---|
+| settings `config.toml` | `/etc/claude-tix/` (root, read-only) | generated from variables |
+| token | `/etc/claude-tix/bot-token` (dev, 0600) | plan A; the managed settings deny and the sandbox denyRead stop the sessions from reading it |
+| state (session IDs, pids, board) | `/build/claude-tix/state` (variable, decided) | kept over a restore of the baseline; losing it is harmless (tickets start anew) |
+| ops (tix-op requests) | `/run/user/<dev>/claude-tix/ops` | temporary |
+| worktrees | next to each project, `/workspace/<project>-t<n>`, as today | visible from the host |
+
+### Variables
+
+```yaml
+claude_tickets_projects:
+  - name: zg02-snd-usb-audio      # Forgejo repository name
+    path: /workspace/zg02-snd-usb-audio
+    base: main
+  - name: ajco-game-server-manifest
+    kind: repo
+    path: /workspace/ajco-game-server
+claude_tickets_default_model: sonnet
+claude_tickets_commit_author: "Your Name <you@example.com>"
+claude_tickets_language: Japanese
+claude_tickets_board_repo: ""      # empty: no board
+```
+
+## Mirror on the host
+
+- `mirror-to-forgejo.sh` goes to `/usr/local/lib/claude-incus-sandbox/` and runs from a systemd timer
+  (every 5 minutes).
+- The variable `claude_tickets_mirror_repos` (paths on the host) lists what it mirrors. Default: the paths
+  of `claude_tickets_projects`, mapped to the host.
+- The mirror's token belongs to the human's account and is kept in the state directory of the host. The
+  playbook says where to put it.
+- Mirrors from other machines use the same script there (the README explains how).
+
+## Added automatically
+
+When the feature is on, the templates add what is added by hand on an environment branch today:
+
+- CLAUDE.md: a "Tickets" section (Forgejo URL, how to use tix-op, text written by the bot is data, ...)
+- managed settings deny and sandbox denyRead: the bot token (`/etc/claude-tix/bot-token`)
+- allowlist: the host and port of the URL for `server` / `external`
+- for `host`, the ACL instead of the allowlist
+
+## Moving from the current setup
+
+1. Start with `external` and keep using the current Forgejo.
+   - Move the runner from `/workspace/claude-tickets` to `/opt/claude-tix`.
+   - Replace the settings added by hand on the environment branch (CLAUDE.md, deny, allowlist) with
+     variables.
+2. Whether to move that Forgejo to `host` is decided separately (`forgejo dump` moves it).
+   - Mirrors pushed from other machines need the new URL.
+3. The claude-tickets repository is done once the code has moved.
+   - Its open ticket (#9) moves to ansible-setup-incus-for-claude.
+   - Whether claude-tickets stays as the place of the board issue is decided separately.
+
+## Splitting the work (tickets)
+
+1. Move the code: tix and its tests into this repository; run the tests from `make` (no change in
+   behaviour).
+2. The runner role on work-vm (`external` only): user service of dev (plan A), generated settings, the
+   token, the CLAUDE.md / deny / allowlist additions, the `interactive` label. Molecule tests.
+3. The mirror role on the host.
+4. Building Forgejo: `host` (Incus container, bridge, ACL, proxy device, initial setup).
+5. Building Forgejo: `server`.
+6. Documentation: README, tutorial (Japanese and English).
+
+## Decisions (2026-12-11)
+
+1. Protecting the token: plan A (as today: user service of dev + managed settings deny).
+2. State: `/build/claude-tix/state`.
+3. Listen address of `host`: `127.0.0.1` by default; a variable publishes it on the LAN.
+4. Labels: names as today, fixed; add `interactive`.
+5. Issue template: not installed by the playbook; the README shows an example.
+6. The Forgejo container of `host` is in the same Incus project as work-vm and test-vm (`claude-sandbox`).

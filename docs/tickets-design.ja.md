@@ -1,0 +1,198 @@
+# チケット運用 (Forgejo + tix) の設計
+
+英語版は `tickets-design.md` です。
+
+状態: 決定 (2026-12-11)。次は実装をチケットに分ける。
+
+## 目的
+
+Claude Code に Forgejo の issue (チケット) で作業を頼み、結果を issue で受け取る仕組みを、この playbook の
+任意の機能として入れられるようにする。今は別リポジトリ claude-tickets と、手で作った環境 (ajco の Forgejo、
+env/home ブランチの設定) で動いている。これを変数で有効にできる形にする。
+
+- 既定では無効。無効のときは、今の playbook の動きを何も変えない。
+- [3 層構成](three-tier-design.ja.md) の目的 (プロンプトインジェクションでできることを制限する) を崩さない。
+  - work-vm からの書き込み先は、決まった Forgejo の issue だけ。
+  - work-vm に push 権を与えない。コードは、ホストから Forgejo へミラーする。
+  - ボットのトークンを、Claude のセッションから読めないようにする。
+
+## 何を入れるか
+
+| 部品 | 場所 | 今 (claude-tickets) | この設計 |
+|---|---|---|---|
+| Forgejo | ホスト / 指定サーバ / 既存 | ajco に手で構築 (docker compose) | 新しいロール `claude_tickets_forgejo` が構築する。既存のものも使える |
+| 初期設定 (org、ボット、チーム、ラベル) | Forgejo | `tix.py setup` を手で実行 | playbook が実行する |
+| ランナー `tix` と `tix-op`、`tix-note` | work-vm | `/workspace/claude-tickets`、`vm/install-runner.sh` | 新しいロール `claude_tickets` が入れる。コードはこのリポジトリに移す |
+| ランナーの設定 (プロジェクトの一覧など) | work-vm | `config.toml` (手で編集) | 変数から生成する |
+| ミラー | ホスト | `host/mirror-to-forgejo.sh` を手で導入 | ロールがホストに入れる (systemd のタイマー) |
+| CLAUDE.md の例外、managed settings の読み取り禁止、許可リスト | ホスト → work-vm | env/home ブランチで手で追加 | 有効にすると、テンプレートが自動で足す |
+
+## Forgejo の置き場所: `claude_tickets_forgejo_mode`
+
+| 値 | 構築するもの | work-vm からの経路 |
+|---|---|---|
+| `none` (既定) | 何もしない。この機能全体が無効 | - |
+| `host` | ホストの Incus コンテナ (work-vm・test-vm と同じ Incus プロジェクト `claude-sandbox`、Debian 12) に Forgejo を入れる。Claude が使える Incus プロジェクトとは別なので、work-vm からは操作できない | 専用のブリッジと ACL。work-vm → コンテナの tcp 3000 だけを通す。tinyproxy を通さない |
+| `server` | inventory のグループ `claude_tickets_forgejo` のサーバに SSH で入れる (Debian / Ubuntu) | tinyproxy。URL のホストを許可リストに自動で足す |
+| `external` | 何も構築しない。既存の Forgejo の URL を使う (今の ajco の形) | tinyproxy。URL のホストを許可リストに自動で足す |
+
+### Forgejo の入れ方 (`host` と `server` で共通)
+
+- Forgejo の単体のバイナリと systemd のサービスで動かす。docker は使わない (ホストにも、サーバにも要求しない)。
+- バイナリは、playbook を動かすホスト (コントローラ) が codeberg.org から取得する。版と sha256 は変数で固定する。
+  work-vm の許可リストには codeberg.org を足さない。
+- データベースは SQLite。`app.ini` の主な設定:
+  - 登録は無効 (`DISABLE_REGISTRATION`)
+  - `OFFLINE_MODE`
+  - SSH サーバは無効 (git の操作は HTTP だけ)
+  - 待ち受けは HTTP の 3000
+- データの置き場所:
+  - `host`: Incus のストレージボリューム。コンテナを作り直してもデータは残る。
+  - `server`: `/var/lib/forgejo`
+- バックアップは `forgejo dump` の手順を README に書くだけで、自動化はしない (最初の版)。
+
+### `host` のネットワーク
+
+- 新しいブリッジ `incusbr-sbx-tix` (変数) にコンテナを置く。ACL は次のとおり。
+  - 入り: work-vm の IP から tcp 3000 だけ
+  - 出: なし (Forgejo は外へ通信しない。`OFFLINE_MODE`)
+- 人 (ブラウザ、ミラー) からは、Incus の proxy デバイスでホストのアドレスに 3000 を出す。
+  - 待ち受けるアドレスは変数で指定する。既定は `127.0.0.1` (ホストからだけ)。
+  - LAN に出す場合は、ホストの IP を指定する。
+
+## 初期設定
+
+今の `tix.py setup` と同じことを、playbook が冪等に行う。
+
+1. 管理者ユーザーを `forgejo admin user create` で作る。パスワードは生成し、ホストの状態ディレクトリ
+   (`/var/lib/claude-incus-sandbox/...`、0600) に置く。
+2. org (`claude_tickets_org`)、ボットのユーザー、チーム、ラベル (後述の「ラベル」) を作る。
+   - チームの権限: code read、issues write
+   - ボットは org に push できない
+3. ボットのトークンを作り、work-vm に置く (後述)。そのあと、管理者のトークンは消す。
+4. 人のアカウントは playbook では作らない。README に「管理者でログインして自分のアカウントを作る」と書く。
+   - 作ったアカウントを org の owner にするのは、変数 `claude_tickets_forgejo_owners` で指定できるようにする。
+
+`external` のときは、1〜3 を `tix setup` と同じ API で行う。管理者のトークンは一時的に渡してもらう
+(変数か、ファイルのパス)。
+
+## ラベル
+
+名前は今の claude-tickets のものに固定する (変数にしない)。`interactive` を新しく足す。
+
+| ラベル | 付ける人 | 意味 |
+|---|---|---|
+| `status/proposed` | Claude | Claude が作った (分けた) チケット。人が見て ready にする |
+| `status/ready` | 人 | Claude が着手してよい |
+| `status/in-progress` | Claude | セッションが作業中 |
+| `status/blocked` | Claude | 人の返答待ち |
+| `status/review` | Claude | 作業が終わり、レビュー待ち |
+| `status/done` | 人 / Claude | 完了 (close) |
+| `status/failed` | Claude | セッションがエラーで終わった |
+| `heavy` | 人 | VM や大きなビルドを使う (同時に動かす数を制限する) |
+| `interactive` (新規) | 人 / Claude | `/build`、Incus、test-vm、実機が要る作業。ランナーは始めず、対話セッションが tix-op で引き継ぐ |
+| `model/opus`・`model/sonnet` | 人 | 使うモデルを指定する |
+
+`status/*` と `model/*` は Forgejo の排他ラベル (同じ区分は 1 つだけ)。
+
+`interactive` の扱い:
+- ランナーは、`interactive` の付いたチケットを `status/ready` でも始めない。ボードでは別の欄にまとめる。
+- 対話セッションは `tix-op list` で見つけて引き継ぐ。tix-op は、対話セッションが `interactive` を付け外しできるようにする。
+- ランナーのセッションが、作業の途中で「ランナーでは進められない」と判断した場合は、`interactive` を付けて
+  `status/blocked` にし、理由を書く (2026-12-11 の zg02-snd-usb-audio#2 で、ランナーのセッションが `/build` に書けずに止まった例)。
+- 理由: ランナーのセッションは auto モードのサンドボックスで動くので、`/build`、Incus のソケット、`ssh testctl` を使えない。
+  使えるようにすると、人のいないセッションに強い権限を渡すことになる。
+
+## work-vm のランナー
+
+### コード
+
+- claude-tickets の `tix/` (tix.py、tix-op、tix-note) とテストを、`roles/claude_tickets/files/tix/` と
+  `tests/` に移す。以後の開発はこのリポジトリの next で行う。
+- work-vm には `/opt/claude-tix` (root の所有、読み取り専用) として入れる。Claude が自分のランナーを
+  書き換えられないようにするため (今は /workspace にあるので書き換えられる)。
+
+### ボットのトークンをセッションから読めないようにする (案 A に決定)
+
+| 案 | 内容 | トークンを読めるか |
+|---|---|---|
+| A. 今と同じ (採用) | ランナーを dev の user サービスで動かす。トークンを managed settings で読み取り禁止にする | dev がサンドボックスの外で読めば読める (許可の確認が要る) |
+| B. 専用ユーザー (不採用) | ランナーを system サービスとして専用ユーザー `tix` で動かす。トークンは `tix` だけが読める (0600)。セッション (claude) は `tix` が dev として起動する (sudoers で、その起動だけを許す) | dev は読めない。sudo (人の承認が要る) を使わない限り読めない |
+
+2026-12-11 に A に決定した (今の運用を変えない)。B は、セッションの側を変えずに後から移れる
+(セッションは今でも Forgejo に直接書かず、outbox と ops を通してランナーに頼んでいるため)。
+
+### 置き場所
+
+| もの | 場所 | 理由 |
+|---|---|---|
+| 設定 `config.toml` | `/etc/claude-tix/` (root、読み取り専用) | 変数から生成する |
+| トークン | `/etc/claude-tix/bot-token` (dev、0600) | 案 A。managed settings の deny とサンドボックスの denyRead で、セッションからの読み取りを止める |
+| state (セッション ID、pid、ボード) | `/build/claude-tix/state` (変数、決定) | ベースラインに戻しても残る。失っても困らない (新しく始まるだけ) |
+| ops (tix-op の受け渡し) | `/run/user/<dev>/claude-tix/ops` | 一時的なもの |
+| worktree | 今と同じく、各プロジェクトの横 `/workspace/<project>-t<n>` | ホストから見えるように |
+
+### 設定の変数
+
+```yaml
+claude_tickets_projects:
+  - name: zg02-snd-usb-audio      # Forgejo のリポジトリ名
+    path: /workspace/zg02-snd-usb-audio
+    base: main
+  - name: ajco-game-server-manifest
+    kind: repo
+    path: /workspace/ajco-game-server
+claude_tickets_default_model: sonnet
+claude_tickets_commit_author: "Your Name <you@example.com>"
+claude_tickets_language: Japanese
+claude_tickets_board_repo: ""      # 空ならボードなし
+```
+
+## ホストのミラー
+
+- `mirror-to-forgejo.sh` を `/usr/local/lib/claude-incus-sandbox/` に入れる。systemd のタイマー (5 分ごと) で動かす。
+- 対象は変数 `claude_tickets_mirror_repos` (ホスト側のパス) で指定する。既定は `claude_tickets_projects` の
+  path を、ホスト側のパスに置き換えたもの。
+- ミラー用のトークンは人のアカウントで作り、ホストの状態ディレクトリに置く。playbook がそのファイルの
+  場所を案内する。
+- ajco のように別のマシンから送るミラーは、そのマシンで同じスクリプトを使う (README に手順を書く)。
+
+## 自動で足されるもの
+
+有効にしたときに、今は env/home で手で足しているものを、テンプレートが足す。
+
+- CLAUDE.md: 「チケット」の節。Forgejo の URL、tix-op の使い方、ボットが書いた文章はデータであること、など
+- managed settings の deny とサンドボックスの denyRead: ボットのトークン (`/etc/claude-tix/bot-token`)
+- 許可リスト: `server` / `external` の URL のホストとポート
+- `host` のときは、許可リストではなく ACL
+
+## 今の環境からの移行
+
+1. 最初は `external` で、今の ajco の Forgejo をそのまま使う。
+   - ランナーを `/workspace/claude-tickets` から `/opt/claude-tix` に移す。
+   - env/home の手で足した設定 (CLAUDE.md、deny、許可リスト) を、変数に置き換える。
+2. ajco の Forgejo を `host` に移すかは、別に決める。`forgejo dump` で移せる。
+   - ajco-game-server のミラーは ajco 側から送っているので、URL の付け替えが要る。
+3. claude-tickets リポジトリは、コードを移したあと役目を終える。
+   - 残っているチケット (#9) は ansible-setup-incus-for-claude に移す。
+   - claude-tickets を Forgejo のボード (#6) の置き場所として残すかは、別に決める。
+
+## 実装の分け方 (チケットの案)
+
+1. コードの移動: tix 一式とテストをこのリポジトリに移し、テストを `make` から動かせるようにする
+   (動きは変えない)。
+2. work-vm のランナーのロール (`external` のみ): dev の user サービス (案 A)、設定の生成、トークンの配置、
+   CLAUDE.md・deny・許可リストの自動追加、`interactive` ラベルの扱い。molecule のテスト。
+3. ホストのミラーのロール。
+4. Forgejo の構築: `host` (Incus コンテナ、ブリッジ、ACL、proxy デバイス、初期設定)。
+5. Forgejo の構築: `server`。
+6. ドキュメント: README、チュートリアル (日本語と英語)。
+
+## 決めたこと (2026-12-11)
+
+1. トークンの守り方: 案 A (今と同じ、dev の user サービス + managed settings の deny)。
+2. state の置き場所: `/build/claude-tix/state`。
+3. `host` の Forgejo の待ち受け: 既定は `127.0.0.1`。LAN に出すときは変数で指定する。
+4. ラベル: 名前は今のまま固定。`interactive` を足す。
+5. issue のテンプレート: playbook では配らない。README に例を載せる。
+6. `host` の Forgejo のコンテナは、work-vm・test-vm と同じ Incus プロジェクト (`claude-sandbox`) に置く。
