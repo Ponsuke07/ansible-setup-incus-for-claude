@@ -10,7 +10,7 @@ FilterURLs Off
 FilterExtended On
 FilterDefaultDeny Yes
 # Ports that CONNECT (HTTPS, and SSH tunnels to the hosts in claude_incus_sandbox_ssh_via_proxy_hosts) may reach
-{% for port in claude_incus_sandbox_connect_ports %}
+{% for port in claude_incus_sandbox_connect_ports + claude_tickets_connect_ports %}
 ConnectPort {{ port }}
 {% endfor %}
 

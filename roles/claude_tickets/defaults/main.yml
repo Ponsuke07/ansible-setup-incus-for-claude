@@ -1,0 +1,58 @@
+---
+# Tickets: work handed out as issues on a Forgejo server, worked on by the ticket runner
+# (tix) in work-vm. See docs/tickets.md and docs/tickets-design.md.
+
+# none: off (nothing is installed; a runner installed before is removed)
+# external: use an existing Forgejo at claude_tickets_forgejo_url
+# (host and server, which build Forgejo, come later)
+claude_tickets_forgejo_mode: none
+
+# URL of the Forgejo server as work-vm reaches it, e.g. "http://forgejo.lan:3000".
+# Its host is added to the allowlist of the proxy (claude_incus_sandbox_allowed_domains);
+# with https on a port other than 443, the port is added to the CONNECT ports.
+claude_tickets_forgejo_url: ""
+# The organization that holds one repository per project
+claude_tickets_org: claude
+# The bot user of the runner (CLAUDE.md tells Claude that comments of other accounts are
+# the user's)
+claude_tickets_bot: claude-bot
+# File on the host (the machine running the playbook) that holds the token of the bot.
+# It must be readable by the user running the playbook. It is copied to work-vm as
+# /etc/claude-tix/bot-token (dev, 0600); Claude Code is denied reading it.
+claude_tickets_bot_token_file: ""
+
+# Projects the runner works on; one Forgejo repository each (name = repository name).
+#   - name: my-project
+#     path: /workspace/my-project   # a git repository in work-vm
+#     base: main                    # branch the ticket branches start from (default main)
+#   - name: my-manifest             # repo-tool workspace: tickets go to the manifest repository
+#     kind: repo
+#     path: /workspace/my-workspace # the directory that has .repo/
+claude_tickets_projects: []
+
+# Model of the sessions; the labels model/opus and model/sonnet override it
+claude_tickets_default_model: sonnet
+# --model alias -> name written in {model_name} of claude_tickets_commit_trailer
+# (the runner knows sonnet and opus; add aliases you use)
+claude_tickets_model_names: {}
+# Author of the commits of the sessions, "Your Name <you@example.com>" (empty: git's default)
+claude_tickets_commit_author: ""
+# Last line of the commit messages of the sessions ({model_name}: see above)
+claude_tickets_commit_trailer: "Co-Authored-By: {model_name} <noreply@anthropic.com>"
+# Language of the notes the sessions write on the tickets
+claude_tickets_language: English
+# Repository whose issue lists all open tickets by status (empty: no board)
+claude_tickets_board_repo: ""
+
+claude_tickets_poll_seconds: 60
+# Sessions at the same time, and of them with the label "heavy"
+claude_tickets_max_sessions: 4
+claude_tickets_max_heavy: 1
+
+# State of the runner (session IDs, pids, the board issue). On the build data disk it is
+# kept over a restore of the baseline snapshot; elsewhere a restore loses it, which is
+# harmless (the tickets start anew).
+claude_tickets_state_dir: >-
+  {{ (claude_incus_sandbox_work_data_path.rstrip('/') ~ '/claude-tix/state')
+     if claude_incus_sandbox_work_data_size | string | length > 0
+     else '/home/dev/.local/state/claude-tix' }}

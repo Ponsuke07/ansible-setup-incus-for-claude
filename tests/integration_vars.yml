@@ -59,3 +59,16 @@ claude_incus_sandbox_ssh_via_proxy_hosts:
   - "*.example.invalid"
 claude_incus_sandbox_upstream_bypass_domains:
   - ".example.invalid"
+
+# Tickets (role claude_tickets) with an external Forgejo that does not exist: the runner is
+# installed and configured (check_sandbox.sh checks the files, the settings and the
+# allowlist), but cannot connect. make creates the token file with a dummy token.
+# Environment 2 (integration_env2.yml) runs with the tickets off.
+claude_tickets_forgejo_mode: "external"
+claude_tickets_forgejo_url: "http://forgejo.example.invalid:3000"
+claude_tickets_bot_token_file: "/var/tmp/ansible-test/tix-bot-token"
+claude_tickets_projects:
+  - {name: demo, path: /workspace/demo, base: main}
+  - {name: demo-manifest, kind: repo, path: /workspace/demo-repo}
+claude_tickets_commit_author: "Test User <test@example.invalid>"
+claude_tickets_board_repo: "demo"

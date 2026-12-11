@@ -101,3 +101,11 @@
             dest: "{{ claude_incus_sandbox_skills_src }}/dummy/SKILL.md"
             content: "---\n"
             mode: "0644"
+
+    # A dummy bot token for the tickets (claude_tickets_bot_token_file of environment 1)
+    - name: Write a dummy bot token for the tickets
+      when: claude_tickets_bot_token_file | default('') | length > 0
+      ansible.builtin.copy:
+        dest: "{{ claude_tickets_bot_token_file }}"
+        content: "dummy-token-of-the-integration-test\n"
+        mode: "0600"

@@ -7,6 +7,7 @@
 #      allowlist, automatic stop at the deadline, start keeps the state
 #   5. hostdiag: read-only diagnostics, strict arguments
 #   6. the dedicated sshd: only on the work bridge gateway, only the two users
+#   7. tickets (when claude_tickets_forgejo_mode is set): the runner, its settings, the allowlist
 # Run as root-capable user on the machine that runs the environment (the "host"; a VM of
 # the outer sandbox in the integration test). Prints OK / FAIL per check.
 #
@@ -237,6 +238,34 @@ as_dev "timeout 20 ssh -o ExitOnForwardFailure=yes -N -R 18888:127.0.0.1:22 test
 rc=$?
 [ "$rc" = 255 ] && pass "work-vm cannot forward ports through the dedicated sshd" \
   || fail "remote port forwarding through the dedicated sshd: exit code $rc (expected 255)"
+
+TIX_MODE=$(get_var claude_tickets_forgejo_mode)
+if [ "${TIX_MODE:-none}" != none ]; then
+  section "7. tickets: the runner in work-vm (claude_tickets, external)"
+  wvm_root() { inc exec "$WORK_VM" -- sh -c "$1"; }
+  if wvm_root 'test "$(stat -c %U:%a /opt/claude-tix/tix/tix.py)" = root:755 && test "$(stat -c %U:%a /etc/claude-tix/config.toml)" = root:644'; then
+    pass "the runner and its configuration are owned by root"
+  else
+    fail "/opt/claude-tix/tix/tix.py or /etc/claude-tix/config.toml: wrong owner or mode"
+  fi
+  dev_fails "dev cannot change the runner" "touch /opt/claude-tix/tix/tix.py"
+  dev_ok "the token is dev's, mode 0600" "test \"\$(stat -c %U:%a /etc/claude-tix/bot-token)\" = dev:600"
+  dev_ok "the configuration is valid TOML with the projects" \
+    "python3 -c 'import tomllib; c = tomllib.load(open(\"/etc/claude-tix/config.toml\", \"rb\")); assert set(c[\"projects\"]) == {\"demo\", \"demo-manifest\"}; assert c[\"runner\"][\"git_author\"].startswith(\"git -c user.name=\")'"
+  dev_ok "the state directory is on the build data disk" "test -d /build/claude-tix/state -a -O /build/claude-tix/state"
+  if wvm_root 'systemctl --global is-enabled claude-tix.service' >/dev/null 2>&1; then
+    pass "the user unit claude-tix is enabled"
+  else
+    fail "the user unit claude-tix is not enabled"
+  fi
+  dev_ok "managed settings deny reading the token" "grep -q 'Read(//etc/claude-tix/bot-token)' /etc/claude-code/managed-settings.json"
+  dev_ok "managed CLAUDE.md has the tickets section" "grep -q '^## Tickets on Forgejo' /etc/claude-code/CLAUDE.md"
+  if $SUDO grep -Fqx '^forgejo\.example\.invalid$' "/etc/tinyproxy/claude-sandbox/$PROJECT.filter"; then
+    pass "the host of the Forgejo URL is in the allowlist"
+  else
+    fail "the host of the Forgejo URL is not in the allowlist"
+  fi
+fi
 
 echo
 if [ "$fails" -gt 0 ]; then

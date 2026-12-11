@@ -185,6 +185,8 @@ ansible-lint: sync
 templates: sync
 	@echo "=== Jinja2 template syntax check ==="
 	cd $(SRC_DIR) && python3 tests/check_templates.py
+	@echo "=== Templates of the tickets (claude_tickets) rendered with Ansible's filters ==="
+	cd $(SRC_DIR) && python3 tests/check_tickets_templates.py
 
 syntax: sync
 	@echo "=== ansible-playbook --syntax-check ==="

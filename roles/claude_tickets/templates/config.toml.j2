@@ -1,0 +1,42 @@
+# {{ ansible_managed }}
+# Settings of the ticket runner (tix); generated from the claude_tickets_* variables.
+
+[forgejo]
+url = {{ claude_tickets_url | to_json }}
+org = {{ claude_tickets_org | to_json }}
+token_file = {{ claude_tickets_token_path | to_json }}
+
+[runner]
+poll_seconds = {{ claude_tickets_poll_seconds | int }}
+max_sessions = {{ claude_tickets_max_sessions | int }}
+max_heavy = {{ claude_tickets_max_heavy | int }}
+start_gap_seconds = 10
+claude = "claude"
+claude_args = ["--permission-mode", "auto"]
+default_model = {{ claude_tickets_default_model | to_json }}
+language = {{ claude_tickets_language | to_json }}
+{% if claude_tickets_commit_author | length > 0 %}
+{%   set _m = claude_tickets_commit_author | regex_search('^(.+) <(.+)>$', '\\1', '\\2') %}
+git_author = {{ ('git -c user.name="' ~ _m[0] ~ '" -c user.email=' ~ _m[1] ~ ' commit') | to_json }}
+{% endif %}
+commit_trailer = {{ claude_tickets_commit_trailer | to_json }}
+state_dir = {{ claude_tickets_state_dir | to_json }}
+{% if claude_tickets_board_repo | length > 0 %}
+board_repo = {{ claude_tickets_board_repo | to_json }}
+{% endif %}
+ops_dir = {{ claude_tickets_ops_dir | to_json }}
+
+[runner.model_names]
+{% for alias, name in claude_tickets_model_names.items() %}
+{{ alias | to_json }} = {{ name | to_json }}
+{% endfor %}
+{% for p in claude_tickets_projects %}
+
+[projects.{{ p.name | to_json }}]
+path = {{ p.path | to_json }}
+{%   if p.kind | default('git') == 'repo' %}
+kind = "repo"
+{%   else %}
+base = {{ p.base | default('main') | to_json }}
+{%   endif %}
+{% endfor %}

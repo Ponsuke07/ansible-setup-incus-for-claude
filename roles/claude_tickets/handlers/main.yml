@@ -1,0 +1,12 @@
+---
+# dev's systemd starts the runner when dev logs in (no linger). If dev is logged in now,
+# restart it there to use the new code or settings. A restart does not stop the running
+# sessions (KillMode=process); the runner picks them up again.
+- name: Restart the ticket runner
+  delegate_to: "{{ claude_incus_sandbox_work_vm }}"
+  ansible.builtin.shell: |
+    set -eu
+    [ -d /run/user/{{ _claude_incus_sandbox_uid }}/systemd ] || exit 0
+    systemctl --user -M dev@ daemon-reload
+    systemctl --user -M dev@ restart {{ claude_tickets_unit }}
+  changed_when: true

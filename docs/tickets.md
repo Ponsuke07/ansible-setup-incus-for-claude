@@ -1,0 +1,139 @@
+# Tickets: work handed out as Forgejo issues (optional)
+
+[日本語](tickets.ja.md)
+
+With the role `claude_tickets`, you hand out work to Claude Code as issues ("tickets") on a
+Forgejo server. The ticket runner (tix) in work-vm watches the issues and starts a Claude Code
+session for each ticket you set to `status/ready`. The session works on a branch `t/<n>` in a
+worktree next to the project (`/workspace/<project>-t<n>`) and reports on the ticket. You review
+and merge on the host, as with the work of an interactive session.
+
+The design and the reasons behind it are in [tickets-design.md](tickets-design.md). This page
+is about the setup.
+
+Today the role supports `claude_tickets_forgejo_mode: external` only: you use a Forgejo server
+that already runs. Building Forgejo on the host or on a server comes later.
+
+## What the playbook installs
+
+In work-vm (before the `clean-baseline` snapshot, so a restore keeps it):
+
+| What | Where |
+| --- | --- |
+| The runner (`tix.py`, `tix-op`, `tix-note`), owned by root, read-only | `/opt/claude-tix/tix/` |
+| Its settings, generated from the variables | `/etc/claude-tix/config.toml` |
+| The token of the bot (dev, `0600`) | `/etc/claude-tix/bot-token` |
+| The user service of dev (starts when dev logs in; there is no linger) | `/etc/systemd/user/claude-tix.service` |
+| State (session IDs, pids, the board issue) | `/build/claude-tix/state` (`~dev/.local/state/claude-tix` without the build data disk) |
+| Requests of `tix-op` | `/run/user/<uid of dev>/claude-tix/ops` |
+
+And in the settings of Claude Code and the proxy:
+
+- managed settings: deny reading the token and changing the runner; allow writing the `tix-op`
+  request directory.
+- managed CLAUDE.md: a section "Tickets on Forgejo" (how to use `tix-op` and `tix-note`, that
+  only the runner talks to Forgejo, that issues of accounts other than the bot are your
+  instructions).
+- the allowlist of tinyproxy: the host of `claude_tickets_forgejo_url`. With `https` on a port other
+  than 443, that port is added to the CONNECT ports.
+
+With `claude_tickets_forgejo_mode: none` (the default) none of this is there, and a runner the
+playbook installed before is stopped and removed (the state directory stays).
+
+## Prepare Forgejo (once)
+
+1. Create an organization (default `claude`) and one repository per project, with the same name
+   as in `claude_tickets_projects`. Fill the repositories from the host (for example a mirror push
+   of the project); the bot cannot push, and work-vm has no push rights either.
+2. Create the bot user (default `claude-bot`) and a token of the bot with the scopes
+   `read:user`, `read:organization`, `write:issue` and `read:repository`. Put the token in a file on
+   the host that the user who runs the playbook can read, e.g. `~/.config/claude-tix/bot-token`
+   (`chmod 600`).
+3. Create the labels and the team of the bot with `tix.py setup`, run **on the host** from this
+   repository with a token of an owner of the organization (scopes `write:organization` and
+   `read:user`; it is not needed in work-vm, do not put it there, and delete it afterwards):
+
+   ```bash
+   cat > /tmp/tix-setup.toml <<'EOF'
+   [forgejo]
+   url = "http://forgejo.lan:3000"
+   org = "claude"
+   EOF
+   python3 roles/claude_tickets/files/tix/tix.py -c /tmp/tix-setup.toml setup \
+     --admin-token-file ~/.config/claude-tix/admin-token --bot claude-bot
+   ```
+
+   It is idempotent. Run it again when a new version adds a label (e.g. `interactive`); until
+   then the runner works and warns that the label is missing.
+
+## Variables
+
+Set them in `group_vars/all.yml` (or in the `envs/` file of the environment). The defaults and
+their descriptions are in `roles/claude_tickets/defaults/main.yml`.
+
+```yaml
+claude_tickets_forgejo_mode: external
+claude_tickets_forgejo_url: "http://forgejo.lan:3000"
+claude_tickets_bot_token_file: "/home/me/.config/claude-tix/bot-token"   # on the host
+claude_tickets_projects:
+  - name: my-project               # the Forgejo repository
+    path: /workspace/my-project    # a git repository in work-vm
+    base: main                     # branch the ticket branches start from
+  - name: my-manifest              # a repo-tool workspace: tickets go to the manifest repository
+    kind: repo
+    path: /workspace/my-workspace
+claude_tickets_commit_author: "Your Name <you@example.com>"
+claude_tickets_language: English   # of the notes on the tickets
+claude_tickets_board_repo: my-project   # an issue there lists all open tickets (empty: none)
+```
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `claude_tickets_forgejo_mode` | `none` | `none` or `external` |
+| `claude_tickets_forgejo_url` | `""` | URL as work-vm reaches it (scheme, host, port) |
+| `claude_tickets_org` / `claude_tickets_bot` | `claude` / `claude-bot` | Organization and bot user |
+| `claude_tickets_bot_token_file` | `""` | File on the host with the token of the bot |
+| `claude_tickets_projects` | `[]` | Projects: `name`, `path` (under `/workspace`), `base` or `kind: repo` |
+| `claude_tickets_default_model` / `claude_tickets_model_names` | `sonnet` / `{}` | Model of the sessions (labels `model/opus`, `model/sonnet` override it); names for `{model_name}` |
+| `claude_tickets_commit_author` / `claude_tickets_commit_trailer` | `""` / `Co-Authored-By: {model_name} <noreply@anthropic.com>` | Author and last line of the commits of the sessions |
+| `claude_tickets_language` | `English` | Language of the notes |
+| `claude_tickets_board_repo` | `""` | Repository of the board issue |
+| `claude_tickets_poll_seconds` / `_max_sessions` / `_max_heavy` | `60` / `4` / `1` | Polling, sessions at the same time, of them `heavy` |
+| `claude_tickets_state_dir` | `/build/claude-tix/state` | State of the runner (outside `/workspace`) |
+
+The URL must be reachable through tinyproxy of the host: the playbook allows its host, but the
+host machine itself must be able to connect to it (for a LAN address, also check the firewall).
+
+## Using it
+
+- Write a ticket on Forgejo and set `status/ready`. The runner starts a session within
+  `claude_tickets_poll_seconds`. It answers on the ticket and sets `status/review` (done),
+  `status/blocked` (it asks you something; answer with a comment and set `status/ready` again)
+  or `status/failed`.
+- A ticket with the label `interactive` is not started by the runner. Ticket sessions run in the
+  sandbox in auto mode and cannot use `/build`, Incus, `ssh testctl` / test-vm or real hardware;
+  when a session finds that it needs them, it sets `interactive` and `status/blocked` and writes
+  what is left. Take such a ticket over in an interactive session ("take over ticket 12 of
+  my-project"): Claude uses `/opt/claude-tix/tix/tix-op` to read it, comment and set its status.
+- Logs of the runner, in work-vm: `journalctl --user -u claude-tix`.
+- After changing the variables, run the playbook: it restarts the runner if dev is logged in.
+  A restart does not stop the running sessions; the runner picks them up again.
+
+## Moving from claude-tickets
+
+If you ran the runner from a checkout of claude-tickets (`vm/install-runner.sh`, the user unit
+`tix-runner.service`):
+
+1. Set the variables from its `config.toml` (`[projects.*]` become `claude_tickets_projects`,
+   `git_author` becomes `claude_tickets_commit_author`, `token_file` becomes
+   `claude_tickets_bot_token_file`; copy the token to the host).
+2. In work-vm, wait until no session runs (`journalctl --user -u tix-runner` shows as many
+   `end` as `start` lines), then `systemctl --user disable --now tix-runner.service` and remove
+   `~/.config/systemd/user/tix-runner.service`. The playbook stops while that file exists, so that
+   two runners do not start each ticket twice.
+3. Remove what was added to the templates by hand for the old runner (the tickets section of
+   CLAUDE.md, the deny of its token, the Forgejo host in `claude_incus_sandbox_allowed_domains`):
+   the role adds them now.
+4. Run the playbook. The state of the old runner is not moved: a blocked ticket starts a new
+   session when you set it ready (the notes on the ticket stay, the session transcript does not).
+5. Run `tix.py setup` once more (see above) to create the label `interactive`.

@@ -19,3 +19,6 @@ claude_incus_sandbox_acl_name: "claude-sandbox-acl-it2"
 claude_incus_sandbox_work_data_size: ""
 claude_incus_sandbox_work_incus_pool_path: ""
 claude_incus_sandbox_skills_src: ""
+
+# The tickets are on in environment 1 only
+claude_tickets_forgejo_mode: "none"

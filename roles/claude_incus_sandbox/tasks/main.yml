@@ -400,6 +400,14 @@
         _claude_incus_sandbox_proxy_url: >-
           http://{{ (_claude_incus_sandbox_net_json.stdout | from_json).work_gw }}:{{ claude_incus_sandbox_proxy_port }}
 
+    # The ticket settings (role claude_tickets) are checked first: the allowlist, the managed
+    # settings and CLAUDE.md below add to them. public: its variables stay visible to this role.
+    - name: Check the ticket settings
+      ansible.builtin.include_role:
+        name: claude_tickets
+        tasks_from: check.yml
+        public: true
+
     - name: 00. Initialize dedicated Incus project and profile
       ansible.builtin.import_tasks: 00_project.yml
 
@@ -430,6 +438,12 @@
 
     - name: 04. Provision work-vm
       ansible.builtin.import_tasks: 04_work_vm.yml
+
+    # Before 05, which takes the clean-baseline snapshot of work-vm
+    - name: 04b. Install or remove the ticket runner in work-vm
+      ansible.builtin.include_role:
+        name: claude_tickets
+        tasks_from: work_vm.yml
 
     - name: 05. Provision test-vm and connect the tiers (SSH keys, snapshots)
       ansible.builtin.import_tasks: 05_test_vm.yml

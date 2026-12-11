@@ -1,0 +1,8 @@
+---
+# Fixed locations in work-vm (docs/tickets-design.md, "Locations")
+claude_tickets_install_dir: /opt/claude-tix
+claude_tickets_config_dir: /etc/claude-tix
+claude_tickets_token_path: /etc/claude-tix/bot-token
+claude_tickets_unit: claude-tix.service
+# The old manual install (claude-tickets/vm/install-runner.sh) used this unit name
+claude_tickets_legacy_unit: tix-runner.service

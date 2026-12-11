@@ -1,0 +1,22 @@
+# {{ ansible_managed }}
+# Ticket runner (tix) as a systemd user service of dev in work-vm. It runs outside Claude
+# Code's sandbox, so that the sessions can keep their transcripts (needed to resume blocked
+# tickets); each session still sandboxes its own commands.
+[Unit]
+Description=Claude ticket runner (Forgejo issues)
+ConditionUser=dev
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h
+# Proxy settings of work-vm. It also sets PATH, which overrides Environment=, so PATH
+# (with ~/.local/bin for claude) is set on the command line.
+EnvironmentFile=/etc/environment
+ExecStart=/usr/bin/env PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin /usr/bin/python3 -u {{ claude_tickets_install_dir }}/tix/tix.py -c {{ claude_tickets_config_dir }}/config.toml run
+Restart=on-failure
+RestartSec=60
+# A restart of the runner must not kill the running sessions
+KillMode=process
+
+[Install]
+WantedBy=default.target

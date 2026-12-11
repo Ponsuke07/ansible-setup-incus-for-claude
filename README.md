@@ -14,6 +14,7 @@ It combines a VM boundary, a domain allowlist on the host, read-only agent confi
 | --- | --- |
 | This README | Setup, operations, variables and security model (reference) |
 | [docs/tutorial.md](docs/tutorial.md) ([日本語](docs/tutorial.ja.md)) | After the setup: a walkthrough of the usual work (builds, build containers and VMs, test-vm, hostdiag) |
+| [docs/tickets.md](docs/tickets.md) ([日本語](docs/tickets.ja.md)) | Optional: hand out work as Forgejo issues, worked on by a ticket runner in work-vm (role `claude_tickets`) |
 | [docs/three-tier-design.md](docs/three-tier-design.md) ([日本語](docs/three-tier-design.ja.md)) | To understand why the sandbox is built this way, and how it compares with other tools |
 | [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) | Only if your host still runs an environment created with commit `8655355` or older (claude-dev / build-vm layout). Most users can skip it |
 
@@ -202,6 +203,10 @@ The rules for Claude are in `/etc/claude-code/CLAUDE.md` (template `roles/claude
 
 Set `claude_incus_sandbox_skills_src` to a host directory with reviewed skills (one directory per skill with a `SKILL.md`). It is mounted read-only at `~/.claude/skills`. It must be outside `claude_incus_sandbox_project_src` (work-vm can write there); the playbook stops otherwise.
 
+### Tickets (optional)
+
+With `claude_tickets_forgejo_mode: external`, a ticket runner in work-vm starts a Claude Code session for each issue you set to `status/ready` on a Forgejo server. The playbook installs the runner, its settings and the bot token (from a file on the host, `claude_tickets_bot_token_file`), and adds the Forgejo host to the allowlist and a tickets section to CLAUDE.md. It is off by default. See [docs/tickets.md](docs/tickets.md).
+
 ## Operations
 
 | Purpose | Command |
@@ -385,21 +390,28 @@ The host resolves and reaches the internal servers; work-vm does not resolve the
 ├── scripts/restore-baseline.sh   # restore work-vm to the clean-baseline snapshot (host)
 ├── scripts/migrate-claude-memory.sh # copy Claude's memory from an older layout (see docs/migrating-from-claude-dev.md)
 ├── molecule/                     # integration test scenarios (default, env2) for make integration
-├── tests/                        # integration variables, isolation checks
-└── roles/claude_incus_sandbox/
-    ├── defaults/main.yml         # variable defaults
-    ├── files/                    # claude-testctl, claude-hostdiag (host commands)
-    ├── tasks/
-    │   ├── 00_project.yml        # Incus project and profile
-    │   ├── 01_host_network.yml   # bridges, DNS, tinyproxy, Network ACLs
-    │   ├── 01b_host_firewall.yml # UFW / Docker coexistence
-    │   ├── 02_host_access.yml    # state directories, managed settings, testctl, hostdiag, sshd, timer
-    │   ├── 03_instances.yml      # work-vm, test-vm, build data volume
-    │   ├── 04_work_vm.yml        # work-vm configuration
-    │   ├── 05_test_vm.yml        # test-vm, SSH keys, snapshots
-    │   ├── _*.yml                # shared steps (bootstrap, corporate CA, users)
-    │   └── 99_teardown.yml       # teardown
-    └── templates/                # CLAUDE.md, managed settings, tinyproxy, sshd
+├── tests/                        # integration variables, isolation checks, tests of the runner (tix)
+├── roles/claude_incus_sandbox/
+│   ├── defaults/main.yml         # variable defaults
+│   ├── files/                    # claude-testctl, claude-hostdiag (host commands)
+│   ├── tasks/
+│   │   ├── 00_project.yml        # Incus project and profile
+│   │   ├── 01_host_network.yml   # bridges, DNS, tinyproxy, Network ACLs
+│   │   ├── 01b_host_firewall.yml # UFW / Docker coexistence
+│   │   ├── 02_host_access.yml    # state directories, managed settings, testctl, hostdiag, sshd, timer
+│   │   ├── 03_instances.yml      # work-vm, test-vm, build data volume
+│   │   ├── 04_work_vm.yml        # work-vm configuration
+│   │   ├── 05_test_vm.yml        # test-vm, SSH keys, snapshots
+│   │   ├── _*.yml                # shared steps (bootstrap, corporate CA, users)
+│   │   └── 99_teardown.yml       # teardown
+│   └── templates/                # CLAUDE.md, managed settings, tinyproxy, sshd
+└── roles/claude_tickets/         # optional ticket runner (docs/tickets.md)
+    ├── defaults/main.yml         # variables (claude_tickets_*)
+    ├── files/tix/                # the runner: tix.py, tix-op, tix-note
+    ├── files/mirror-to-forgejo.sh
+    ├── tasks/check.yml           # checks; what the sandbox templates add
+    ├── tasks/work_vm.yml         # install or remove the runner in work-vm
+    └── templates/                # config.toml, the user unit
 ```
 
 ## License

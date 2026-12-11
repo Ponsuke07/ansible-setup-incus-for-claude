@@ -1,0 +1,156 @@
+---
+# Install (or remove) the ticket runner in work-vm. Included by the claude_incus_sandbox role
+# after work-vm is configured and before its clean-baseline snapshot is taken, so that the
+# snapshot holds the runner (a restore of the baseline keeps it).
+- name: Ticket runner in work-vm
+  delegate_to: "{{ claude_incus_sandbox_work_vm }}"
+  block:
+    - name: Look for a runner installed by hand (claude-tickets/vm/install-runner.sh)
+      ansible.builtin.stat:
+        path: "/home/dev/.config/systemd/user/{{ claude_tickets_legacy_unit }}"
+      register: _claude_tickets_legacy
+
+    # Also a runner started some other way (by hand, from a checkout): "tix.py ... run" of dev that
+    # is not the installed one. "run --once" is a test run and is left alone
+    - name: Look for another running runner
+      ansible.builtin.shell: |
+        set -uo pipefail
+        pgrep -u dev -af 'tix\.py( .*)? run( |$)' | grep -v -e ' --once' -e ' {{ claude_tickets_install_dir }}/tix/tix\.py ' || true
+      args:
+        executable: /bin/bash
+      register: _claude_tickets_other
+      changed_when: false
+      check_mode: false
+
+    # Two runners on the same Forgejo would start every ticket twice
+    - name: Stop if the runner installed by hand is still there
+      when: claude_tickets_enabled
+      ansible.builtin.assert:
+        that:
+          - not _claude_tickets_legacy.stat.exists
+          - _claude_tickets_other.stdout | length == 0
+        fail_msg: >-
+          work-vm still has the runner installed by hand (/home/dev/.config/systemd/user/{{ claude_tickets_legacy_unit }}),
+          or another runner runs ({{ _claude_tickets_other.stdout_lines | join('; ') }}).
+          In work-vm, wait until no session runs ("journalctl --user -u {{ claude_tickets_legacy_unit }}"),
+          then run "systemctl --user disable --now {{ claude_tickets_legacy_unit }}" and remove the file,
+          and run the playbook again. Its state directory is not moved: running tickets start anew
+          (see "Moving from claude-tickets" in docs/tickets.md).
+        quiet: true
+
+    - name: Install the runner
+      when: claude_tickets_enabled
+      block:
+        # Owned by root and read-only: Claude cannot change its own runner
+        - name: Create the directories of the runner
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          loop:
+            - "{{ claude_tickets_install_dir }}"
+            - "{{ claude_tickets_install_dir }}/tix"
+            - "{{ claude_tickets_config_dir }}"
+          notify: Mark the work-vm snapshot as outdated
+
+        - name: Install the runner (tix.py, tix-op, tix-note)
+          ansible.builtin.copy:
+            src: "tix/{{ item }}"
+            dest: "{{ claude_tickets_install_dir }}/tix/{{ item }}"
+            owner: root
+            group: root
+            mode: "0755"
+          loop: [tix.py, tix-op, tix-note]
+          notify:
+            - Mark the work-vm snapshot as outdated
+            - Restart the ticket runner
+
+        - name: Generate the configuration of the runner
+          ansible.builtin.template:
+            src: config.toml.j2
+            dest: "{{ claude_tickets_config_dir }}/config.toml"
+            owner: root
+            group: root
+            mode: "0644"
+          notify:
+            - Mark the work-vm snapshot as outdated
+            - Restart the ticket runner
+
+        # Plan A of the design: the runner is a user service of dev, so dev owns the token;
+        # the managed settings deny Claude Code reading it
+        - name: Install the token of the bot
+          ansible.builtin.copy:
+            src: "{{ claude_tickets_bot_token_file }}"
+            dest: "{{ claude_tickets_token_path }}"
+            owner: dev
+            group: dev
+            mode: "0600"
+          no_log: true
+          diff: false
+          notify:
+            - Mark the work-vm snapshot as outdated
+            - Restart the ticket runner
+
+        - name: Create the state directory of the runner
+          ansible.builtin.file:
+            path: "{{ claude_tickets_state_dir }}"
+            state: directory
+            owner: dev
+            group: dev
+            mode: "0700"
+          notify: Mark the work-vm snapshot as outdated
+
+        # A user unit for all users, so that dev cannot change it; ConditionUser limits it to dev
+        - name: Install the user unit of the runner
+          ansible.builtin.template:
+            src: claude-tix.service.j2
+            dest: "/etc/systemd/user/{{ claude_tickets_unit }}"
+            owner: root
+            group: root
+            mode: "0644"
+          notify:
+            - Mark the work-vm snapshot as outdated
+            - Restart the ticket runner
+
+        - name: Enable the runner for the user sessions
+          ansible.builtin.command:
+            argv: [systemctl, --global, enable, "{{ claude_tickets_unit }}"]
+            creates: "/etc/systemd/user/default.target.wants/{{ claude_tickets_unit }}"
+          notify:
+            - Mark the work-vm snapshot as outdated
+            - Restart the ticket runner
+
+    - name: Remove the runner
+      when: not claude_tickets_enabled
+      block:
+        - name: Check whether the runner is installed
+          ansible.builtin.stat:
+            path: "/etc/systemd/user/{{ claude_tickets_unit }}"
+          register: _claude_tickets_unit_file
+
+        - name: Stop the runner in a running session of dev
+          when: _claude_tickets_unit_file.stat.exists
+          ansible.builtin.shell: |
+            set -eu
+            [ -d /run/user/{{ _claude_incus_sandbox_uid }}/systemd ] || exit 0
+            systemctl --user -M dev@ stop {{ claude_tickets_unit }}
+          changed_when: true
+
+        - name: Disable the runner
+          when: _claude_tickets_unit_file.stat.exists
+          ansible.builtin.command:
+            argv: [systemctl, --global, disable, "{{ claude_tickets_unit }}"]
+            removes: "/etc/systemd/user/default.target.wants/{{ claude_tickets_unit }}"
+
+        # The state on the build data disk is kept (it is harmless and small)
+        - name: Remove the runner, its configuration and the token
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "/etc/systemd/user/{{ claude_tickets_unit }}"
+            - "{{ claude_tickets_config_dir }}"
+            - "{{ claude_tickets_install_dir }}"
+          notify: Mark the work-vm snapshot as outdated

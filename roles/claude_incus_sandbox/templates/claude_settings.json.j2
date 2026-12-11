@@ -15,7 +15,9 @@
       "Bash(ssh test-vm)",
       "Bash(ssh test-vm *)",
       "Bash(scp *)",
-      "Bash(incus *)"
+      "Bash(incus *)"{% if claude_tickets_enabled %},
+      "Edit(/{{ claude_tickets_ops_dir }}/**)"{% endif %}
+
     ],
     "ask": [
       "Bash(sudo *)",
@@ -24,7 +26,11 @@
     "deny": [
       "Read(./.env)",
       "Read(./.env.*)",
-      "Read(./secrets/**)"
+      "Read(./secrets/**)"{% if claude_tickets_enabled %},
+      "Read(/{{ claude_tickets_token_path }})",
+      "Edit(/{{ claude_tickets_install_dir }}/**)",
+      "Edit(/{{ claude_tickets_config_dir }}/**)"{% endif %}
+
     ]
   },
   "sandbox": {
