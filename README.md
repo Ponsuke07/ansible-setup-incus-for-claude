@@ -268,6 +268,18 @@ claude_incus_sandbox_work_incus_pool_path: "/build/incus"
 
 Teardown runs only when both `--tags teardown` and `-e claude_incus_sandbox_state=absent` are given (to prevent accidents).
 
+### Tickets: Forgejo in a container (`claude_tickets_forgejo_mode: host`)
+
+Optional, off by default (`claude_tickets_forgejo_mode: none` changes nothing). The design is in [docs/tickets-design.md](docs/tickets-design.md). With `host`, the playbook builds a [Forgejo](https://forgejo.org/) for the tickets in an Incus container (Debian 12) of the Incus project of the environment:
+
+- **Network**: its own bridge `incusbr-sbx-tix` (`claude_tickets_forgejo_bridge` / `_cidr` / `_ip`) and the Network ACL `<claude_incus_sandbox_acl_name>-tix`: ingress only from work-vm on tcp 3000, no egress. work-vm reaches it through the host (the work ACL and the host firewall get one rule for it); it does not go through tinyproxy, so no domain is added to the allowlist. The runner's URL is `claude_tickets_forgejo_host_url` (`http://<ip>:3000`).
+- **People** (browser, mirror): an Incus proxy device on `claude_tickets_forgejo_listen_address`:`_listen_port` of the host (default `127.0.0.1:3000`, the host only; set the IP of the host to open it to the LAN).
+- **Forgejo**: the single binary and a systemd service, SQLite, registration off, offline mode, no SSH (git over HTTP). The playbook host downloads the binary from `codeberg.org` (work-vm needs no access to it): set `claude_tickets_forgejo_version` (e.g. `12.0.0`) and `claude_tickets_forgejo_sha256` (of `forgejo-<version>-linux-amd64`; there are no defaults). If the host cannot reach codeberg.org, put the file on the host and set `claude_tickets_forgejo_binary_src`. `git` is installed in the container once, through the host tinyproxy (its allowlist needs `debian.org`) over a temporary proxy device.
+- **Data**: the storage volume `forgejo-data` (`/var/lib/forgejo`); it survives rebuilding the container. Backup: `incus --project claude-sandbox exec forgejo -- runuser -u git -- /usr/local/bin/forgejo --config /etc/forgejo/app.ini dump -f /var/lib/forgejo/forgejo-dump.zip` (not automated).
+- **Initial setup** (idempotent): the administrator `claude_tickets_forgejo_admin` (password in `<state dir>/forgejo/admin-password`, `0600`, root; no token of the administrator is ever made), the organization `claude_tickets_org`, the labels (including `interactive`), the team `claude` (code read, issues write), the bot `claude_tickets_forgejo_bot` and its token, which goes to `claude_tickets_forgejo_bot_token_dest` in work-vm (owner `dev`, `0600`). The token is made again only if the one in work-vm does not work.
+- **People's accounts** are not made by the playbook: log in as the administrator and create yours, then list it in `claude_tickets_forgejo_owners` and run the playbook again to make it an owner of the organization.
+- **Teardown** deletes the container, the bridge and the ACL, but keeps the data volume (marked `user.claude-incus-sandbox.keep=true`; so the Incus project is kept as well) and `<state dir>/forgejo` (administrator password, secrets, binary). Delete them by hand to start over: `incus --project claude-sandbox storage volume delete default custom/forgejo-data`.
+
 ## Multiple environments (one per project)
 
 One host can run several environments (a work-vm and test-vm pair each). With one environment per project, Claude in an environment sees only that environment's `/workspace`.
@@ -292,9 +304,10 @@ Run in work-vm:
 | `make build` | Run `lint` and `syntax` |
 | `make lint` | `yamllint`, `ansible-lint`, and the template syntax check (`make templates`) |
 | `make syntax` | `ansible-playbook --syntax-check` |
+| `make unit` | Offline tests (no Incus): the setup script of the tickets Forgejo against a fake of its API (`tests/test_forgejo_setup.py`). Part of `make build` |
 | `make integration-vm` | Run the integration test in disposable build VMs, one per Ubuntu release in `IT_VM_RELEASES` (default `24.04 26.04`; `make -j2` runs them side by side): `tests/integration_vm.sh` creates the VM in your Incus project, sets the proxy in it, copies the sources (without `group_vars/`), runs `make integration` in it, copies the logs to `/var/tmp/ansible-test/vm-logs/<VM>` and deletes the VM (`IT_VM_KEEP=1` keeps it). No sudo in work-vm. `IT_ENVS=2` is passed on |
 | `make integration-upgrade-vm` | Test the upgrade from the latest tag (`IT_UPGRADE_FROM`) to the working tree, per release: a full run of the old version kept as a base VM, then the integration test of the working tree on a copy of it. Run it before tagging (see [CHANGELOG.md](CHANGELOG.md#releasing)) |
-| `make integration` | Inside the build VM only (run by `make integration-vm`). With Molecule (`molecule/`): prepare the VM (Incus, storage pool), build one environment (`tests/integration_vars.yml`) with the playbook (converge), run it again and check that nothing changed (idempotence), then check the isolation (verify, `tests/check_sandbox.sh`: egress, read-only Claude configuration, build containers, test-vm through testctl incl. USB allowlist, deadline and automatic stop, hostdiag, dedicated sshd). `IT_ENVS=2` adds a second environment (scenario `env2`) |
+| `make integration` | Inside the build VM only (run by `make integration-vm`). With Molecule (`molecule/`): prepare the VM (Incus, storage pool), build one environment (`tests/integration_vars.yml`) with the playbook (converge), run it again and check that nothing changed (idempotence), then check the isolation (verify, `tests/check_sandbox.sh`: egress, read-only Claude configuration, build containers, test-vm through testctl incl. USB allowlist, deadline and automatic stop, hostdiag, dedicated sshd). `IT_ENVS=2` adds a second environment (scenario `env2`). `IT_TICKETS=1` also builds the Forgejo of the tickets in environment 1 (scenario `tickets`; set the version and sha256 in `tests/integration_tickets.yml` first) and checks it (`tests/check_tickets.sh`) |
 | `make integration-teardown` | Inside the build VM (`IT_VM_KEEP=1`): tear down the environments created by the integration test |
 | `make clean` | Delete the work directory `/var/tmp/ansible-test` |
 
@@ -352,6 +365,7 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_work_snapshot` / `_work_refresh_snapshot` | `true` / `false` | `clean-baseline` snapshot of work-vm |
 | `claude_incus_sandbox_manage_host_firewall` | `true` | Coexistence with UFW / Docker |
 | `claude_incus_sandbox_incus_project` | `claude-sandbox` | Incus project (lowercase letters, digits, `-`) |
+| `claude_tickets_forgejo_mode` | `none` | `host`: Forgejo for the tickets in a container (see above); the other settings are in `roles/claude_tickets_forgejo/defaults/main.yml` and the network ones (`_bridge`, `_cidr`, `_ip`, `_port`) in the defaults of `claude_incus_sandbox` |
 
 ### Behind a corporate proxy
 
@@ -397,7 +411,7 @@ The host resolves and reaches the internal servers; work-vm does not resolve the
 ├── scripts/work-vm-shell.sh      # shell in work-vm from the host (incus exec)
 ├── scripts/restore-baseline.sh   # restore work-vm to the clean-baseline snapshot (host)
 ├── scripts/migrate-claude-memory.sh # copy Claude's memory from an older layout (see docs/migrating-from-claude-dev.md)
-├── molecule/                     # integration test scenarios (default, env2) for make integration
+├── molecule/                     # integration test scenarios (default, env2, tickets) for make integration
 ├── tests/                        # integration variables, isolation checks, tests of the runner (tix)
 ├── roles/claude_incus_sandbox/
 │   ├── defaults/main.yml         # variable defaults
@@ -419,6 +433,7 @@ The host resolves and reaches the internal servers; work-vm does not resolve the
 │   ├── tasks/check.yml           # checks; what the sandbox templates add
 │   ├── tasks/work_vm.yml         # install or remove the runner in work-vm
 │   └── templates/                # config.toml, the user unit
+├── roles/claude_tickets_forgejo/ # optional Forgejo of the tickets in an Incus container (mode host)
 └── roles/claude_tickets_mirror/  # optional mirror of the host repositories to Forgejo (script, units)
 ```
 

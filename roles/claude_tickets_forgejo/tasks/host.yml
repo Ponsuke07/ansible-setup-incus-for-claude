@@ -1,0 +1,548 @@
+---
+# Forgejo in a container of the sandbox Incus project, on its own bridge. Everything runs on
+# the host through the incus command: the container has no egress and no python, so the
+# files are pushed and the commands run with incus exec, and the API is used through the
+# proxy device (the address of the people).
+
+- name: Check the settings of the Forgejo container
+  vars:
+    _claude_tickets_forgejo_port_str: "{{ claude_tickets_forgejo_port | string }}"
+  ansible.builtin.assert:
+    that:
+      - claude_tickets_forgejo_version is match('^[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.+-]*)?$')
+      - claude_tickets_forgejo_sha256 is match('^[0-9a-f]{64}$')
+      - claude_tickets_forgejo_binary_src | length == 0 or claude_tickets_forgejo_binary_src is match('^/[A-Za-z0-9._/-]+$')
+      - claude_tickets_forgejo_bridge is match('^[A-Za-z0-9][A-Za-z0-9-]{0,14}$')
+      - claude_tickets_forgejo_container is match('^[a-z][a-z0-9-]*$')
+      - claude_tickets_forgejo_data_volume is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - claude_tickets_forgejo_data_size | string is match('^([0-9]+[A-Za-z]*)?$')
+      - _claude_tickets_forgejo_port_str is match('^[0-9]+$')
+      - claude_tickets_forgejo_listen_port | string is match('^[0-9]+$')
+      - claude_tickets_forgejo_listen_address is match('^[0-9.]+$')
+      - claude_tickets_org is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - claude_tickets_forgejo_admin is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - claude_tickets_forgejo_bot is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - claude_tickets_forgejo_admin != claude_tickets_forgejo_bot
+      - claude_tickets_forgejo_owners | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]*$') | list | length
+        == claude_tickets_forgejo_owners | length
+      - claude_tickets_forgejo_bot_token_dest is match('^/[A-Za-z0-9._/-]+$')
+      - claude_tickets_forgejo_bot_token_owner is match('^[a-z_][a-z0-9_-]*$')
+      - claude_tickets_forgejo_root_url is match('^https?://[^\s]+$')
+      - claude_tickets_forgejo_state_dir is match('^/[A-Za-z0-9._/-]+$')
+    fail_msg: >-
+      Check the claude_tickets_* settings (see roles/claude_tickets_forgejo/defaults/main.yml):
+      claude_tickets_forgejo_version (e.g. 12.0.0) and claude_tickets_forgejo_sha256 (64 hex digits of
+      forgejo-<version>-linux-amd64) must be set; names are letters, digits, ".", "_" and "-";
+      the listen address is an IPv4 address.
+    quiet: true
+
+- name: Derive the gateway and subnet of the Forgejo bridge
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import ipaddress, json, sys
+        iface = ipaddress.ip_interface(sys.argv[1])
+        if ipaddress.ip_address(sys.argv[2]) not in iface.network or ipaddress.ip_address(sys.argv[2]) == iface.ip:
+            sys.exit("claude_tickets_forgejo_ip (%s) must be in claude_tickets_forgejo_cidr (%s), and not its gateway" % (sys.argv[2], sys.argv[1]))
+        print(json.dumps({"gw": str(iface.ip), "subnet": str(iface.network)}))
+      - "{{ claude_tickets_forgejo_cidr }}"
+      - "{{ claude_tickets_forgejo_ip }}"
+  register: _claude_tickets_forgejo_net
+  changed_when: false
+
+- name: Set the derived network facts of Forgejo
+  ansible.builtin.set_fact:
+    _claude_tickets_forgejo_gw: "{{ (_claude_tickets_forgejo_net.stdout | from_json).gw }}"
+    _claude_tickets_forgejo_subnet: "{{ (_claude_tickets_forgejo_net.stdout | from_json).subnet }}"
+    # The address the host connects to for the API (the proxy device)
+    _claude_tickets_forgejo_api_url: >-
+      http://{{ '127.0.0.1' if claude_tickets_forgejo_listen_address == '0.0.0.0'
+                else claude_tickets_forgejo_listen_address }}:{{ claude_tickets_forgejo_listen_port }}
+
+# Stop before creating anything if the subnet overlaps another Incus network or a bridge of
+# this environment
+- name: Check that the Forgejo bridge subnet does not overlap other Incus networks
+  ansible.builtin.shell: |
+    set -eo pipefail
+    incus network list -f json | python3 -c '
+    import ipaddress, json, sys
+    mine = ipaddress.ip_network("{{ _claude_tickets_forgejo_subnet }}")
+    own = "{{ claude_tickets_forgejo_bridge }}"
+    errors = []
+    for cidr, what in (("{{ claude_incus_sandbox_work_cidr }}", "the work bridge"),
+                       ("{{ claude_incus_sandbox_test_cidr }}", "the test bridge")):
+        if mine.overlaps(ipaddress.ip_interface(cidr).network):
+            errors.append("overlaps %s (%s)" % (what, cidr))
+    for net in json.load(sys.stdin):
+        addr = (net.get("config") or {}).get("ipv4.address", "")
+        if not net.get("managed") or net["name"] == own or addr in ("", "none"):
+            continue
+        if mine.overlaps(ipaddress.ip_interface(addr).network):
+            errors.append("overlaps Incus network %s (%s)" % (net["name"], addr))
+    if errors:
+        sys.exit("ERROR: claude_tickets_forgejo_cidr (%s) %s. Use another value." % (mine, "; ".join(errors)))
+    '
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+# ---- Files on the host: binary, secrets, password of the administrator ----
+- name: Create the directory of the Forgejo files on the host
+  become: true
+  ansible.builtin.file:
+    path: "{{ claude_tickets_forgejo_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Set the path of the Forgejo binary on the host
+  ansible.builtin.set_fact:
+    _claude_tickets_forgejo_bin: "{{ claude_tickets_forgejo_state_dir }}/forgejo-{{ claude_tickets_forgejo_version }}-linux-amd64"
+
+# The host that runs the playbook downloads the binary (codeberg.org is not in the
+# allowlist of work-vm); the sha256 is the one of the variable
+- name: Download the Forgejo binary
+  become: true
+  when: claude_tickets_forgejo_binary_src | length == 0
+  environment:
+    http_proxy: "{{ claude_incus_sandbox_upstream_proxy }}"
+    https_proxy: "{{ claude_incus_sandbox_upstream_proxy }}"
+  ansible.builtin.get_url:
+    url: "{{ claude_tickets_forgejo_download_url }}"
+    dest: "{{ _claude_tickets_forgejo_bin }}"
+    checksum: "sha256:{{ claude_tickets_forgejo_sha256 }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+# copy's checksum is sha1 only: the sha256 is checked below
+- name: Copy the Forgejo binary that is already on the host
+  become: true
+  when: claude_tickets_forgejo_binary_src | length > 0
+  ansible.builtin.copy:
+    src: "{{ claude_tickets_forgejo_binary_src }}"
+    dest: "{{ _claude_tickets_forgejo_bin }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check the sha256 of the Forgejo binary
+  become: true
+  ansible.builtin.stat:
+    path: "{{ _claude_tickets_forgejo_bin }}"
+    checksum_algorithm: sha256
+  register: _claude_tickets_forgejo_bin_stat
+
+- name: Stop if the Forgejo binary is not the expected one
+  ansible.builtin.assert:
+    that:
+      - _claude_tickets_forgejo_bin_stat.stat.checksum == claude_tickets_forgejo_sha256
+    fail_msg: >-
+      {{ _claude_tickets_forgejo_bin }} does not have the sha256 claude_tickets_forgejo_sha256
+      ({{ claude_tickets_forgejo_sha256 }}).
+    quiet: true
+
+# SECRET_KEY and INTERNAL_TOKEN are made once and kept, so that app.ini is the same on every
+# run (Forgejo does not write to it) and a rebuilt container keeps working with its data
+- name: Make the secrets of Forgejo and the password of the administrator (once)
+  become: true
+  ansible.builtin.shell: |
+    set -eo pipefail
+    umask 077
+    D="{{ claude_tickets_forgejo_state_dir }}"
+    BIN="{{ _claude_tickets_forgejo_bin }}"
+    make_file() {   # name, command that prints the content
+      if [ ! -s "$D/$1" ]; then
+        "${@:2}" > "$D/$1.tmp"
+        mv "$D/$1.tmp" "$D/$1"
+        echo CHANGED
+      fi
+    }
+    make_file secret-key "$BIN" generate secret SECRET_KEY
+    make_file internal-token "$BIN" generate secret INTERNAL_TOKEN
+    # Forgejo writes a JWT_SECRET into app.ini at its first start (even with oauth2 off), and it
+    # cannot write the read-only app.ini: it gets one here
+    make_file jwt-secret "$BIN" generate secret JWT_SECRET
+    make_file admin-password python3 -c 'import secrets; print(secrets.token_hex(24))'
+  args:
+    executable: /bin/bash
+  register: _claude_tickets_forgejo_secrets
+  changed_when: "'CHANGED' in _claude_tickets_forgejo_secrets.stdout"
+
+- name: Read the secrets of Forgejo
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ claude_tickets_forgejo_state_dir }}/{{ item }}"
+  loop: [secret-key, internal-token, jwt-secret]
+  register: _claude_tickets_forgejo_secret_files
+  no_log: true
+
+- name: Render app.ini and the unit of Forgejo on the host
+  become: true
+  vars:
+    _claude_tickets_forgejo_secret_key: >-
+      {{ (_claude_tickets_forgejo_secret_files.results | selectattr('item', 'eq', 'secret-key') | first).content
+         | b64decode | trim }}
+    _claude_tickets_forgejo_internal_token: >-
+      {{ (_claude_tickets_forgejo_secret_files.results | selectattr('item', 'eq', 'internal-token') | first).content
+         | b64decode | trim }}
+    _claude_tickets_forgejo_jwt_secret: >-
+      {{ (_claude_tickets_forgejo_secret_files.results | selectattr('item', 'eq', 'jwt-secret') | first).content
+         | b64decode | trim }}
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ claude_tickets_forgejo_state_dir }}/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop:
+    - { src: app.ini.j2, dest: app.ini }
+    - { src: forgejo.service.j2, dest: forgejo.service }
+  loop_control:
+    label: "{{ item.dest }}"
+  no_log: true
+
+# ---- Network: own bridge, no egress, ingress only from work-vm ----
+- name: Configure the Forgejo bridge
+  ansible.builtin.shell: |
+    set -e
+    NET="{{ claude_tickets_forgejo_bridge }}"
+    OWNER_KEY="user.claude-incus-sandbox.project"
+    OWNER="{{ claude_incus_sandbox_incus_project }}"
+    if ! incus network show "$NET" >/dev/null 2>&1; then
+      incus network create "$NET" "$OWNER_KEY=$OWNER"
+      echo CHANGED
+    else
+      CURRENT_OWNER=$(incus network get "$NET" "$OWNER_KEY")
+      if [ -n "$CURRENT_OWNER" ] && [ "$CURRENT_OWNER" != "$OWNER" ]; then
+        echo "ERROR: bridge $NET belongs to the environment (Incus project) $CURRENT_OWNER." >&2
+        echo "       Use another claude_tickets_forgejo_bridge for $OWNER." >&2
+        exit 1
+      fi
+      if [ -z "$CURRENT_OWNER" ]; then
+        incus network set "$NET" "$OWNER_KEY=$OWNER"
+        echo CHANGED
+      fi
+    fi
+    set_if_diff() {
+      if [ "$(incus network get "$NET" "$1")" != "$2" ]; then
+        incus network set "$NET" "$1=$2"
+        echo CHANGED
+      fi
+    }
+    set_if_diff ipv4.address "{{ claude_tickets_forgejo_cidr }}"
+    set_if_diff ipv4.nat false
+    set_if_diff ipv6.address none
+    set_if_diff dns.domain tix
+    set_if_diff raw.dnsmasq no-resolv
+  args:
+    executable: /bin/bash
+  register: _claude_tickets_forgejo_bridge_result
+  changed_when: "'CHANGED' in _claude_tickets_forgejo_bridge_result.stdout"
+
+- name: Configure the Forgejo Network ACL (ingress only from work-vm, no egress)
+  vars:
+    _claude_tickets_forgejo_acl:
+      ingress:
+        - action: allow
+          description: "HTTP from {{ claude_incus_sandbox_work_vm }}"
+          source: "{{ claude_incus_sandbox_work_vm_ip }}"
+          protocol: tcp
+          destination_port: "{{ claude_tickets_forgejo_port | string }}"
+          state: enabled
+      egress: []
+  ansible.builtin.shell: |
+    set -e
+    ACL="{{ claude_incus_sandbox_acl_name }}-tix"
+    OWNER_KEY="user.claude-incus-sandbox.project"
+    OWNER="{{ claude_incus_sandbox_incus_project }}"
+    if ! incus network acl show "$ACL" >/dev/null 2>&1; then
+      incus network acl create "$ACL"
+    else
+      CURRENT_OWNER=$(incus network acl get "$ACL" "$OWNER_KEY")
+      if [ -n "$CURRENT_OWNER" ] && [ "$CURRENT_OWNER" != "$OWNER" ]; then
+        echo "ERROR: network ACL $ACL belongs to the environment (Incus project) $CURRENT_OWNER." >&2
+        echo "       Use a different claude_incus_sandbox_acl_name for $OWNER." >&2
+        exit 1
+      fi
+    fi
+    BEFORE=$(incus network acl show "$ACL")
+    incus network acl edit "$ACL" << 'ACL_EOF'
+    description: "Traffic of the Forgejo container (managed by Ansible)"
+    config:
+      user.claude-incus-sandbox.project: "{{ claude_incus_sandbox_incus_project }}"
+    {{ _claude_tickets_forgejo_acl | to_nice_yaml(indent=2) }}
+    ACL_EOF
+    if [ "$BEFORE" != "$(incus network acl show "$ACL")" ]; then
+      echo CHANGED
+    fi
+    NET="{{ claude_tickets_forgejo_bridge }}"
+    set_if_diff() {
+      if [ "$(incus network get "$NET" "$1")" != "$2" ]; then
+        incus network set "$NET" "$1=$2"
+        echo CHANGED
+      fi
+    }
+    set_if_diff security.acls "$ACL"
+    set_if_diff security.acls.default.egress.action reject
+    set_if_diff security.acls.default.ingress.action reject
+  args:
+    executable: /bin/bash
+  register: _claude_tickets_forgejo_acl_result
+  changed_when: "'CHANGED' in _claude_tickets_forgejo_acl_result.stdout"
+
+# ---- Data volume and container ----
+# The volume holds what cannot be regenerated: the teardown keeps it (the keep flag) and so
+# does a rebuilt container
+- name: Create the data volume of Forgejo
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_incus_sandbox_incus_project }}"
+    POOL="{{ claude_incus_sandbox_storage_pool }}"
+    VOL="{{ claude_tickets_forgejo_data_volume }}"
+    SIZE="{{ claude_tickets_forgejo_data_size }}"
+    if ! incus --project "$P" storage volume show "$POOL" "custom/$VOL" >/dev/null 2>&1; then
+      ARGS=(user.claude-incus-sandbox.keep=true)
+      [ -z "$SIZE" ] || ARGS+=("size=$SIZE")
+      incus --project "$P" storage volume create "$POOL" "$VOL" "${ARGS[@]}"
+      echo CHANGED
+    fi
+  args:
+    executable: /bin/bash
+  register: _claude_tickets_forgejo_volume
+  changed_when: "'CHANGED' in _claude_tickets_forgejo_volume.stdout"
+
+- name: Create the Forgejo container
+  community.general.lxd_container:
+    url: "{{ claude_incus_sandbox_incus_socket }}"
+    project: "{{ claude_incus_sandbox_incus_project }}"
+    name: "{{ claude_tickets_forgejo_container }}"
+    type: container
+    state: started
+    source:
+      type: image
+      mode: pull
+      server: https://images.linuxcontainers.org
+      protocol: simplestreams
+      alias: "{{ claude_tickets_forgejo_image_alias }}"
+    config:
+      boot.autostart: "true"
+    devices:
+      eth0:
+        type: nic
+        network: "{{ claude_tickets_forgejo_bridge }}"
+        ipv4.address: "{{ claude_tickets_forgejo_ip }}"
+      data:
+        type: disk
+        pool: "{{ claude_incus_sandbox_storage_pool }}"
+        source: "{{ claude_tickets_forgejo_data_volume }}"
+        path: /var/lib/forgejo
+      # The people (browser, mirror) reach Forgejo here. The connection is made inside the
+      # container (loopback), so the ACL of the bridge does not apply to it.
+      web:
+        type: proxy
+        listen: "tcp:{{ claude_tickets_forgejo_listen_address }}:{{ claude_tickets_forgejo_listen_port }}"
+        connect: "tcp:127.0.0.1:{{ claude_tickets_forgejo_port }}"
+
+- name: Wait for the Forgejo container
+  ansible.builtin.shell: |
+    set -o pipefail
+    for i in $(seq 1 60); do
+      incus --project {{ claude_incus_sandbox_incus_project }} exec {{ claude_tickets_forgejo_container }} -- \
+        sh -c 'systemctl is-system-running 2>/dev/null | grep -qE "running|degraded"' && exit 0
+      sleep 2
+    done
+    exit 1
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+# ---- Inside the container: git (Forgejo needs it), user, binary, config, service ----
+# The container has no egress. git comes from the Debian mirrors through the tinyproxy of
+# the host (its allowlist needs debian.org), over a temporary proxy device that listens
+# inside the container; the device is removed again.
+- name: Provision the Forgejo container
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_incus_sandbox_incus_project }}"
+    C="{{ claude_tickets_forgejo_container }}"
+    D="{{ claude_tickets_forgejo_state_dir }}"
+    x() { incus --project "$P" exec "$C" -- "$@"; }
+    remote_sha() { { x sh -c "sha256sum '$1' 2>/dev/null" || true; } | cut -d' ' -f1; }
+    CHANGED_FILES=0
+    push_if_diff() {   # source destination mode
+      if [ "$(sha256sum "$1" | cut -d' ' -f1)" != "$(remote_sha "$2")" ]; then
+        incus --project "$P" file push "$1" "$C$2" --mode "$3" --uid 0 --gid 0
+        CHANGED_FILES=1
+        echo "CHANGED: $2"
+      fi
+    }
+
+    if ! x sh -c 'command -v git >/dev/null'; then
+      incus --project "$P" config device remove "$C" aptproxy >/dev/null 2>&1 || true
+      incus --project "$P" config device add "$C" aptproxy proxy bind=container \
+        listen=tcp:127.0.0.1:3128 connect=tcp:{{ _claude_incus_sandbox_work_gw }}:{{ claude_incus_sandbox_proxy_port }}
+      trap 'incus --project "$P" config device remove "$C" aptproxy >/dev/null 2>&1 || true' EXIT
+      x sh -c 'printf "Acquire::http::Proxy \"http://127.0.0.1:3128\";\nAcquire::https::Proxy \"http://127.0.0.1:3128\";\n" > /etc/apt/apt.conf.d/99proxy'
+      for i in 1 2 3; do
+        x sh -c 'export DEBIAN_FRONTEND=noninteractive
+          apt-get update && apt-get install -y --no-install-recommends git ca-certificates' && break
+        [ "$i" = 3 ] && exit 1
+        sleep 10
+      done
+      x rm -f /etc/apt/apt.conf.d/99proxy
+      echo "CHANGED: git installed"
+    fi
+
+    if ! x id git >/dev/null 2>&1; then
+      x useradd --system --user-group --home-dir /var/lib/forgejo --shell /bin/bash --comment Forgejo git
+      echo "CHANGED: user git"
+    fi
+    x chown git:git /var/lib/forgejo
+    x install -d -o root -g git -m 0750 /etc/forgejo
+
+    push_if_diff "{{ _claude_tickets_forgejo_bin }}" /usr/local/bin/forgejo 0755
+    push_if_diff "$D/app.ini" /etc/forgejo/app.ini 0640
+    x chown root:git /etc/forgejo/app.ini
+    push_if_diff "$D/forgejo.service" /etc/systemd/system/forgejo.service 0644
+
+    x systemctl daemon-reload
+    x systemctl enable forgejo >/dev/null 2>&1
+    if [ "$CHANGED_FILES" = 1 ]; then
+      x systemctl restart forgejo
+    else
+      x systemctl start forgejo
+    fi
+  args:
+    executable: /bin/bash
+  become: true
+  register: _claude_tickets_forgejo_provision
+  changed_when: "'CHANGED' in _claude_tickets_forgejo_provision.stdout"
+
+# ---- Initial setup ----
+- name: Create the administrator and the bot
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_incus_sandbox_incus_project }}"
+    C="{{ claude_tickets_forgejo_container }}"
+    PASSWORD_FILE="{{ claude_tickets_forgejo_state_dir }}/admin-password"
+    fj() { incus --project "$P" exec "$C" -- runuser -u git -- env FORGEJO_WORK_DIR=/var/lib/forgejo \
+      /usr/local/bin/forgejo --config /etc/forgejo/app.ini "$@"; }
+    # Wait until the database is ready (the first start makes it)
+    for i in $(seq 1 60); do
+      fj admin user list >/dev/null 2>&1 && break
+      [ "$i" = 60 ] && { fj admin user list; exit 1; }
+      sleep 2
+    done
+    USERS=$(fj admin user list | awk 'NR > 1 {print $2}')
+    PW=$(cat "$PASSWORD_FILE")
+    if ! grep -qx "{{ claude_tickets_forgejo_admin }}" <<< "$USERS"; then
+      fj admin user create --admin --username "{{ claude_tickets_forgejo_admin }}" \
+        --email "{{ claude_tickets_forgejo_admin }}@forgejo.invalid" --password "$PW" --must-change-password=false >/dev/null
+      echo "CHANGED: administrator"
+    else
+      # The file is the truth: the password is set again if it is not the one in the file
+      fj admin user change-password --username "{{ claude_tickets_forgejo_admin }}" --password "$PW" --must-change-password=false >/dev/null
+    fi
+    if ! grep -qx "{{ claude_tickets_forgejo_bot }}" <<< "$USERS"; then
+      fj admin user create --username "{{ claude_tickets_forgejo_bot }}" \
+        --email "{{ claude_tickets_forgejo_bot }}@forgejo.invalid" --random-password --must-change-password=false >/dev/null
+      echo "CHANGED: bot"
+    fi
+  args:
+    executable: /bin/bash
+  become: true
+  register: _claude_tickets_forgejo_users
+  changed_when: "'CHANGED' in _claude_tickets_forgejo_users.stdout"
+  no_log: true
+
+# Only the API of Forgejo with the password of the administrator: no token of the
+# administrator is ever made, so there is none to delete afterwards
+- name: Set up the organization, labels, team and owners
+  become: true
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -I
+      - "{{ role_path }}/files/forgejo_setup.py"
+      - setup
+      - --url
+      - "{{ _claude_tickets_forgejo_api_url }}"
+      - --admin
+      - "{{ claude_tickets_forgejo_admin }}"
+      - --password-file
+      - "{{ claude_tickets_forgejo_state_dir }}/admin-password"
+      - --org
+      - "{{ claude_tickets_org }}"
+      - --bot
+      - "{{ claude_tickets_forgejo_bot }}"
+      - --owners
+      - "{{ claude_tickets_forgejo_owners | join(',') }}"
+  register: _claude_tickets_forgejo_setup
+  changed_when: "'CHANGED' in _claude_tickets_forgejo_setup.stdout"
+
+- name: Report the owners that do not exist yet
+  ansible.builtin.debug:
+    msg: "{{ _claude_tickets_forgejo_setup.stdout_lines | select('match', '^SKIPPED:') | list }}"
+  when: _claude_tickets_forgejo_setup.stdout is search('SKIPPED:')
+
+# ---- The token of the bot goes to work-vm ----
+- name: Read the token of the bot in work-vm
+  ansible.builtin.command:
+    argv:
+      - incus
+      - --project
+      - "{{ claude_incus_sandbox_incus_project }}"
+      - exec
+      - "{{ claude_incus_sandbox_work_vm }}"
+      - --
+      - cat
+      - "{{ claude_tickets_forgejo_bot_token_dest }}"
+  register: _claude_tickets_forgejo_token_cur
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Check that the token of the bot in work-vm still works
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -I
+      - "{{ role_path }}/files/forgejo_setup.py"
+      - check-token
+      - --url
+      - "{{ _claude_tickets_forgejo_api_url }}"
+      - --bot
+      - "{{ claude_tickets_forgejo_bot }}"
+    stdin: "{{ _claude_tickets_forgejo_token_cur.stdout | default('') }}"
+  register: _claude_tickets_forgejo_token_check
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Make a new token of the bot and put it in work-vm
+  when: _claude_tickets_forgejo_token_check.rc != 0
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_incus_sandbox_incus_project }}"
+    TOKEN=$(incus --project "$P" exec "{{ claude_tickets_forgejo_container }}" -- runuser -u git -- \
+      env FORGEJO_WORK_DIR=/var/lib/forgejo /usr/local/bin/forgejo --config /etc/forgejo/app.ini \
+      admin user generate-access-token --username "{{ claude_tickets_forgejo_bot }}" \
+      --token-name "tix-$(date +%s)" --scopes all --raw)
+    [ -n "$TOKEN" ]
+    DEST="{{ claude_tickets_forgejo_bot_token_dest }}"
+    printf '%s\n' "$TOKEN" | incus --project "$P" exec "{{ claude_incus_sandbox_work_vm }}" -- sh -c "
+      set -e
+      install -d -m 0755 \"$(dirname "$DEST")\"
+      umask 077
+      cat > \"$DEST.tmp\"
+      chown {{ claude_tickets_forgejo_bot_token_owner }}: \"$DEST.tmp\"
+      mv \"$DEST.tmp\" \"$DEST\""
+  args:
+    executable: /bin/bash
+  no_log: true
+  changed_when: true

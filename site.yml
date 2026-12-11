@@ -8,4 +8,6 @@
   force_handlers: true
   roles:
     - role: claude_incus_sandbox
+    # Forgejo for the tickets (does nothing unless claude_tickets_forgejo_mode is "host")
+    - role: claude_tickets_forgejo
     - role: claude_tickets_mirror

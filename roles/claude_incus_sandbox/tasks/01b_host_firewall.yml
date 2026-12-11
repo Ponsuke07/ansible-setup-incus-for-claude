@@ -9,6 +9,11 @@
     state: present
     reload: true
 
+# The bridge of the Forgejo container of the tickets (claude_tickets_forgejo_mode: host)
+- name: Set the bridges of the optional parts
+  ansible.builtin.set_fact:
+    _claude_incus_sandbox_tix_bridges: "{{ [claude_tickets_forgejo_bridge] if claude_tickets_forgejo_mode == 'host' else [] }}"
+
 - name: Check if UFW is active on host
   become: true
   ansible.builtin.shell: |
@@ -44,9 +49,7 @@
         interface: "{{ item }}"
         to_port: "53"
         comment: "{{ claude_incus_sandbox_fw_comment }}"
-      loop:
-        - "{{ claude_incus_sandbox_work_bridge }}"
-        - "{{ claude_incus_sandbox_test_bridge }}"
+      loop: "{{ [claude_incus_sandbox_work_bridge, claude_incus_sandbox_test_bridge] + _claude_incus_sandbox_tix_bridges }}"
 
     - name: Allow DHCP (UDP 67) on dedicated bridges via UFW
       community.general.ufw:
@@ -56,9 +59,7 @@
         to_port: "67"
         proto: udp
         comment: "{{ claude_incus_sandbox_fw_comment }}"
-      loop:
-        - "{{ claude_incus_sandbox_work_bridge }}"
-        - "{{ claude_incus_sandbox_test_bridge }}"
+      loop: "{{ [claude_incus_sandbox_work_bridge, claude_incus_sandbox_test_bridge] + _claude_incus_sandbox_tix_bridges }}"
 
     - name: Allow routed SSH from work-vm to test-vm via UFW
       community.general.ufw:
@@ -71,6 +72,19 @@
         to_port: "22"
         proto: tcp
         comment: "{{ claude_incus_sandbox_fw_comment }}"
+
+    - name: Allow routed HTTP from work-vm to the Forgejo container via UFW
+      community.general.ufw:
+        rule: allow
+        route: true
+        interface_in: "{{ claude_incus_sandbox_work_bridge }}"
+        interface_out: "{{ claude_tickets_forgejo_bridge }}"
+        from_ip: "{{ claude_incus_sandbox_work_vm_ip }}"
+        to_ip: "{{ claude_tickets_forgejo_ip }}"
+        to_port: "{{ claude_tickets_forgejo_port | string }}"
+        proto: tcp
+        comment: "{{ claude_incus_sandbox_fw_comment }}"
+      when: claude_tickets_forgejo_mode == 'host'
 
 - name: Check if iptables DOCKER-USER chain exists (Docker coexistence)
   become: true
@@ -100,6 +114,9 @@
           TEST_BR="{{ claude_incus_sandbox_test_bridge }}"
           WORK_IP="{{ claude_incus_sandbox_work_vm_ip }}"
           TEST_IP="{{ claude_incus_sandbox_test_vm_ip }}"
+          TIX_BR="{{ claude_tickets_forgejo_bridge if claude_tickets_forgejo_mode == 'host' else '' }}"
+          TIX_IP="{{ claude_tickets_forgejo_ip }}"
+          TIX_PORT="{{ claude_tickets_forgejo_port }}"
 
           iptables -nL DOCKER-USER >/dev/null 2>&1 || exit 0
 
@@ -115,6 +132,14 @@
             -m comment --comment "${COMMENT}" -j ACCEPT
           iptables -I DOCKER-USER 1 -i "${WORK_BR}" -o "${TEST_BR}" -s "${WORK_IP}" -d "${TEST_IP}" -p tcp --dport 22 \
             -m comment --comment "${COMMENT}" -j ACCEPT
+
+          # HTTP from work-vm to the Forgejo container of the tickets, and the replies
+          if [ -n "${TIX_BR}" ]; then
+            iptables -I DOCKER-USER 1 -i "${TIX_BR}" -o "${WORK_BR}" -m conntrack --ctstate RELATED,ESTABLISHED \
+              -m comment --comment "${COMMENT}" -j ACCEPT
+            iptables -I DOCKER-USER 1 -i "${WORK_BR}" -o "${TIX_BR}" -s "${WORK_IP}" -d "${TIX_IP}" -p tcp --dport "${TIX_PORT}" \
+              -m comment --comment "${COMMENT}" -j ACCEPT
+          fi
 
     - name: Apply DOCKER-USER rules immediately
       ansible.builtin.command: "/usr/local/sbin/incus-fw-{{ claude_incus_sandbox_incus_project }}.sh"

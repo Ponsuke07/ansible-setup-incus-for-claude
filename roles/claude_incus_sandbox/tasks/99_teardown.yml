@@ -37,12 +37,21 @@
     if incus project show "{{ claude_incus_sandbox_incus_project }}" >/dev/null 2>&1; then
       # Custom storage volumes (e.g. the build data disk) outlive their instance and would
       # block the project deletion. They hold only build data, so delete them as well.
+      # Exception: a volume with user.claude-incus-sandbox.keep=true holds data that cannot be
+      # regenerated (the data of the Forgejo of the tickets): it is kept, and so is the project.
+      KEPT=0
       for pool in $(incus storage list -f csv -c n); do
-        incus --project "{{ claude_incus_sandbox_incus_project }}" storage volume list "$pool" -f csv -c tn \
-          | awk -F, '$1 == "custom" {print $2}' \
-          | while read -r vol; do
-              incus --project "{{ claude_incus_sandbox_incus_project }}" storage volume delete "$pool" "custom/$vol"
-            done
+        for vol in $(incus --project "{{ claude_incus_sandbox_incus_project }}" storage volume list "$pool" -f csv -c tn \
+          | awk -F, '$1 == "custom" {print $2}'); do
+          KEEP=$(incus --project "{{ claude_incus_sandbox_incus_project }}" storage volume get "$pool" "custom/$vol" \
+            user.claude-incus-sandbox.keep 2>/dev/null || true)
+          if [ "$KEEP" = true ]; then
+            echo "KEPT: storage volume $vol in pool $pool (and the Incus project)"
+            KEPT=1
+          else
+            incus --project "{{ claude_incus_sandbox_incus_project }}" storage volume delete "$pool" "custom/$vol"
+          fi
+        done
       done
 
       for img in $(incus --project "{{ claude_incus_sandbox_incus_project }}" image list -c f -f csv); do
@@ -59,10 +68,13 @@
         incus project switch default
       fi
 
-      incus project delete "{{ claude_incus_sandbox_incus_project }}"
+      if [ "$KEPT" = 0 ]; then
+        incus project delete "{{ claude_incus_sandbox_incus_project }}"
+      fi
     fi
   args:
     executable: /bin/bash
+  register: _claude_incus_sandbox_teardown_project
   changed_when: false
 
 # Claude's state (claude-home: login, memory) is kept, like the workspace
@@ -173,8 +185,14 @@
 - name: 8. Detach the ACLs and delete the dedicated bridges
   ansible.builtin.shell: |
     set -e
-    for NET in "{{ claude_incus_sandbox_work_bridge }}" "{{ claude_incus_sandbox_test_bridge }}"; do
+    # The bridge of the Forgejo container of the tickets goes as well (the container is gone)
+    for NET in "{{ claude_incus_sandbox_work_bridge }}" "{{ claude_incus_sandbox_test_bridge }}" "{{ claude_tickets_forgejo_bridge }}"; do
       if incus network show "$NET" >/dev/null 2>&1; then
+        # Not a bridge of another environment (the default name of the Forgejo bridge is shared)
+        OWNER=$(incus network get "$NET" user.claude-incus-sandbox.project)
+        if [ -n "$OWNER" ] && [ "$OWNER" != "{{ claude_incus_sandbox_incus_project }}" ]; then
+          continue
+        fi
         incus network unset "$NET" security.acls || true
         incus network delete "$NET"
       fi
@@ -184,8 +202,12 @@
 - name: 9. Delete the Network ACLs of this environment
   ansible.builtin.shell: |
     set -e
-    for acl in "{{ claude_incus_sandbox_acl_name }}-work" "{{ claude_incus_sandbox_acl_name }}-test"; do
+    for acl in "{{ claude_incus_sandbox_acl_name }}-work" "{{ claude_incus_sandbox_acl_name }}-test" "{{ claude_incus_sandbox_acl_name }}-tix"; do
       if incus network acl show "$acl" >/dev/null 2>&1; then
+        OWNER=$(incus network acl get "$acl" user.claude-incus-sandbox.project)
+        if [ -n "$OWNER" ] && [ "$OWNER" != "{{ claude_incus_sandbox_incus_project }}" ]; then
+          continue
+        fi
         incus network acl delete "$acl"
       fi
     done
@@ -206,3 +228,6 @@
       - "Teardown complete for Incus project '{{ claude_incus_sandbox_incus_project }}'."
       - "Host source directory '{{ claude_incus_sandbox_project_src }}' was preserved."
       - "Claude's state (login, memory) in '{{ claude_incus_sandbox_state_dir }}/claude-home' was preserved."
+      - "{{ 'Kept (data of the Forgejo of the tickets): ' ~ (_claude_incus_sandbox_teardown_project.stdout_lines | select('match', '^KEPT:') | join('; '))
+            ~ '; the Forgejo files in ' ~ claude_incus_sandbox_state_dir ~ '/forgejo (admin password, binary).'
+          if _claude_incus_sandbox_teardown_project.stdout is search('KEPT:') else 'No Forgejo data volume was kept.' }}"

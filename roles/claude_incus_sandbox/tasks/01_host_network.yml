@@ -254,6 +254,32 @@
 # test bridge: no egress; ingress only SSH from work-vm. The ACLs are stateful, so the
 #   replies of these connections pass.
 - name: Configure the Network ACLs
+  vars:
+    _claude_incus_sandbox_work_egress:
+      - action: allow
+        description: "Host tinyproxy"
+        destination: "{{ _claude_incus_sandbox_work_gw }}"
+        protocol: tcp
+        destination_port: "{{ claude_incus_sandbox_proxy_port | string }}"
+        state: enabled
+      - action: allow
+        description: "Dedicated sshd (testctl, hostdiag)"
+        destination: "{{ _claude_incus_sandbox_work_gw }}"
+        protocol: tcp
+        destination_port: "{{ claude_incus_sandbox_sshd_port | string }}"
+        state: enabled
+      - action: allow
+        description: "SSH to {{ claude_incus_sandbox_test_vm }}"
+        destination: "{{ claude_incus_sandbox_test_vm_ip }}"
+        protocol: tcp
+        destination_port: "22"
+        state: enabled
+    # Forgejo container of the tickets (claude_tickets_forgejo_mode: host): HTTP only
+    _claude_incus_sandbox_work_egress_tix: >-
+      {{ [{'action': 'allow', 'description': 'Forgejo of the tickets',
+           'destination': claude_tickets_forgejo_ip, 'protocol': 'tcp',
+           'destination_port': claude_tickets_forgejo_port | string, 'state': 'enabled'}]
+         if claude_tickets_forgejo_mode == 'host' else [] }}
   ansible.builtin.shell: |
     set -e
     ACL="{{ item.name }}"
@@ -284,25 +310,7 @@
       description: "Traffic of {{ claude_incus_sandbox_work_vm }}"
       rules:
         ingress: []
-        egress:
-          - action: allow
-            description: "Host tinyproxy"
-            destination: "{{ _claude_incus_sandbox_work_gw }}"
-            protocol: tcp
-            destination_port: "{{ claude_incus_sandbox_proxy_port | string }}"
-            state: enabled
-          - action: allow
-            description: "Dedicated sshd (testctl, hostdiag)"
-            destination: "{{ _claude_incus_sandbox_work_gw }}"
-            protocol: tcp
-            destination_port: "{{ claude_incus_sandbox_sshd_port | string }}"
-            state: enabled
-          - action: allow
-            description: "SSH to {{ claude_incus_sandbox_test_vm }}"
-            destination: "{{ claude_incus_sandbox_test_vm_ip }}"
-            protocol: tcp
-            destination_port: "22"
-            state: enabled
+        egress: "{{ _claude_incus_sandbox_work_egress + _claude_incus_sandbox_work_egress_tix }}"
     - name: "{{ claude_incus_sandbox_acl_name }}-test"
       description: "Traffic of {{ claude_incus_sandbox_test_vm }}"
       rules:

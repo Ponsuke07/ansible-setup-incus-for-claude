@@ -1,0 +1,58 @@
+# Managed by Ansible (claude_tickets_forgejo). Changes are overwritten.
+APP_NAME = Forgejo (tickets)
+RUN_USER = git
+RUN_MODE = prod
+WORK_PATH = /var/lib/forgejo
+
+[server]
+PROTOCOL = http
+HTTP_ADDR = 0.0.0.0
+HTTP_PORT = 3000
+DOMAIN = {{ claude_tickets_forgejo_ip }}
+ROOT_URL = {{ claude_tickets_forgejo_root_url }}
+; git works over HTTP only
+DISABLE_SSH = true
+START_SSH_SERVER = false
+LFS_START_SERVER = false
+OFFLINE_MODE = true
+
+[database]
+DB_TYPE = sqlite3
+PATH = /var/lib/forgejo/data/forgejo.db
+
+[repository]
+ROOT = /var/lib/forgejo/data/repositories
+
+[security]
+INSTALL_LOCK = true
+SECRET_KEY = {{ _claude_tickets_forgejo_secret_key }}
+INTERNAL_TOKEN = {{ _claude_tickets_forgejo_internal_token }}
+
+[service]
+DISABLE_REGISTRATION = true
+REQUIRE_SIGNIN_VIEW = true
+ENABLE_NOTIFY_MAIL = false
+
+[oauth2]
+ENABLED = false
+JWT_SECRET = {{ _claude_tickets_forgejo_jwt_secret }}
+
+[mailer]
+ENABLED = false
+
+[session]
+PROVIDER = file
+
+[picture]
+DISABLE_GRAVATAR = true
+ENABLE_FEDERATED_AVATAR = false
+
+[actions]
+ENABLED = false
+
+[federation]
+ENABLED = false
+
+[log]
+MODE = console
+LEVEL = Info

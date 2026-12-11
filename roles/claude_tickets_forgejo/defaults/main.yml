@@ -1,0 +1,47 @@
+---
+# Forgejo for the tickets (see docs/tickets-design.md). Only claude_tickets_forgejo_mode "host"
+# is implemented here: Forgejo in an Incus container of the sandbox project. The mode and the
+# network values (bridge, cidr, ip, port) are in roles/claude_incus_sandbox/defaults/main.yml,
+# because the work ACL and the host firewall of that role need them.
+
+# ---- Forgejo binary (downloaded by the host that runs the playbook, from codeberg.org) ----
+# The version (e.g. "12.0.0": the release tag without "v") and the sha256 of the file
+# forgejo-<version>-linux-amd64 have no default: set both (the playbook checks the sha256).
+claude_tickets_forgejo_version: ""
+claude_tickets_forgejo_sha256: ""
+claude_tickets_forgejo_download_url: >-
+  https://codeberg.org/forgejo/forgejo/releases/download/v{{ claude_tickets_forgejo_version }}/forgejo-{{ claude_tickets_forgejo_version }}-linux-amd64
+# A binary that is already on the host (absolute path): used instead of the download (the
+# sha256 is still checked). For hosts that cannot reach codeberg.org.
+claude_tickets_forgejo_binary_src: ""
+
+# ---- The container ----
+claude_tickets_forgejo_container: "forgejo"
+claude_tickets_forgejo_image_alias: "debian/12"
+# Storage volume (filesystem) with the data of Forgejo (database, repositories). It is kept
+# by the teardown. The size is not limited if empty (a "dir" storage pool cannot limit it).
+claude_tickets_forgejo_data_volume: "forgejo-data"
+claude_tickets_forgejo_data_size: ""
+
+# ---- Access of the people (Incus proxy device) ----
+# Address and port on the host where the people (browser, mirror) reach Forgejo. 127.0.0.1:
+# only the host itself; set the IP of the host to open it to the LAN.
+claude_tickets_forgejo_listen_address: "127.0.0.1"
+claude_tickets_forgejo_listen_port: 3000
+# ROOT_URL of Forgejo (links in the web UI): the URL of the people
+claude_tickets_forgejo_root_url: "http://{{ claude_tickets_forgejo_listen_address }}:{{ claude_tickets_forgejo_listen_port }}/"
+
+# ---- Initial setup ----
+# Names (the labels are fixed; see docs/tickets-design.md)
+claude_tickets_org: "claude"
+claude_tickets_forgejo_admin: "forgejo-admin"
+claude_tickets_forgejo_bot: "claude-bot"
+# Accounts the people create themselves (log in as the administrator first): they are made
+# owners of the organization when they exist (the playbook skips the missing ones)
+claude_tickets_forgejo_owners: []
+# Where the token of the bot goes in work-vm (the runner reads it), and its owner there
+claude_tickets_forgejo_bot_token_dest: "/etc/claude-tix/bot-token"
+claude_tickets_forgejo_bot_token_owner: "dev"
+# Host directory with the files of Forgejo (password of the administrator, secrets of
+# app.ini, binary). The teardown keeps it with the data volume.
+claude_tickets_forgejo_state_dir: "{{ claude_incus_sandbox_state_dir }}/forgejo"

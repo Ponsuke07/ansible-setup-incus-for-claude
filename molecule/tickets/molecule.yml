@@ -1,0 +1,36 @@
+---
+# Integration test of the Forgejo of the tickets (make integration IT_TICKETS=1): environment 1
+# (molecule/default) with claude_tickets_forgejo_mode "host". The converge builds the whole
+# environment again with the extra variables; the idempotence step runs it once more; the
+# verify step checks the container, the network, the initial setup and the token.
+driver:
+  name: default
+  options:
+    managed: false
+# make installs the collections (requirements.yml) before
+dependency:
+  name: galaxy
+  enabled: false
+prerun: false
+ansible:
+  executor:
+    args:
+      ansible_playbook:
+        - --inventory=${MOLECULE_PROJECT_DIRECTORY}/inventory.yml
+  env:
+    # Variable files loaded by converge.yml, relative to the repository (later ones override)
+    IT_VARS_FILES: tests/integration_vars.yml tests/integration_tickets.yml
+  playbooks:
+    prepare: ../shared/prepare.yml
+    converge: ../shared/converge.yml
+    verify: verify.yml
+scenario:
+  converge_sequence:
+    - prepare
+    - converge
+  test_sequence:
+    - syntax
+    - prepare
+    - converge
+    - idempotence
+    - verify

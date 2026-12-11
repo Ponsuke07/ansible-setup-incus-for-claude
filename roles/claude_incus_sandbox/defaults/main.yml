@@ -115,6 +115,20 @@ claude_incus_sandbox_tinyproxy_conf_dir: "/etc/tinyproxy/claude-sandbox"
 claude_incus_sandbox_sshd_service: "claude-sandbox-sshd@{{ claude_incus_sandbox_incus_project }}"
 claude_incus_sandbox_sshd_port: 2022
 
+# ---- Tickets: Forgejo in an Incus container (role claude_tickets_forgejo) ----
+# Only the values that this role needs for the network live here: with "host" the work ACL
+# lets work-vm reach the container (tcp port), and the host firewall routes it. "none" (default)
+# changes nothing. The rest of the settings are in roles/claude_tickets_forgejo/defaults/main.yml.
+# none: no Forgejo; host: Forgejo in a container on its own bridge (ACL: only work-vm, tcp port).
+# (server / external are not implemented by this role.)
+claude_tickets_forgejo_mode: "none"
+claude_tickets_forgejo_bridge: "incusbr-sbx-tix"
+claude_tickets_forgejo_cidr: "10.10.150.1/24"
+claude_tickets_forgejo_ip: "10.10.150.10"
+claude_tickets_forgejo_port: 3000
+# URL of the Forgejo container as work-vm sees it (the URL for the runner)
+claude_tickets_forgejo_host_url: "http://{{ claude_tickets_forgejo_ip }}:{{ claude_tickets_forgejo_port }}"
+
 # FQDN regular expressions work-vm (Claude Code, builds, and the build containers inside
 # it) may connect to through the host tinyproxy. Add what your builds download (e.g.
 # pypi.org, files.pythonhosted.org). Avoid general-purpose storage domains (e.g.

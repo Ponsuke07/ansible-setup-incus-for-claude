@@ -70,6 +70,8 @@ IT_EXTRA_ARGS := -e @$(IT_VARS_FILE) -e claude_incus_sandbox_upstream_proxy=$(IT
 ifneq ($(IT_CUSTOM_CA),)
 IT_EXTRA_ARGS += -e claude_incus_sandbox_custom_ca_cert_src=$(IT_CUSTOM_CA)
 endif
+# Forgejo of the tickets in environment 1 (IT_TICKETS=1, scenario molecule/tickets)
+IT_TICKETS_VARS_FILE := tests/integration_tickets.yml
 # Second environment on the same host (overrides the environment-specific values)
 IT2_VARS_FILE := tests/integration_env2.yml
 IT2_PROJECT := $(shell sed -n 's/^claude_incus_sandbox_incus_project: *"\(.*\)"/\1/p' $(IT2_VARS_FILE))
@@ -134,6 +136,7 @@ export TIX_TEST_TMP
 test-tix:
 	python3 tests/tix/test_e2e.py
 	python3 tests/tix/test_mirror.py
+	python3 -I tests/test_forgejo_setup.py
 
 # ---- Dependencies -------------------------------------------------------------
 
@@ -193,6 +196,7 @@ syntax: sync
 	@echo "=== ansible-playbook --syntax-check ==="
 	cd $(SRC_DIR) && ansible-playbook -i inventory.yml site.yml --syntax-check
 
+# Offline tests: the initial setup script of Forgejo against a fake of its API
 # ---- Integration test (actually runs the playbook inside a build VM) ----
 
 # Marker deployed by the playbook only into work-vm
@@ -247,6 +251,10 @@ integration-upgrade-vm-%: ensure-work-vm
 # idempotent and that building the second environment does not change the first one.
 # The default is 1 (one nested work-vm) to keep the test light.
 IT_ENVS ?= 1
+# IT_TICKETS=1 also builds the Forgejo of the tickets in environment 1 (claude_tickets_forgejo_mode
+# host; scenario molecule/tickets, variables tests/integration_tickets.yml: set the version and
+# sha256 of the Forgejo binary there first) and checks it (tests/check_tickets.sh)
+IT_TICKETS ?= 0
 
 # Molecule scenarios: default (environment 1) and env2 (environment 2). prepare
 # (molecule/shared/prepare.yml: Incus, storage pool, dummy skill) runs on every run.
@@ -268,6 +276,12 @@ ifeq ($(IT_ENVS),2)
 endif
 	@echo "=== Integration test: isolation checks (environment 1: $(IT_PROJECT)) ($$(date +%T)) ==="
 	$(call it_molecule,verify,default,integration-verify)
+ifeq ($(IT_TICKETS),1)
+	@echo "=== Integration test: Forgejo of the tickets (environment 1: $(IT_PROJECT)) ($$(date +%T)) ==="
+	$(call it_molecule,converge,tickets,integration-tickets-converge)
+	$(call it_molecule,idempotence,tickets,integration-tickets-idempotence)
+	$(call it_molecule,verify,tickets,integration-tickets-verify)
+endif
 
 # Show the state of the integration test environment (for debugging; changes nothing)
 integration-status:
@@ -284,7 +298,7 @@ integration-teardown: ensure-integration-vm sync
 	cd $(SRC_DIR) && $(ROOT) ansible-playbook -i inventory.yml site.yml $(IT2_EXTRA_ARGS) \
 	  --tags teardown -e claude_incus_sandbox_state=absent
 	@echo "=== Integration teardown (environment 1: $(IT_PROJECT)) ==="
-	cd $(SRC_DIR) && $(ROOT) ansible-playbook -i inventory.yml site.yml $(IT_EXTRA_ARGS) \
+	cd $(SRC_DIR) && $(ROOT) ansible-playbook -i inventory.yml site.yml $(IT_EXTRA_ARGS) -e @$(IT_TICKETS_VARS_FILE) \
 	  --tags teardown -e claude_incus_sandbox_state=absent
 
 clean:
