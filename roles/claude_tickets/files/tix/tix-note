@@ -1,0 +1,20 @@
+#!/bin/bash
+# Report to the ticket of this session (the runner posts it; no network access here).
+#   tix-note "text"            post a comment (or: tix-note < file)
+#   tix-note --status blocked  waiting for a human (post the question first)
+#   tix-note --status review   done (post the report first)
+#   tix-note --status done     a human asked to close the ticket: the runner closes it
+#   tix-note --split < file    propose child tickets (format: see the session prompt)
+set -eu
+box=${TIX_OUTBOX:?TIX_OUTBOX is not set: tix-note works only in a session started by tix.py}
+mkdir -p "$box/outbox"
+case "${1:-}" in
+  --status)
+    case "${2:-}" in blocked|review|done) printf '%s\n' "$2" > "$box/status.tmp" && mv "$box/status.tmp" "$box/status" ;;
+      *) echo "usage: tix-note --status blocked|review|done" >&2; exit 2 ;; esac ;;
+  --split)
+    cat > "$box/split.tmp"; grep -q '^# ' "$box/split.tmp" || { echo "no '# title' line" >&2; rm "$box/split.tmp"; exit 2; }
+    mv "$box/split.tmp" "$box/split.md" ;;
+  "") f=$(mktemp "$box/outbox/.XXXXXX"); cat > "$f"; mv "$f" "$box/outbox/$(date +%s%N).md" ;;
+  *) f=$(mktemp "$box/outbox/.XXXXXX"); printf '%s\n' "$*" > "$f"; mv "$f" "$box/outbox/$(date +%s%N).md" ;;
+esac

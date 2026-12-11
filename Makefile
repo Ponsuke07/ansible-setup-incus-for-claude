@@ -7,6 +7,8 @@
 #   make build        : lint + syntax check
 #   make lint         : yamllint + ansible-lint + template syntax check
 #   make syntax       : ansible-playbook --syntax-check
+#   make test-tix     : offline tests of the ticket runner (tests/tix/: fake Forgejo and fake
+#                       claude; needs python3 and git, no network, no sudo)
 #   make integration-vm : the integration test in disposable build VMs, one per Ubuntu
 #                       release in IT_VM_RELEASES (default: 24.04 26.04; make -j2 runs them
 #                       side by side): tests/integration_vm.sh creates the VM, runs make
@@ -113,6 +115,7 @@ help:
 	@echo "  lint                  yamllint + ansible-lint + templates"
 	@echo "  templates             Jinja2 syntax check of roles/*/templates/*.j2"
 	@echo "  syntax                ansible-playbook --syntax-check"
+	@echo "  test-tix              offline tests of the ticket runner (tests/tix/)"
 	@echo "  integration-vm        run the integration test in a disposable build VM per release ($(IT_VM_RELEASES))"
 	@echo "  integration           (in that build VM) build one environment (IT_ENVS=2: two), check idempotency and isolation"
 	@echo "  integration-status    show the state of the integration test environment (for debugging)"
@@ -121,6 +124,15 @@ help:
 
 build: lint syntax
 	@echo "=== make build: all targets passed (lint syntax) ==="
+
+# ---- Tests of the ticket runner (offline) -------------------------------------
+TIX_TEST_TMP ?= $(WORK_DIR)/tix-test
+export TIX_TEST_TMP
+
+.PHONY: test-tix
+test-tix:
+	python3 tests/tix/test_e2e.py
+	python3 tests/tix/test_mirror.py
 
 # ---- Dependencies -------------------------------------------------------------
 

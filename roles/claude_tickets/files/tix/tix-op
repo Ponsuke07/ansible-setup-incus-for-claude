@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Work on tickets from the interactive Claude Code session, which has no Forgejo token:
+write a request to <ops_dir>/in/, wait for the runner (tix.py run) to answer in <ops_dir>/out/.
+
+  tix-op list    <repo> [--state open|closed|all]
+  tix-op read    <repo> <n>
+  tix-op create  <repo> --title T [--status proposed|in-progress] [--label heavy ...] < body
+  tix-op comment <repo> <n> < body
+  tix-op status  <repo> <n> <proposed|in-progress|blocked|review|failed|ready>
+  tix-op close   <repo> <n> [< comment]          (sets status/done and closes)
+
+A ticket made here starts as status/proposed (or in-progress, when this session works on it).
+Only a human may set status/ready on a ticket the bot wrote. Writes go only to projects in
+config.toml. The runner answers within a second or two; it must be running.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import tomllib
+import uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def ops_dir(config):
+    cfg = tomllib.loads(Path(config).read_text()) if Path(config).exists() else {}
+    d = Path(os.path.expanduser(cfg.get("runner", {}).get("ops_dir", "ops")))
+    return d if d.is_absolute() else Path(config).resolve().parent / d
+
+
+def body_from_stdin(required):
+    if sys.stdin.isatty():
+        if required:
+            sys.exit("tix-op: give the text on stdin")
+        return ""
+    return sys.stdin.read().strip()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-c", "--config", default=str(HERE.parent / "config.toml"))
+    ap.add_argument("--timeout", type=float, default=30)
+    ap.add_argument("--json", action="store_true", help="print the raw answer")
+    sub = ap.add_subparsers(dest="op", required=True)
+    p = sub.add_parser("list"); p.add_argument("repo"); p.add_argument("--state", default="open")
+    p = sub.add_parser("read"); p.add_argument("repo"); p.add_argument("n", type=int)
+    p = sub.add_parser("create"); p.add_argument("repo"); p.add_argument("--title", required=True)
+    p.add_argument("--status", default="proposed"); p.add_argument("--label", action="append", default=[])
+    p = sub.add_parser("comment"); p.add_argument("repo"); p.add_argument("n", type=int)
+    p = sub.add_parser("status"); p.add_argument("repo"); p.add_argument("n", type=int); p.add_argument("status")
+    p = sub.add_parser("close"); p.add_argument("repo"); p.add_argument("n", type=int)
+    a = ap.parse_args()
+
+    req = {"op": a.op, "repo": a.repo}
+    if hasattr(a, "n"):
+        req["n"] = a.n
+    if a.op == "list":
+        req["state"] = a.state
+    elif a.op == "create":
+        req.update(title=a.title, status=a.status, labels=a.label, body=body_from_stdin(False))
+    elif a.op == "comment":
+        req["body"] = body_from_stdin(True)
+    elif a.op == "status":
+        req["status"] = a.status
+    elif a.op == "close":
+        req["body"] = body_from_stdin(False)
+
+    d = ops_dir(a.config)
+    (d / "in").mkdir(parents=True, exist_ok=True)
+    rid = f"{time.time_ns()}-{uuid.uuid4().hex[:8]}"
+    tmp = d / "in" / f".{rid}.tmp"
+    tmp.write_text(json.dumps(req, ensure_ascii=False))
+    tmp.rename(d / "in" / f"{rid}.json")
+    out = d / "out" / f"{rid}.json"
+    end = time.time() + a.timeout
+    while not out.exists():
+        if time.time() > end:
+            (d / "in" / f"{rid}.json").unlink(missing_ok=True)
+            sys.exit(f"tix-op: no answer within {a.timeout:.0f} s (is the runner running? "
+                     "systemctl --user status tix-runner)")
+        time.sleep(0.2)
+    res = json.loads(out.read_text())
+    out.unlink()
+    if a.json:
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+    elif not res.get("ok"):
+        pass
+    elif a.op == "list":
+        for i in res["issues"]:
+            st = [x[7:] for x in i["labels"] if x.startswith("status/")]
+            print(f"#{i['number']:<4} {i['state']:6} {(st or ['-'])[0]:12} {i['title']}")
+    elif a.op == "read":
+        i = res["issue"]
+        print(f"#{i['number']} [{i['state']}] {i['title']}  ({', '.join(i['labels'])})  by {i['author']}  {i['url']}")
+        print(f"\n{i['body']}")
+        for c in res["comments"]:
+            print(f"\n--- [{c['author']}] {c['created']}\n{c['body']}")
+    elif a.op == "create":
+        print(f"#{res['number']} {res['url']}")
+    else:
+        print("ok")
+    if not res.get("ok"):
+        sys.exit(f"tix-op: {res.get('error')}")
+
+
+if __name__ == "__main__":
+    main()
