@@ -72,3 +72,8 @@ claude_tickets_projects:
   - {name: demo-manifest, kind: repo, path: /workspace/demo-repo}
 claude_tickets_commit_author: "Test User <test@example.invalid>"
 claude_tickets_board_repo: "demo"
+
+# Mirror of the host repositories (role claude_tickets_mirror): installed without a token, so
+# the timer stays off (check_sandbox.sh checks it). Environment 2 has it off.
+claude_tickets_mirror_enabled: true
+claude_tickets_mirror_forgejo_user: "test-user"

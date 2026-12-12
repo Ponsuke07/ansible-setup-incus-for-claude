@@ -1,0 +1,184 @@
+---
+- name: Mirror of the host repositories to Forgejo
+  when:
+    - claude_tickets_mirror_enabled | bool
+    - claude_incus_sandbox_state == "present"
+  block:
+    - name: Find the owner of the workspace directory
+      ansible.builtin.stat:
+        path: "{{ claude_tickets_mirror_workspace_src }}"
+      register: _claude_tickets_mirror_ws
+
+    - name: Compute the mirror user and the repositories
+      ansible.builtin.set_fact:
+        _claude_tickets_mirror_user: >-
+          {{ claude_tickets_mirror_user | default('', true)
+             or (_claude_tickets_mirror_ws.stat.pw_name | default('')) }}
+        _claude_tickets_mirror_repos: "{{ claude_tickets_mirror_repos }}"
+
+    # kind "repo" is a repo-tool workspace, not a git repository
+    - name: Derive the repositories from claude_tickets_projects
+      ansible.builtin.set_fact:
+        _claude_tickets_mirror_repos: >-
+          {{ _claude_tickets_mirror_repos
+             + [{'name': item.name,
+                 'path': item.path | regex_replace('^' ~ (claude_tickets_mirror_workspace_vm_path | regex_escape) ~ '(?=/|$)',
+                                                   claude_tickets_mirror_workspace_src)}] }}
+      loop: "{{ claude_tickets_projects | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when:
+        - claude_tickets_mirror_repos | length == 0
+        - item.kind | default('git') != 'repo'
+
+    - name: Check the settings of the mirror
+      ansible.builtin.assert:
+        that:
+          - claude_tickets_mirror_url is match('^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$')
+          - claude_tickets_mirror_org is match('^[A-Za-z0-9_.-]+$')
+          - claude_tickets_mirror_forgejo_user | length > 0
+          - _claude_tickets_mirror_user | length > 0
+          - _claude_tickets_mirror_repos | length > 0
+          - _claude_tickets_mirror_repos | rejectattr('path', 'match', '^/[^\s]+$') | list | length == 0
+        fail_msg: >-
+          claude_tickets_mirror_enabled needs claude_tickets_mirror_url (or claude_tickets_forgejo_url) like
+          http://forgejo.lan:3000, claude_tickets_mirror_forgejo_user, a repository list (claude_tickets_mirror_repos,
+          or git projects in claude_tickets_projects) with absolute paths without spaces, and an existing
+          workspace directory (or claude_tickets_mirror_user).
+        quiet: true
+
+    - name: Create the directory of the mirror script
+      become: true
+      ansible.builtin.file:
+        path: "{{ claude_tickets_mirror_lib_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the mirror script
+      become: true
+      ansible.builtin.copy:
+        src: mirror-to-forgejo.sh
+        dest: "{{ claude_tickets_mirror_lib_dir }}/mirror-to-forgejo.sh"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the state directory of the mirror
+      become: true
+      ansible.builtin.file:
+        path: "{{ claude_tickets_mirror_state_dir }}"
+        state: directory
+        owner: "{{ _claude_tickets_mirror_user }}"
+        mode: "0700"
+
+    # root-owned: the config is sourced by the script, so the mirror user must not change it
+    - name: Generate mirror.conf
+      become: true
+      ansible.builtin.template:
+        src: mirror.conf.j2
+        dest: "{{ claude_tickets_mirror_state_dir }}/mirror.conf"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install the systemd units
+      become: true
+      ansible.builtin.template:
+        src: "claude-forgejo-mirror.{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ claude_tickets_mirror_unit }}.{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: [service, timer]
+      register: _claude_tickets_mirror_units
+
+    - name: Check the token file
+      become: true
+      ansible.builtin.stat:
+        path: "{{ claude_tickets_mirror_token_file }}"
+      register: _claude_tickets_mirror_token
+
+    - name: Enable the timer (the token exists)
+      become: true
+      ansible.builtin.systemd_service:
+        name: "{{ claude_tickets_mirror_unit }}.timer"
+        enabled: true
+        state: started
+        daemon_reload: "{{ _claude_tickets_mirror_units is changed }}"
+      when: _claude_tickets_mirror_token.stat.exists
+
+    - name: Do not enable the timer without the token
+      become: true
+      ansible.builtin.systemd_service:
+        name: "{{ claude_tickets_mirror_unit }}.timer"
+        enabled: false
+        state: stopped
+        daemon_reload: "{{ _claude_tickets_mirror_units is changed }}"
+      when: not _claude_tickets_mirror_token.stat.exists
+
+    - name: Explain how to create the token
+      ansible.builtin.debug:
+        msg:
+          - "The mirror timer is NOT enabled: {{ claude_tickets_mirror_token_file }} does not exist."
+          - >-
+            Create a token of the Forgejo account {{ claude_tickets_mirror_forgejo_user }} at
+            {{ claude_tickets_mirror_url | regex_replace('/$', '') }}/user/settings/applications (scopes: repository
+            read and write; organization read and write if claude_tickets_mirror_auto_create is true).
+          - >-
+            Then: sudo install -m 0600 -o {{ _claude_tickets_mirror_user }} /dev/stdin
+            {{ claude_tickets_mirror_token_file }}  (paste the token, then Ctrl-D), and run the playbook again.
+      when: not _claude_tickets_mirror_token.stat.exists
+
+# Turned off, or the environment is torn down (--tags teardown): stop the timer and remove what
+# the role installed. The token and the state directory stay (they hold nothing else).
+- name: Remove the mirror
+  when: not (claude_tickets_mirror_enabled | bool) or claude_incus_sandbox_state == "absent"
+  tags:
+    - always
+  block:
+    - name: Check whether the mirror is installed
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/{{ claude_tickets_mirror_unit }}.timer"
+      register: _claude_tickets_mirror_installed
+
+    - name: Stop and disable the timer and the service
+      when: _claude_tickets_mirror_installed.stat.exists
+      become: true
+      ansible.builtin.systemd_service:
+        name: "{{ claude_tickets_mirror_unit }}.{{ item }}"
+        enabled: false
+        state: stopped
+      loop: [timer, service]
+
+    - name: Remove the units and mirror.conf
+      become: true
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "/etc/systemd/system/{{ claude_tickets_mirror_unit }}.timer"
+        - "/etc/systemd/system/{{ claude_tickets_mirror_unit }}.service"
+        - "{{ claude_tickets_mirror_state_dir }}/mirror.conf"
+      register: _claude_tickets_mirror_removed
+
+    # The script is shared by the environments on this host: remove it with the last one
+    - name: Find the mirror units of other environments
+      ansible.builtin.find:
+        paths: /etc/systemd/system
+        patterns: "claude-forgejo-mirror-*.timer"
+      register: _claude_tickets_mirror_others
+
+    - name: Remove the mirror script
+      when: _claude_tickets_mirror_others.matched == 0
+      become: true
+      ansible.builtin.file:
+        path: "{{ claude_tickets_mirror_lib_dir }}/mirror-to-forgejo.sh"
+        state: absent
+
+    - name: Reload systemd after removing the units  # noqa: no-handler
+      when: _claude_tickets_mirror_removed is changed
+      become: true
+      ansible.builtin.systemd_service:
+        daemon_reload: true

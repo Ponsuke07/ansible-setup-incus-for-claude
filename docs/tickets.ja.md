@@ -101,6 +101,39 @@ URL には、ホストの tinyproxy を通ってつながる必要がありま�
 - 変数を変えたら playbook を実行します。dev がログインしていればランナーを再起動します。再起動しても
   動いているセッションは止まらず、ランナーが拾い直します。
 
+## Forgejo へのミラー
+
+セッションは Forgejo 上のリポジトリの clone で作業します (work-vm には push の権限がありません)。
+そのため、ホストのリポジトリを Forgejo に届ける必要があります。ロール `claude_tickets_mirror` が
+ミラーします (ブランチとタグ。ホストで消したブランチは Forgejo でも消えます)。既定では無効です。
+変数の例は [英語版](tickets.md#mirror-to-forgejo) と同じです。
+
+- `/usr/local/lib/claude-incus-sandbox/mirror-to-forgejo.sh`、`<state dir>/forgejo-mirror/` に生成する
+  `mirror.conf` (root の所有。スクリプトが source するため)、system ユニット
+  `claude-forgejo-mirror-<Incus プロジェクト>.service` と `.timer` (5 分ごと、
+  `claude_tickets_mirror_interval`) を入れます。
+- サービスはホストのワークスペースの所有者として動きます (`claude_tickets_mirror_user` で変更可)。
+  git の dubious ownership で止まらず、ログインしていなくても動き (linger 不要)、トークンはその
+  ユーザーだけが読めます。
+- スクリプトは `~/.gitconfig` と `/etc/gitconfig` を読まないので、`url.*.pushInsteadOf` で push 先が
+  変わることはありません。`/workspace` のリポジトリは work-vm から変えられるので、そこからは push
+  しません。`<state dir>/forgejo-mirror/cache/` の bare のコピーに fetch し、そこからフックなしで
+  push します。リポジトリのフックと `.git/config` がホストで何かを実行することはありません。
+- `kind: repo` のプロジェクト (repo ツールの作業場所) はミラーしません。そのリポジトリがある
+  場所からミラーしてください (下記)。
+- トークンは playbook が作りません。そのアカウントで Forgejo の「設定 → アプリケーション」から
+  作り (リポジトリの読み書き、`claude_tickets_mirror_auto_create` には organization の読み書きも)、
+  `<state dir>/forgejo-mirror/token` (0600、ミラーのユーザーの所有) に置きます。ファイルがなければ
+  playbook は手順を表示してタイマーを止めたままにするので、作ってからもう一度実行します。
+- 確認: `sudo -u <user> /usr/local/lib/claude-incus-sandbox/mirror-to-forgejo.sh -n -c <state dir>/forgejo-mirror/mirror.conf`
+  (`-n`: push しない)、`journalctl -u claude-forgejo-mirror-<Incus プロジェクト>`
+- `false` に戻すか teardown すると、タイマーを止めてユニットと `mirror.conf` を消します (トークンは残します)。
+
+別のマシン (bare リポジトリのあるサーバーなど。playbook の管理外) からミラーするときは、
+`roles/claude_tickets_mirror/files/mirror-to-forgejo.sh` と `mirror.conf.example` をコピーし、
+`~/.config/forgejo-mirror/mirror.conf` とトークンを置いて、`-n` で試してから systemd のユーザー
+タイマーか cron で 5 分ごとに動かします。1 つのリポジトリをミラーするのは 1 か所だけにします。
+
 ## claude-tickets からの移行
 
 claude-tickets のチェックアウトからランナーを動かしていた場合 (`vm/install-runner.sh`、ユーザーユニット
@@ -118,3 +151,5 @@ claude-tickets のチェックアウトからランナーを動かしていた�
 4. playbook を実行します。古いランナーの状態は移しません。blocked のチケットは、ready にすると新しい
    セッションで始まります (チケットのメモは残り、セッションの記録は引き継がれません)。
 5. ラベル `interactive` を作るため、`tix.py setup` (上記) をもう一度実行します。
+6. claude-tickets の `host/mirror-to-forgejo.sh` でホストのリポジトリをミラーしていたら、
+   `claude_tickets_mirror_enabled` を有効にするときにそのタイマー (または cron) を止めます (1 つのリポジトリを 2 か所からミラーしない)。

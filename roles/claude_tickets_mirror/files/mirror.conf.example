@@ -1,0 +1,28 @@
+# Settings of mirror-to-forgejo.sh (a bash file). Copy to ~/.config/forgejo-mirror/mirror.conf.
+
+FORGEJO_URL=http://forgejo.example:3000
+FORGEJO_ORG=claude
+# the user that owns the token below; the token needs "repository: Read and write"
+# (and "organization: Read and write" for AUTO_CREATE=1)
+FORGEJO_USER=alice
+TOKEN_FILE=~/.config/forgejo-mirror/token
+# 1: create missing repositories in FORGEJO_ORG (private)
+AUTO_CREATE=1
+# a bare copy of each repository is kept here; the push goes from it (default: cache/ next to
+# this file)
+# CACHE_DIR=~/.cache/forgejo-mirror
+
+# "<Forgejo repository name> <path of the git repository>", one per entry
+REPOS=()
+
+# --- non-bare repositories (the path on this machine)
+W=/path/to/workspace
+for p in project-a project-b; do
+	REPOS+=("$p $W/$p")
+done
+
+# --- on another machine: every repository of my-project (sub repositories and the manifest),
+# new ones included automatically. Use this instead of the block above in that machine's file.
+# for p in /srv/git/my-project-*.git; do
+# 	REPOS+=("$(basename "$p" .git) $p")
+# done

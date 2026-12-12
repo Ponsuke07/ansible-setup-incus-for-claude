@@ -1,0 +1,43 @@
+---
+# Mirror of the host repositories to Forgejo (docs/tickets-design.md, "Mirror on the host").
+# Disabled by default: nothing is installed unless this is true.
+claude_tickets_mirror_enabled: false
+
+# Forgejo to push to, and its organization. The URL has no default (environment specific).
+# claude_tickets_forgejo_url / claude_tickets_org are the variables of the runner role;
+# they are used when set.
+claude_tickets_mirror_url: "{{ claude_tickets_forgejo_url | default('') }}"
+claude_tickets_mirror_org: "{{ claude_tickets_org | default('claude') }}"
+
+# The Forgejo account that owns the token (a human account; the token needs
+# "repository: Read and write", and "organization: Read and write" for auto_create).
+# No default.
+claude_tickets_mirror_forgejo_user: ""
+
+# Create missing repositories in the organization (private)
+claude_tickets_mirror_auto_create: true
+
+# Host user that runs the mirror (a system service with User=). It must be able to read the
+# repositories and to write their .git directories. Empty: the owner of the workspace directory.
+claude_tickets_mirror_user: ""
+
+# Where the workspace of work-vm (/workspace) is on the host, and its path in work-vm
+claude_tickets_mirror_workspace_src: "{{ claude_incus_sandbox_project_src }}"
+claude_tickets_mirror_workspace_vm_path: /workspace
+
+# Repositories to mirror: [{name: <Forgejo repository name>, path: <path on the host>}].
+# Empty (default): the entries of claude_tickets_projects (name, and path in work-vm), with the
+# path moved from the work-vm workspace to the host workspace. Projects of kind "repo" (repo-tool
+# workspaces, not git repositories) are left out: mirror their repositories where they live.
+claude_tickets_mirror_repos: []
+
+# Host directory of the mirror: mirror.conf and the token (0600, owned by the mirror user)
+claude_tickets_mirror_state_dir: "{{ claude_incus_sandbox_state_dir }}/forgejo-mirror"
+claude_tickets_mirror_token_file: "{{ claude_tickets_mirror_state_dir }}/token"
+
+# Interval of the timer
+claude_tickets_mirror_interval: 5min
+# Name of the systemd service and timer (one per environment)
+claude_tickets_mirror_unit: "claude-forgejo-mirror-{{ claude_incus_sandbox_incus_project }}"
+
+claude_tickets_mirror_lib_dir: /usr/local/lib/claude-incus-sandbox

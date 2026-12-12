@@ -265,6 +265,18 @@ if [ "${TIX_MODE:-none}" != none ]; then
   else
     fail "the host of the Forgejo URL is not in the allowlist"
   fi
+  MIRROR=claude-forgejo-mirror-$PROJECT
+  if [ -f "/etc/systemd/system/$MIRROR.timer" ] && ! systemctl is-enabled --quiet "$MIRROR.timer"; then
+    pass "mirror: the units are installed; the timer is off without the token"
+  else
+    fail "mirror: $MIRROR.timer is missing, or enabled without the token"
+  fi
+  conf="$STATE_DIR/forgejo-mirror/mirror.conf"
+  if $SUDO grep -q "demo /var/tmp/ansible-test/workspace/demo" "$conf" && ! $SUDO grep -q demo-manifest "$conf"; then
+    pass "mirror: the git projects, with their host paths (kind repo left out)"
+  else
+    fail "mirror: wrong repositories in $conf"
+  fi
 fi
 
 echo

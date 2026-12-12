@@ -12,7 +12,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent.parent / "roles" / "claude_tickets" / "files"
+ROOT = Path(__file__).resolve().parent.parent.parent / "roles" / "claude_tickets_mirror" / "files"
 work = Path(os.environ.get("TIX_TEST_TMP", "/var/tmp/tix-test")) / f"mirror-{int(time.time())}"
 srvroot = work / "forgejo"
 srvroot.mkdir(parents=True)
@@ -196,6 +196,25 @@ print(r.stdout + r.stderr)
 check(r.returncode == 0 and sh("git", "-C", str(srvroot / ORG / "proj-a.git"), "rev-parse", "main")
       == g(a, "rev-parse", "main") and not (work / "nowhere").exists(),
       "pushInsteadOf in ~/.gitconfig does not redirect the mirror")
+
+# 3c. the repository may be changed by work-vm: its hooks and its config run nothing on the host
+marker = work / "hook-ran"
+for hook in ("pre-push", "reference-transaction", "post-checkout"):
+    h = a / ".git" / "hooks" / hook
+    h.write_text(f"#!/bin/sh\necho {hook} >> {marker}\n")
+    h.chmod(0o755)
+g(a, "config", f"url.{work}/elsewhere/.insteadOf", f"{url}/")
+g(a, "config", f"url.{work}/elsewhere/.pushInsteadOf", f"{url}/")
+g(a, "config", "core.hooksPath", str(a / ".git" / "hooks"))
+(a / "f").write_text("4\n")
+g(a, "commit", "-qam", "four", "--no-verify")
+marker.unlink(missing_ok=True)
+r = mirror()
+print(r.stdout + r.stderr)
+check(r.returncode == 0 and not marker.exists() and not (work / "elsewhere").exists()
+      and sh("git", "-C", str(srvroot / ORG / "proj-a.git"), "rev-parse", "main") == g(a, "rev-parse", "main"),
+      "hooks and url.*.insteadOf of the repository are not used")
+check((conf.parent / "cache" / "proj-a.git" / "HEAD").exists(), "the copy is in cache/ next to the config")
 
 # 4. the token is not left in the repository config, and git sent Basic auth
 check(TOKEN not in (a / ".git" / "config").read_text(), "token not written to .git/config")

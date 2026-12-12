@@ -1,0 +1,10 @@
+# Managed by Ansible
+[Unit]
+Description=Mirror git repositories to Forgejo every {{ claude_tickets_mirror_interval }}
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec={{ claude_tickets_mirror_interval }}
+
+[Install]
+WantedBy=timers.target

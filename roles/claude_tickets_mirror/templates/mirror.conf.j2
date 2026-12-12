@@ -1,0 +1,11 @@
+# Managed by Ansible: settings of mirror-to-forgejo.sh
+FORGEJO_URL={{ claude_tickets_mirror_url | quote }}
+FORGEJO_ORG={{ claude_tickets_mirror_org | quote }}
+FORGEJO_USER={{ claude_tickets_mirror_forgejo_user | quote }}
+TOKEN_FILE={{ claude_tickets_mirror_token_file | quote }}
+AUTO_CREATE={{ 1 if claude_tickets_mirror_auto_create | bool else 0 }}
+REPOS=(
+{% for r in _claude_tickets_mirror_repos %}
+  {{ (r.name ~ ' ' ~ r.path) | quote }}
+{% endfor %}
+)

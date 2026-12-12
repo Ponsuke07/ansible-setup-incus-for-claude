@@ -8,3 +8,4 @@
   force_handlers: true
   roles:
     - role: claude_incus_sandbox
+    - role: claude_tickets_mirror

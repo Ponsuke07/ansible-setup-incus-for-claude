@@ -207,6 +207,10 @@ Set `claude_incus_sandbox_skills_src` to a host directory with reviewed skills (
 
 With `claude_tickets_forgejo_mode: external`, a ticket runner in work-vm starts a Claude Code session for each issue you set to `status/ready` on a Forgejo server. The playbook installs the runner, its settings and the bot token (from a file on the host, `claude_tickets_bot_token_file`), and adds the Forgejo host to the allowlist and a tickets section to CLAUDE.md. It is off by default. See [docs/tickets.md](docs/tickets.md).
 
+### Mirror to Forgejo (optional)
+
+The ticket runner works on copies of the repositories on Forgejo; work-vm cannot push. With `claude_tickets_mirror_enabled: true`, the role `claude_tickets_mirror` mirrors the repositories of the host workspace to Forgejo with a systemd timer (every 5 minutes), as the user who owns the workspace. It is off by default. See "Mirror to Forgejo" in [docs/tickets.md](docs/tickets.md#mirror-to-forgejo).
+
 ## Operations
 
 | Purpose | Command |
@@ -405,13 +409,13 @@ The host resolves and reaches the internal servers; work-vm does not resolve the
 │   │   ├── _*.yml                # shared steps (bootstrap, corporate CA, users)
 │   │   └── 99_teardown.yml       # teardown
 │   └── templates/                # CLAUDE.md, managed settings, tinyproxy, sshd
-└── roles/claude_tickets/         # optional ticket runner (docs/tickets.md)
-    ├── defaults/main.yml         # variables (claude_tickets_*)
-    ├── files/tix/                # the runner: tix.py, tix-op, tix-note
-    ├── files/mirror-to-forgejo.sh
-    ├── tasks/check.yml           # checks; what the sandbox templates add
-    ├── tasks/work_vm.yml         # install or remove the runner in work-vm
-    └── templates/                # config.toml, the user unit
+├── roles/claude_tickets/         # optional ticket runner (docs/tickets.md)
+│   ├── defaults/main.yml         # variables (claude_tickets_*)
+│   ├── files/tix/                # the runner: tix.py, tix-op, tix-note
+│   ├── tasks/check.yml           # checks; what the sandbox templates add
+│   ├── tasks/work_vm.yml         # install or remove the runner in work-vm
+│   └── templates/                # config.toml, the user unit
+└── roles/claude_tickets_mirror/  # optional mirror of the host repositories to Forgejo (script, units)
 ```
 
 ## License

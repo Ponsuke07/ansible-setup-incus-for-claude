@@ -22,3 +22,4 @@ claude_incus_sandbox_skills_src: ""
 
 # The tickets are on in environment 1 only
 claude_tickets_forgejo_mode: "none"
+claude_tickets_mirror_enabled: false

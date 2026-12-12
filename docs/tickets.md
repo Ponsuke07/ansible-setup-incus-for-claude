@@ -119,6 +119,56 @@ host machine itself must be able to connect to it (for a LAN address, also check
 - After changing the variables, run the playbook: it restarts the runner if dev is logged in.
   A restart does not stop the running sessions; the runner picks them up again.
 
+## Mirror to Forgejo
+
+The sessions work on clones of the repositories on Forgejo (work-vm has no push right), so the
+repositories of the host must reach Forgejo. The role `claude_tickets_mirror` mirrors them
+(branches and tags; branches deleted on the host are deleted there too). It is off by default.
+
+```yaml
+claude_tickets_mirror_enabled: true
+claude_tickets_mirror_forgejo_user: "alice"   # the human account that owns the token
+# claude_tickets_mirror_url: default claude_tickets_forgejo_url (as the host reaches it)
+# claude_tickets_mirror_repos:                # default: the git projects of claude_tickets_projects,
+#   - {name: my-project, path: /srv/claude-workspace/my-project}   # with the path on the host
+```
+
+- It installs `/usr/local/lib/claude-incus-sandbox/mirror-to-forgejo.sh`, a generated
+  `mirror.conf` in `<state dir>/forgejo-mirror/` (owned by root: the script sources it), and the
+  system units `claude-forgejo-mirror-<Incus project>.service` and `.timer` (every 5 minutes,
+  `claude_tickets_mirror_interval`).
+- The service runs as the owner of the host workspace (`claude_tickets_mirror_user` overrides
+  it): git does not stop with "dubious ownership", it runs without a login session (no linger),
+  and only that user reads the token.
+- The script ignores `~/.gitconfig` and `/etc/gitconfig`, so a `url.*.pushInsteadOf` there cannot
+  redirect the push. work-vm can change the repositories in `/workspace`, so the script does not
+  push from them: it fetches them into a bare copy in `<state dir>/forgejo-mirror/cache/` and
+  pushes from there, without hooks; the hooks and the `.git/config` of the repositories run
+  nothing on the host.
+- Projects of kind `repo` (repo-tool workspaces) are not mirrored: mirror their repositories
+  where they live (see below).
+- The playbook does not create the token. Create it in Forgejo as that account (Settings,
+  Applications; repository read and write, and organization read and write for
+  `claude_tickets_mirror_auto_create`) and put it in `<state dir>/forgejo-mirror/token` (0600, owned
+  by the mirror user). Without the file, the playbook prints these steps and leaves the timer off;
+  run it again after creating the token.
+- Check with `sudo -u <user> /usr/local/lib/claude-incus-sandbox/mirror-to-forgejo.sh -n -c <state dir>/forgejo-mirror/mirror.conf`
+  (`-n`: push nothing) and `journalctl -u claude-forgejo-mirror-<Incus project>`.
+- Back to `false`, or with the teardown, the playbook stops the timer and removes the units and
+  `mirror.conf` (the token stays).
+
+Mirroring from another machine (for example a server with bare repositories; not managed by
+the playbook): copy `roles/claude_tickets_mirror/files/mirror-to-forgejo.sh` and
+`mirror.conf.example` there, then
+
+1. `mkdir -p ~/.config/forgejo-mirror`, copy the example to `mirror.conf` and edit it (URL, org,
+   user, `REPOS`; for bare repositories a glob over `*.git`, as in the example). Put the token in
+   `~/.config/forgejo-mirror/token` (`chmod 600`).
+2. Try `mirror-to-forgejo.sh -n`, then without `-n`.
+3. Run it every 5 minutes with a systemd user timer (`loginctl enable-linger <user>` if nobody is
+   logged in) or with cron: `*/5 * * * * /path/to/mirror-to-forgejo.sh`.
+4. Give each repository one mirror only.
+
 ## Moving from claude-tickets
 
 If you ran the runner from a checkout of claude-tickets (`vm/install-runner.sh`, the user unit
@@ -137,3 +187,5 @@ If you ran the runner from a checkout of claude-tickets (`vm/install-runner.sh`,
 4. Run the playbook. The state of the old runner is not moved: a blocked ticket starts a new
    session when you set it ready (the notes on the ticket stay, the session transcript does not).
 5. Run `tix.py setup` once more (see above) to create the label `interactive`.
+6. If you mirror the host repositories with `host/mirror-to-forgejo.sh` of claude-tickets, stop its timer
+   (or cron entry) when you enable `claude_tickets_mirror_enabled`, so that one mirror pushes each repository.

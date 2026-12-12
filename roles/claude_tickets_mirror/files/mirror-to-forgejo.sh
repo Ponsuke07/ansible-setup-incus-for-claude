@@ -1,7 +1,7 @@
 #!/bin/bash
 # Push git repositories to Forgejo as mirrors (branches and tags; deleted branches are
 # deleted there too). Runs on the machine that has the repositories, not in work-vm:
-# the host (the /workspace projects) or ajco (the bare repositories of ajco-game-server).
+# the host (the /workspace projects) or another machine (its bare repositories).
 #
 #   mirror-to-forgejo.sh [-c CONFIG] [-n]     -n: show what would be pushed, push nothing
 #
@@ -20,6 +20,7 @@ done
 
 [ -f "$CONF" ] || { echo "no config $CONF: copy mirror.conf.example there and edit it" >&2; exit 1; }
 FORGEJO_URL= FORGEJO_ORG= FORGEJO_USER= TOKEN_FILE=
+CACHE_DIR=    # default: cache/ next to CONFIG
 AUTO_CREATE=${AUTO_CREATE:-0}   # the config may override it
 REPOS=()
 # shellcheck source=/dev/null
@@ -30,14 +31,25 @@ done
 [ ${#REPOS[@]} -gt 0 ] || { echo "REPOS is empty in $CONF" >&2; exit 1; }
 TOKEN=$(<"${TOKEN_FILE/#\~/$HOME}") || exit 1
 URL=${FORGEJO_URL%/}
+CACHE=${CACHE_DIR:-$(dirname "$CONF")/cache}
+mkdir -p "$CACHE" || exit 1
 
-# The token goes into git through the environment (not the command line or .git/config).
+# The repositories may be changed by work-vm (/workspace is shared): their hooks and .git/config
+# must not run anything here. git only reads them through the local transport (fetch into a
+# bare repository of our own, which upload-pack serves without running the repository's hooks),
+# and pushes from that copy. ~/.gitconfig and /etc/gitconfig are ignored too: settings such as
+# url.*.pushInsteadOf (sending pushes of Forgejo clones to another server) would redirect the push.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+SAFE=(-c core.hooksPath=/dev/null -c protocol.file.allow=always)
+
 AUTH="Authorization: Basic $(printf '%s:%s' "$FORGEJO_USER" "$TOKEN" | base64 -w0)"
 
 BODY=$(mktemp); trap 'rm -f "$BODY"' EXIT
 api() { # method path [json]; prints the HTTP code, keeps the response in $BODY
-	curl -sS -o "$BODY" -w '%{http_code}' -X "$1" -H "Authorization: token $TOKEN" \
-		-H 'Content-Type: application/json' ${3:+-d "$3"} "$URL/api/v1$2"
+	# the token goes to curl on stdin, not on its command line (visible to all users)
+	printf 'header = "Authorization: token %s"\n' "$TOKEN" |
+		curl -sS --connect-timeout 10 --max-time 60 -K - -o "$BODY" -w '%{http_code}' -X "$1" \
+			-H 'Content-Type: application/json' ${3:+-d "$3"} "$URL/api/v1$2"
 }
 why() { # the reason Forgejo gave, if any
 	local m; m=$(sed -n 's/.*"message":"\([^"]*\)".*/\1/p' "$BODY" | head -c 300)
@@ -72,11 +84,20 @@ for entry in "${REPOS[@]}"; do
 	elif [ "$code" != 200 ]; then
 		echo "fail $name: HTTP $code from Forgejo$(why)" >&2; rc=1; continue
 	fi
-	# GIT_CONFIG_GLOBAL / NOSYSTEM: ignore ~/.gitconfig and /etc/gitconfig. Settings there such
-	# as url.*.pushInsteadOf (sending pushes of Forgejo clones to ajco) would redirect this push
-	if ! out=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-		GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="$AUTH" \
-		GIT_TERMINAL_PROMPT=0 git -C "$path" push ${DRY:+--dry-run} --porcelain --prune \
+	copy=$CACHE/$name.git
+	if [ ! -d "$copy" ] && ! out=$(git "${SAFE[@]}" init -q --bare "$copy" 2>&1); then
+		echo "fail $name: cannot create $copy:" >&2; sed 's/^/  /' <<<"$out" >&2; rc=1; continue
+	fi
+	if ! out=$(git "${SAFE[@]}" -C "$copy" fetch -q --prune --no-tags "$real" \
+		'+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*' 2>&1); then
+		echo "fail $name: cannot read $path:" >&2; sed 's/^/  /' <<<"$out" >&2; rc=1; continue
+	fi
+	# the token goes into git through the environment (not the command line or a config file);
+	# a stalled connection ends after a minute
+	if ! out=$(GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="$AUTH" \
+		GIT_CONFIG_KEY_1=http.lowSpeedLimit GIT_CONFIG_VALUE_1=1000 \
+		GIT_CONFIG_KEY_2=http.lowSpeedTime GIT_CONFIG_VALUE_2=60 \
+		git "${SAFE[@]}" -C "$copy" push --no-verify ${DRY:+--dry-run} --porcelain --prune \
 		"$URL/$FORGEJO_ORG/$name.git" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*' 2>&1); then
 		echo "fail $name:" >&2; sed 's/^/  /' <<<"$out" >&2; rc=1; continue
 	fi
