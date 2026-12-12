@@ -81,12 +81,15 @@ claude_args = ["--permission-mode", "auto"]
 default_model = "sonnet"
 git_author = "git -c user.name=T -c user.email=t@x commit"
 commit_trailer = "Co-Authored-By: {{model_name}} <n@x>"
+vm_workspace = "{work}"
+host_workspace = "/host/ws"
 
 [projects.demo]
 path = "{src}"
 base = "next"
 """)
-env = dict(os.environ, FAKE_LOG=str(work / "fake.log"))
+env = dict(os.environ, FAKE_LOG=str(work / "fake.log"),
+           FAKE_TIX_OP=json.dumps([sys.executable, str(ROOT / "tix" / "tix-op"), "-c", str(cfg), "--timeout", "20"]))
 tix = [sys.executable, str(ROOT / "tix" / "tix.py"), "-c", str(cfg)]
 
 
@@ -108,6 +111,8 @@ r = subprocess.run(tix + ["setup", "--admin-token-file", "secrets/admin", "--bot
 check(r.returncode == 0 and len(st.labels) == 11, "setup creates 11 org labels (with interactive)")
 check(st.teams and st.teams[0]["units_map"] == {"repo.code": "read", "repo.issues": "write"}
       and st.teams[0]["members"] == ["claude-bot"], "setup: team claude (code read, issues write) with the bot")
+check(len([l for l in st.labels if l.get("is_archived")]) == 5,
+      "setup archives the Claude-only labels at once (Forgejo ignores is_archived on create)")
 subprocess.run(tix + ["setup", "--admin-token-file", "secrets/admin", "--bot", "claude-bot"], capture_output=True)
 check(len(st.labels) == 11 and len(st.teams) == 1, "setup is idempotent")
 check({l["name"] for l in st.labels if l.get("is_archived")}
@@ -361,7 +366,7 @@ p1 = [e for e in events()[n_before:] if "start" in e][0]["prompt"]
 check("not a git repository" in p1 and "in each repository you changed" in p1, "repo #1: prompt explains the workspace")
 rc = [c for c in ags_comments(1) if "repositories with changes" in c]
 check(len(rc) == 1 and "`games/a`: 1 commit" in rc[0] and "tools" not in rc[0].split("To send")[0]
-      and f"cd {ws1 / 'games/a'} && git push origin t/1" in rc[0], "repo #1: comment lists the changed repository and the push")
+      and f"git -C /host/ws/{(ws1 / 'games/a').relative_to(work)} -c core.hooksPath=/dev/null push --no-verify origin t/1" in rc[0], "repo #1: comment lists the changed repository and the push")
 
 api("POST", f"/repos/{ORG}/ags/issues", {"title": "child", "body": "tix-base: t/1\nrepo-parent", "labels": [lid("status/ready")]})  # 2
 api("POST", f"/repos/{ORG}/ags/issues", {"title": "dirty", "body": "repo-dirty", "labels": [lid("status/ready")]})  # 3
@@ -436,6 +441,34 @@ r = subprocess.run([sys.executable, str(ROOT / "tix" / "tix-op"), "-c", str(cfg)
                    capture_output=True, text=True)
 check(r.returncode != 0 and "is the runner running" in r.stderr and not any((work / "ops" / "in").glob("*.json")),
       "tix-op without a runner: times out and takes its request back")
+
+(work / "ops" / "in" / "forged.json").write_text(json.dumps({"op": "list", "repo": "demo"}))
+run_once()
+fo = work / "ops" / "out" / "forged.json"
+check(fo.exists() and not json.loads(fo.read_text())["ok"] and "holds the request" in json.loads(fo.read_text())["error"],
+      "tix-op: a request file that no tix-op holds is refused")
+fo.unlink(missing_ok=True)
+api("POST", f"/repos/{ORG}/demo/issues", {"title": "session uses tix-op", "body": "tixop-test", "labels": [lid("status/ready")]})
+tn = max(k[1] for k in st.issues if k[0] == "demo")
+run_once()
+tc = [c["body"] for c in st.comments[("demo", tn)]]
+check(any("tix-op rc=1" in c and "not for ticket sessions" in c for c in tc)
+      and not any("from the session" in c for c in tc) and status(tn) == ["status/review"],
+      "tix-op from a ticket session: not on its PATH, and refused by the runner")
+
+api("POST", f"/repos/{ORG}/demo/issues", {"title": "forgejo fails once", "body": "retry-test", "labels": [lid("status/ready")]})
+rt = max(k[1] for k in st.issues if k[0] == "demo")
+st.faults.append(["POST", f"/repos/{ORG}/demo/issues", 1, 1])   # child A passes, child B fails once
+run_once()
+titles = [i["title"] for k, i in st.issues.items() if k[0] == "demo" and i["title"].startswith("retry child")]
+rc_ = [c["body"] for c in st.comments[("demo", rt)]]
+check(sorted(titles) == ["retry child A", "retry child B"] and status(rt) == ["status/review"],
+      "Forgejo error in a split: retried without making a child twice; the status still arrives")
+check(sum("note before the split" in c for c in rc_) == 1 and sum("split into proposed" in c for c in rc_) == 1,
+      "Forgejo error in a split: the note and the split comment are posted once")
+check(st.faults[0][3] == 0 and "split_made" not in state(rt),
+      "the injected error happened; the split progress is dropped from the state when done")
+st.faults.clear()
 
 # --- label interactive: the runner does not start it; the board lists it apart; tix-op sets and removes it
 api("POST", f"/repos/{ORG}/demo/issues", {"title": "needs hardware", "body": "iactive-test",
@@ -516,7 +549,8 @@ def wait_for(cond, secs=30):
 
 
 release = Path(str(work / "fake.log") + ".release")
-for variant, body in (("mid-session", "restart-test"), ("ended while down", "restart-test silent")):
+for variant, body in (("mid-session", "restart-test"), ("ended while down", "restart-test silent"),
+                      ("status before the restart", "restart-test early")):
     release.unlink(missing_ok=True)
     api("POST", f"/repos/{ORG}/demo/issues", {"title": variant, "body": body, "labels": [lid("status/ready")]})
     rn = max(k[1] for k in st.issues if k[0] == "demo")
@@ -524,10 +558,15 @@ for variant, body in (("mid-session", "restart-test"), ("ended while down", "res
     rp1 = start_runner()
     started = wait_for(lambda: any(e.get("n") == rn and "start" in e for e in events()[n_before:])
                        and "pid" in state(rn))
+    if "early" in body:
+        wait_for(lambda: status(rn) == ["status/review"])
     rp1.send_signal(signal.SIGTERM)
     rp1.wait(timeout=30)
     check(started and rp1.returncode == 0, f"restart ({variant}): runner stopped while the session runs")
-    if variant == "mid-session":
+    if variant == "status before the restart":
+        check(status(rn) == ["status/review"], f"restart ({variant}): the first runner set review")
+        api("POST", f"/repos/{ORG}/demo/issues/{rn}/comments", {"body": "a human looks at it"})
+    if variant != "ended while down":
         threading.Timer(2, release.touch).start()
         rp2 = start_runner()
         out2 = rp2.communicate(timeout=60)[0]
@@ -547,9 +586,12 @@ for variant, body in (("mid-session", "restart-test"), ("ended while down", "res
           f"restart ({variant}): pid dropped, session id kept")
     check(any("progress before the restart" in c["body"] for c in st.comments[("demo", rn)]),
           f"restart ({variant}): the note of the session reached the ticket")
-    if variant != "mid-session":
+    if variant == "ended while down":
         check(any("without setting a status" in c["body"] for c in st.comments[("demo", rn)]),
               "restart (ended while down): the runner reports the end")
+    if variant == "status before the restart":
+        check(not any("without setting a status" in c["body"] for c in st.comments[("demo", rn)]),
+              "restart (status before the restart): the status of the session is kept")
 
 srv.shutdown()
 print(f"\n{len(fails)} failed" if fails else "\nall passed")

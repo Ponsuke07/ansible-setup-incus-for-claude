@@ -96,7 +96,8 @@ URL には、ホストの tinyproxy を通ってつながる必要がありま�
   auto モードで動くので、`/build`、Incus、`ssh testctl` / test-vm、実機を使えません。それが要ると
   分かったセッションは、`interactive` と `status/blocked` を付け、残りの作業を書きます。こうした
   チケットは対話セッションで引き継ぎます (「my-project の 12 を引き継いで」)。Claude は
-  `/opt/claude-tix/tix/tix-op` で読み、コメントし、状態を変えます。
+  `/opt/claude-tix/tix/tix-op` で読み、コメントし、状態を変えます。`tix-op` は対話セッション専用です。
+  チケットのセッションの `PATH` にはなく、ランナーは自分のセッションのプロセスからの依頼を断ります。
 - ランナーのログ (work-vm で): `journalctl --user -u claude-tix`
 - 変数を変えたら playbook を実行します。dev がログインしていればランナーを再起動します。再起動しても
   動いているセッションは止まらず、ランナーが拾い直します。

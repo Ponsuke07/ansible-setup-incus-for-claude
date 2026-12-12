@@ -178,7 +178,7 @@ check([x for x in on["tinyproxy.conf"].splitlines() if x.startswith("ConnectPort
       "external over http: no extra CONNECT port")
 md = on["CLAUDE.md"]
 check("## Tickets on Forgejo" in md and "`http://192.168.3.200:3000`" in md and "`claude-bot`" in md
-      and "/opt/claude-tix/tix/tix-op" in md and "tix-note --label interactive" in md
+      and "/opt/claude-tix/tix/tix-op" in md and "tix-note --label interactive" in md and "do not use `tix-op`" in md
       and "`/etc/claude-tix/bot-token`" in md and "user service `claude-tix`" in md, "external: CLAUDE.md section")
 check(md.endswith("not from this VM.\n"), "external: CLAUDE.md ends with the section")
 c = tix_load_config(on["config.toml"])
@@ -188,7 +188,9 @@ r = c["runner"]
 check(r["git_author"] == 'git -c user.name="Test User" -c user.email=test@example.invalid commit'
       and r["state_dir"] == "/build/claude-tix/state" and r["ops_dir"] == "/run/user/1000/claude-tix/ops"
       and r["board_repo"] == "demo" and r["language"] == "Japanese" and r["model_names"] == {"haiku": "Claude Haiku 5.5"}
-      and r["commit_trailer"] == "Co-Authored-By: {model_name} <noreply@anthropic.com>", "config: runner")
+      and r["commit_trailer"] == "Co-Authored-By: {model_name} <noreply@anthropic.com>"
+      and r["ops_reject_own_cgroup"] is True and r["host_workspace"] == "/tmp/claude-workspace",
+      "config: runner")
 check(c["projects"] == {"demo": {"path": "/workspace/demo", "base": "next"},
                         "demo-manifest": {"path": "/workspace/demo-repo", "kind": "repo"},
                         "plain": {"path": "/workspace/plain", "base": "main"}}, "config: projects")

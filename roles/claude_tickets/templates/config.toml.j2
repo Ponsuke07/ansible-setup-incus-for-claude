@@ -25,6 +25,9 @@ state_dir = {{ claude_tickets_state_dir | to_json }}
 board_repo = {{ claude_tickets_board_repo | to_json }}
 {% endif %}
 ops_dir = {{ claude_tickets_ops_dir | to_json }}
+# the runner is the systemd user service: refuse tix-op requests from its cgroup (its sessions)
+ops_reject_own_cgroup = true
+host_workspace = {{ claude_incus_sandbox_project_src | to_json }}
 
 [runner.model_names]
 {% for alias, name in claude_tickets_model_names.items() %}

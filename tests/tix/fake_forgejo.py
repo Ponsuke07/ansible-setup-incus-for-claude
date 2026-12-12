@@ -17,6 +17,7 @@ class State:
         self.comments = {}        # (repo, n) -> [comment]
         self.next_id = 1
         self.lock = threading.Lock()
+        self.faults = []          # [method, path regex, calls to let through, calls to fail]
 
     def nid(self):
         self.next_id += 1
@@ -46,6 +47,13 @@ def make_handler(st):
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n)) if n else None
             with st.lock:
+                for f in st.faults:
+                    if f[0] == method and re.fullmatch(f[1], p) and f[3] > 0:
+                        if f[2] > 0:
+                            f[2] -= 1
+                        else:
+                            f[3] -= 1
+                            return self.reply(500, {"message": "injected fault"})
                 return self.route(method, p, q, body, user)
 
         def label_objs(self, ids):
@@ -60,7 +68,8 @@ def make_handler(st):
                     return self.reply(200, st.labels)
                 if user != "admin":
                     return self.reply(403)
-                lab = dict(body, id=st.nid())
+                # as Forgejo 17: is_archived is ignored on create (only PATCH sets it)
+                lab = dict(body, id=st.nid(), is_archived=False)
                 st.labels.append(lab)
                 return self.reply(201, lab)
             ml = re.fullmatch(f"/orgs/{org}/labels/(\\d+)", p)

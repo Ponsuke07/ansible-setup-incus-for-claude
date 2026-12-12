@@ -18,6 +18,7 @@ workspace (kind "repo": per ticket, a directory with a clone of every repository
 manifest; see docs/ajco-game-server.md).
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -142,9 +143,12 @@ def cmd_setup(cfg, args):
     for name, color, exclusive, desc in LABELS:
         archived = name in CLAUDE_ONLY
         if name not in have:
-            fj.call("POST", f"/orgs/{org}/labels",
-                    {"name": name, "color": "#" + color, "exclusive": exclusive,
-                     "description": desc, "is_archived": archived})
+            made = fj.call("POST", f"/orgs/{org}/labels",
+                           {"name": name, "color": "#" + color, "exclusive": exclusive,
+                            "description": desc, "is_archived": archived})
+            # Forgejo (17) ignores is_archived when it creates a label
+            if bool(made.get("is_archived")) != archived:
+                fj.call("PATCH", f"/orgs/{org}/labels/{made['id']}", {"is_archived": archived})
             log("label", name)
         elif bool(have[name].get("is_archived")) != archived:
             fj.call("PATCH", f"/orgs/{org}/labels/{have[name]['id']}", {"is_archived": archived})
@@ -176,6 +180,43 @@ def proc_start(pid):
     return None if f[0] in ("Z", "X") else f[19]
 
 
+def parent_pid(pid):
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    return int(stat[stat.rindex(")") + 2:].split()[1])
+
+
+def cgroup(pid):
+    try:
+        return Path(f"/proc/{pid}/cgroup").read_text().strip()
+    except OSError:
+        return None
+
+
+def holders(path):
+    """pids of the processes that have the file open (of the processes this user can see)."""
+    want = os.stat(path)
+    found = []
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            fds = list((d / "fd").iterdir())
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                st = fd.stat()
+            except OSError:
+                continue
+            if (st.st_dev, st.st_ino) == (want.st_dev, want.st_ino):
+                found.append(int(d.name))
+                break
+    return found
+
+
 class Watch:
     """Looks after a session of an earlier runner process (no Popen): same poll()/returncode.
     The exit code is unknown: it is 0 if the output file holds a JSON result without is_error."""
@@ -183,7 +224,8 @@ class Watch:
         self.pid, self.start, self.out, self.returncode = pid, start, out, None
 
     def poll(self):
-        if self.returncode is None and proc_start(self.pid) != self.start:
+        # start None: the process had already ended when its start time was read
+        if self.returncode is None and (self.start is None or proc_start(self.pid) != self.start):
             try:
                 ok = not json.loads(self.out.read_text()).get("is_error", False)
             except (ValueError, OSError):
@@ -218,6 +260,19 @@ class Runner:
         self.board_body = None
         # requests of the interactive Claude Code session (tix-op), which has no token
         self.ops_dir = rel(cfg, rc.get("ops_dir", "ops"))
+        # where /workspace of work-vm is on the host (for the commands in the comments)
+        self.host_workspace = rc.get("host_workspace")
+        self.vm_workspace = rc.get("vm_workspace", "/workspace")
+        # true when the runner runs as its own systemd service: requests from processes in its
+        # cgroup (its sessions, even when they leave their process tree) are refused
+        self.ops_reject_own_cgroup = rc.get("ops_reject_own_cgroup", False)
+        # the sessions get tix-note on their PATH, but not tix-op (only for the interactive session)
+        self.session_bin = self.state_dir / "session-bin"
+        self.session_bin.mkdir(parents=True, exist_ok=True)
+        link = self.session_bin / "tix-note"
+        if not link.is_symlink() or os.readlink(link) != str(HERE / "tix-note"):
+            link.unlink(missing_ok=True)
+            link.symlink_to(HERE / "tix-note")
         # made now, before an interactive session starts: its sandbox can grant writing only to
         # a directory that exists when it starts
         for d in ("in", "out"):
@@ -430,6 +485,15 @@ class Runner:
             out.append((path, int(c.stdout.strip() or 0) if c.returncode == 0 else 0, bool(dirty)))
         return out
 
+    def host_path(self, p):
+        """The path on the host of a path under /workspace of work-vm (as is without host_workspace)."""
+        if self.host_workspace:
+            try:
+                return Path(self.host_workspace) / Path(p).relative_to(self.vm_workspace)
+            except ValueError:
+                pass
+        return Path(p)
+
     def report_changes(self, repo, n, ws, branch):
         ch = [x for x in self.repo_changes(ws, branch) if x[1] or x[2]]
         if not ch:
@@ -437,11 +501,13 @@ class Runner:
         else:
             lines = [f"- `{p}`: {c} commit{'s' if c != 1 else ''}{' (uncommitted changes)' if d else ''}"
                      for p, c, d in ch]
-            pushes = "\n".join(f"cd {Path(ws) / p} && git push origin {branch}" for p, c, _ in ch if c)
+            # the clones are in /workspace, which work-vm can change: no hooks on the host
+            pushes = "\n".join(f"git -C {self.host_path(Path(ws) / p)} -c core.hooksPath=/dev/null "
+                                f"push --no-verify origin {branch}" for p, c, _ in ch if c)
             text = (f"Runner: repositories with changes on `{branch}`:\n" + "\n".join(lines))
             if pushes:
-                text += ("\n\nTo send them to ajco, on the host (origin is the Forgejo mirror; "
-                         f"pushInsteadOf sends the push to ajco):\n```\n{pushes}\n```")
+                text += ("\n\nTo push them, on the host (the clones are in work-vm's /workspace: check "
+                         f"their .git/config first):\n```\n{pushes}\n```")
         self.fj.comment(self.full(repo), n, text)
 
     def start(self, repo, issue):
@@ -465,20 +531,25 @@ class Runner:
             cmd += ["--resume", resume]
         out = self.state_path(repo, n).with_suffix(".out")
         out.parent.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, TIX_OUTBOX=str(wt / ".tix"), PATH=f"{HERE}:{os.environ['PATH']}")
+        env = dict(os.environ, TIX_OUTBOX=str(wt / ".tix"), PATH=f"{self.session_bin}:{os.environ['PATH']}")
         self.set_status(repo, n, "in-progress")
-        self.fj.comment(self.full(repo), n,
-                        f"Runner: {'resumed' if resume else 'started'} a session ({model}) on branch `{branch}`.")
-        st["last_comment_id"] = max([c["id"] for c in self.comments(repo, n)] or [0])
-        st["starts"] = [t for t in st.get("starts", []) if time.time() - t < START_WINDOW] + [time.time()]
-        self.save_state(repo, n, st)
         try:
+            self.fj.comment(self.full(repo), n,
+                            f"Runner: {'resumed' if resume else 'started'} a session ({model}) on branch `{branch}`.")
+            st["last_comment_id"] = max([c["id"] for c in self.comments(repo, n)] or [0])
+            st["starts"] = [t for t in st.get("starts", []) if time.time() - t < START_WINDOW] + [time.time()]
+            st.pop("status_set", None)
+            self.save_state(repo, n, st)
             proc = subprocess.Popen(cmd, cwd=wt, env=env, stdout=open(out, "w"),
                                     stderr=open(out.with_suffix(".err"), "w"), start_new_session=True)
-        except OSError as e:
-            self.fj.comment(self.full(repo), n, f"Runner: cannot start the session: {e}")
-            self.set_status(repo, n, "failed")
+        except Exception as e:
+            # in-progress without a session would stay so: mark it failed (best effort)
             log(f"error starting {repo}#{n}: {e}")
+            try:
+                self.fj.comment(self.full(repo), n, f"Runner: cannot start the session: {e}")
+                self.set_status(repo, n, "failed")
+            except Exception as e2:
+                log(f"error marking {repo}#{n} failed: {e2}")
             return
         st.update(pid=proc.pid, pid_start=proc_start(proc.pid), heavy="heavy" in names,
                   resumed=bool(resume))
@@ -501,7 +572,7 @@ class Runner:
                     continue
                 out = self.state_path(repo, n).with_suffix(".out")
                 s = {"proc": Watch(st["pid"], st.get("pid_start"), out), "heavy": st.get("heavy", False),
-                     "wt": Path(st["worktree"]), "out": out, "status_set": None,
+                     "wt": Path(st["worktree"]), "out": out, "status_set": st.get("status_set"),
                      "resumed": st.get("resumed", False)}
                 if s["proc"].poll() is None:
                     self.running[(repo, n)] = s
@@ -513,6 +584,8 @@ class Runner:
                 log(f"error adopting {p}: {e}")
 
     def flush(self, repo, n, s):
+        """Hand the notes, split, label and status of the session to Forgejo. Each file is removed
+        only after Forgejo took it, so a failed call is retried at the next tick."""
         box = s["wt"] / ".tix"
         for f in sorted((box / "outbox").glob("*.md")):
             text = f.read_text().strip()
@@ -521,36 +594,43 @@ class Runner:
             f.unlink()
         sp = box / "split.md"
         if sp.exists():
-            text = sp.read_text()
+            self.split(repo, n, sp.read_text())
             sp.unlink()
-            self.split(repo, n, text)
         lf = box / "label"
         if lf.exists():
             want = lf.read_text().strip()
-            lf.unlink()
             if want == "interactive" and want in self.label_id:
                 have = self.fj.call("GET", f"/repos/{self.full(repo)}/issues/{n}")["labels"]
                 ids = [l["id"] for l in have if l["name"] != want] + [self.label_id[want]]
                 self.fj.call("PUT", f"/repos/{self.full(repo)}/issues/{n}/labels", {"labels": ids})
             else:
                 self.fj.comment(self.full(repo), n, f"Runner: ignored label '{want}' from the session.")
+            lf.unlink()
         sf = box / "status"
         if sf.exists():
             want = sf.read_text().strip()
-            sf.unlink()
             if want in ("blocked", "review", "done"):
                 self.set_status(repo, n, want)
                 if want == "done":
                     self.fj.call("PATCH", f"/repos/{self.full(repo)}/issues/{n}", {"state": "closed"})
                 s["status_set"] = want
+                # kept in the state: a restarted runner must not overwrite it at the end
+                st = self.load_state(repo, n)
+                st["status_set"] = want
+                self.save_state(repo, n, st)
             else:
                 self.fj.comment(self.full(repo), n, f"Runner: ignored status '{want}' from the session.")
+            sf.unlink()
 
     def split(self, repo, n, text):
         """Create the child tickets proposed by the session of #n."""
         parent = self.load_state(repo, n)
-        made = []
-        for block in re.split(r"^---\s*$", text, flags=re.M):
+        # children made by an earlier try of the same split (a Forgejo error in between)
+        key = hashlib.sha256(text.encode()).hexdigest()
+        made = parent.get("split_made", []) if parent.get("split_key") == key else []
+        blocks = [b for b in re.split(r"^---\s*$", text, flags=re.M)
+                  if b.strip().splitlines() and b.strip().splitlines()[0].startswith("# ")]
+        for block in blocks[len(made):]:
             lines = block.strip().splitlines()
             if not lines or not lines[0].startswith("# "):
                 continue
@@ -572,12 +652,17 @@ class Runner:
             if base == "parent":
                 self.save_state(repo, child["number"], {"base": parent.get("branch", f"t/{n}")})
             made.append(child["number"])
+            parent.update(split_key=key, split_made=made)
+            self.save_state(repo, n, parent)
         if made:
             lst = "\n".join(f"- [ ] #{c}" for c in made)
             self.fj.comment(self.full(repo), n,
                             f"Runner: split into proposed tickets (set status/ready on the ones to run):\n{lst}")
         else:
             self.fj.comment(self.full(repo), n, "Runner: the split request had no ticket (\"# title\" blocks).")
+        parent.pop("split_key", None)
+        parent.pop("split_made", None)
+        self.save_state(repo, n, parent)
         log(f"split {repo}#{n} -> {made}")
 
     def finish(self, repo, n, s):
@@ -589,7 +674,7 @@ class Runner:
                 log(f"error listing the changes of {repo}#{n}: {e}")
         rc = s["proc"].returncode
         st = self.load_state(repo, n)
-        for k in ("pid", "pid_start", "heavy", "resumed"):
+        for k in ("pid", "pid_start", "heavy", "resumed", "status_set"):
             st.pop(k, None)
         result, is_error = "", rc != 0
         try:
@@ -830,8 +915,11 @@ class Runner:
                 req = json.loads(f.read_text())
             except (ValueError, OSError):
                 continue
+            refused = self.op_refused(f)
             f.unlink(missing_ok=True)
             try:
+                if refused:
+                    raise PermissionError(refused)
                 res = {"ok": True, **self.op(req)}
             except Exception as e:
                 res = {"ok": False, "error": str(e)}
@@ -841,6 +929,28 @@ class Runner:
             (out / (f.name + ".tmp")).rename(out / f.name)
             log(f"op {req.get('op')} {req.get('repo')}#{req.get('n', '')}: "
                 + ("ok" if res["ok"] else "error: " + res["error"]))
+
+    def op_refused(self, f):
+        """Why the request file f is refused, or None. tix-op is for the interactive session:
+        it holds the request open until the answer, and that process must not be a ticket
+        session (they write tix-note files; a session could otherwise change any ticket)."""
+        try:
+            who = holders(f)
+        except OSError:
+            return "the request is gone"
+        if not who:
+            return "no tix-op process holds the request"
+        sessions = {s["proc"].pid for s in self.running.values()}
+        own = cgroup(os.getpid()) if self.ops_reject_own_cgroup else None
+        for pid in who:
+            p, seen = pid, 0
+            while p and p > 1 and seen < 256:
+                if p in sessions:
+                    return "tix-op is not for ticket sessions (use tix-note)"
+                p, seen = parent_pid(p), seen + 1
+            if own and cgroup(pid) == own:
+                return "tix-op is not for ticket sessions (use tix-note)"
+        return None
 
     def op(self, req):
         op, repo = req.get("op"), req.get("repo")

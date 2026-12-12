@@ -115,6 +115,8 @@ host machine itself must be able to connect to it (for a LAN address, also check
   when a session finds that it needs them, it sets `interactive` and `status/blocked` and writes
   what is left. Take such a ticket over in an interactive session ("take over ticket 12 of
   my-project"): Claude uses `/opt/claude-tix/tix/tix-op` to read it, comment and set its status.
+  `tix-op` is for the interactive session only: ticket sessions do not have it on their `PATH`,
+  and the runner refuses requests from processes of its own sessions.
 - Logs of the runner, in work-vm: `journalctl --user -u claude-tix`.
 - After changing the variables, run the playbook: it restarts the runner if dev is logged in.
   A restart does not stop the running sessions; the runner picks them up again.

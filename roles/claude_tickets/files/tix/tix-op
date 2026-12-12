@@ -85,7 +85,10 @@ def main():
     (d / "in").mkdir(parents=True, exist_ok=True)
     rid = f"{time.time_ns()}-{uuid.uuid4().hex[:8]}"
     tmp = d / "in" / f".{rid}.tmp"
-    tmp.write_text(json.dumps(req, ensure_ascii=False))
+    # kept open until the answer: the runner checks which process holds the request
+    hold = open(tmp, "w")
+    hold.write(json.dumps(req, ensure_ascii=False))
+    hold.flush()
     tmp.rename(d / "in" / f"{rid}.json")
     out = d / "out" / f"{rid}.json"
     end = time.time() + a.timeout
@@ -93,10 +96,11 @@ def main():
         if time.time() > end:
             (d / "in" / f"{rid}.json").unlink(missing_ok=True)
             sys.exit(f"tix-op: no answer within {a.timeout:.0f} s (is the runner running? "
-                     "systemctl --user status tix-runner)")
+                     "systemctl --user status claude-tix)")
         time.sleep(0.2)
     res = json.loads(out.read_text())
     out.unlink()
+    hold.close()
     if a.json:
         print(json.dumps(res, ensure_ascii=False, indent=1))
     elif not res.get("ok"):

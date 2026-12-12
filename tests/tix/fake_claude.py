@@ -46,11 +46,26 @@ if not os.path.exists(".git"):    # kind "repo": a directory of clones
         open("tools/scratch.txt", "w").write("x\n")
     note("--status", "review")
     done()
+if "retry-test" in prompt:        # the test makes Forgejo fail the second child ticket once
+    note("note before the split")
+    note("--split", stdin="# retry child A\n\ndo A\n---\n# retry child B\n\ndo B\n")
+    note("--status", "review")
+    done()
+if "tixop-test" in prompt:        # a session must not use tix-op (only tix-note)
+    import shutil
+    assert shutil.which("tix-note") and not shutil.which("tix-op"), os.environ["PATH"]
+    r = subprocess.run(json.loads(os.environ["FAKE_TIX_OP"]) + ["comment", "demo", str(n)],
+                       input="from the session", capture_output=True, text=True)
+    note(f"tix-op rc={r.returncode} {r.stderr.strip()}")
+    note("--status", "review")
+    done()
 if "restart-test" in prompt:      # runs until the test creates $FAKE_LOG.release
     note("progress before the restart")
+    if "early" in prompt:         # the status is set before the runner restarts
+        note("--status", "review")
     while not os.path.exists(os.environ["FAKE_LOG"] + ".release"):
         time.sleep(0.2)
-    if "silent" not in prompt:
+    if "silent" not in prompt and "early" not in prompt:
         note("--status", "review")
     done(sid=f"s-restart-{n}")
 if "iactive-test" in prompt:      # cannot go on: needs hardware
