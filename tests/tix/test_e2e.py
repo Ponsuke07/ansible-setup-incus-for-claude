@@ -293,6 +293,13 @@ r = run_once()
 b = st.issues[("demo", bn)]["body"]
 check("board: updated" in r.stdout and b.index("status/blocked") < b.index("[demo#8]") < b.index("status/review")
       and "status/proposed" not in b, "board follows a label change")
+# a new state directory (moved, or lost with a restore of work-vm) finds the board again
+(work / "state" / "board.json").unlink()
+n_issues = len(st.issues)
+r = run_once()
+check("board: found" in r.stdout and "board: created" not in r.stdout and len(st.issues) == n_issues
+      and json.loads((work / "state" / "board.json").read_text())["number"] == bn,
+      "board: without board.json the runner takes the board issue it wrote before")
 for k in range(60):   # more than one page of issues
     api("POST", f"/repos/{ORG}/demo/issues", {"title": f"bulk {k}"})
 run_once()

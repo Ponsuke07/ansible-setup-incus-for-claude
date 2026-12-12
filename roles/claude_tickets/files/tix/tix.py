@@ -771,9 +771,25 @@ class Runner:
             out.append("(no open tickets)")
         return "\n".join(out).rstrip() + "\n"
 
+    def find_board(self, issues):
+        """Without board.json (a new state directory, e.g. after a move or a restore), take the
+        open board issue the bot wrote before instead of making another one."""
+        mine = [i["number"] for i in issues
+                if i["title"] == self.BOARD_TITLE and i.get("user", {}).get("login") == self.bot]
+        if mine:
+            self.save_board(min(mine))
+            log(f"board: found {self.board_repo}#{min(mine)}")
+
+    def save_board(self, n):
+        p = self.state_dir / "board.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"repo": self.board_repo, "number": n}))
+
     def update_board(self, listed):
         if not self.board_repo or self.board_repo not in self.projects or self.board_repo not in listed:
             return
+        if self.board_number() is None:
+            self.find_board(listed[self.board_repo])
         body = self.render_board(listed)
         if body == self.board_body:
             return
@@ -793,8 +809,7 @@ class Runner:
                 return
         if n is None:
             n = self.fj.call("POST", path, {"title": self.BOARD_TITLE, "body": body})["number"]
-            (self.state_dir / "board.json").parent.mkdir(parents=True, exist_ok=True)
-            (self.state_dir / "board.json").write_text(json.dumps({"repo": self.board_repo, "number": n}))
+            self.save_board(n)
             log(f"board: created {self.board_repo}#{n}")
         else:
             self.fj.call("PATCH", f"{path}/{n}", {"body": body})

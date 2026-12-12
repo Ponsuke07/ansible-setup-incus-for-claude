@@ -148,8 +148,14 @@ claude-tickets のチェックアウトからランナーを動かしていた�
    同じチケットを二重に始めないよう、playbook が止まります。
 3. 古いランナーのためにテンプレートへ手で足したもの (CLAUDE.md のチケットの節、トークンの deny、
    `claude_incus_sandbox_allowed_domains` の Forgejo のホスト) を外します。今はロールが足します。
-4. playbook を実行します。古いランナーの状態は移しません。blocked のチケットは、ready にすると新しい
-   セッションで始まります (チケットのメモは残り、セッションの記録は引き継がれません)。
-5. ラベル `interactive` を作るため、`tix.py setup` (上記) をもう一度実行します。
-6. claude-tickets の `host/mirror-to-forgejo.sh` でホストのリポジトリをミラーしていたら、
+4. 新しいランナーが動き出す前 (playbook の前) に、work-vm で dev として古いランナーの状態をコピーします:
+   `mkdir -p /build/claude-tix/state && cp -a /workspace/claude-tickets/state/. /build/claude-tix/state/`
+   (`claude_tickets_state_dir` を変えたらそちらへ)。形式は同じなので、blocked のチケットはセッションの記録ごと
+   再開し、ボードも同じ issue を更新し続けます。コピーしなければ新しいセッションで始まります (チケットのメモは
+   残ります)。ボードの issue はタイトルで見つけ直します。
+5. playbook を実行します。そのあと work-vm で `journalctl --user -u claude-tix` を確かめ、新しい Claude Code の
+   セッションから `/opt/claude-tix/tix/tix-op` を使います (claude-tickets のチェックアウトの `tix-op` は古い依頼の
+   ディレクトリに書くので使いません)。
+6. ラベル `interactive` を作るため、`tix.py setup` (上記) をもう一度実行します。
+7. claude-tickets の `host/mirror-to-forgejo.sh` でホストのリポジトリをミラーしていたら、
    `claude_tickets_mirror_enabled` を有効にするときにそのタイマー (または cron) を止めます (1 つのリポジトリを 2 か所からミラーしない)。

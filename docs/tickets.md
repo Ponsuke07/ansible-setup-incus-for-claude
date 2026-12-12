@@ -184,8 +184,14 @@ If you ran the runner from a checkout of claude-tickets (`vm/install-runner.sh`,
 3. Remove what was added to the templates by hand for the old runner (the tickets section of
    CLAUDE.md, the deny of its token, the Forgejo host in `claude_incus_sandbox_allowed_domains`):
    the role adds them now.
-4. Run the playbook. The state of the old runner is not moved: a blocked ticket starts a new
-   session when you set it ready (the notes on the ticket stay, the session transcript does not).
-5. Run `tix.py setup` once more (see above) to create the label `interactive`.
-6. If you mirror the host repositories with `host/mirror-to-forgejo.sh` of claude-tickets, stop its timer
+4. Copy the state of the old runner, in work-vm as dev, before the playbook starts the new one:
+   `mkdir -p /build/claude-tix/state && cp -a /workspace/claude-tickets/state/. /build/claude-tix/state/`
+   (or to `claude_tickets_state_dir`). It has the same format: blocked tickets resume their session
+   with its transcript, and the runner keeps updating the same board issue. Without the copy, they
+   start new sessions (the notes on the tickets stay); the board issue is found again by its title.
+5. Run the playbook. Then check `journalctl --user -u claude-tix` in work-vm, and use
+   `/opt/claude-tix/tix/tix-op` (not the one in the claude-tickets checkout, which writes to the old
+   request directory) from a new Claude Code session.
+6. Run `tix.py setup` once more (see above) to create the label `interactive`.
+7. If you mirror the host repositories with `host/mirror-to-forgejo.sh` of claude-tickets, stop its timer
    (or cron entry) when you enable `claude_tickets_mirror_enabled`, so that one mirror pushes each repository.
