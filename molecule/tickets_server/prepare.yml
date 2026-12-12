@@ -1,0 +1,89 @@
+---
+# Prepare of the tickets_server scenario: the shared prepare, then a container of the build VM
+# that plays the Forgejo server (Debian, SSH as root with a key of this VM, python3), on its
+# own NAT bridge (default Incus project of the build VM, not one of the environment).
+- name: Prepare the build VM
+  ansible.builtin.import_playbook: ../shared/prepare.yml
+
+- name: Make the container that plays the Forgejo server
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Load the variables of the scenario
+      ansible.builtin.import_tasks: ../shared/tasks/load_vars.yml
+
+    - name: Create the key, the bridge and the container of the server
+      ansible.builtin.shell: |
+        set -eo pipefail
+        KEY="{{ it_forgejo_server_key }}"
+        BR="{{ it_forgejo_server_bridge }}"
+        C="{{ it_forgejo_server_name }}"
+        if [ ! -f "$KEY" ]; then
+          ssh-keygen -q -t ed25519 -N '' -C it-forgejo-server -f "$KEY"
+          echo CHANGED: key
+        fi
+        if ! incus network show "$BR" >/dev/null 2>&1; then
+          incus network create "$BR" ipv4.address={{ it_forgejo_server_cidr }} ipv4.nat=true ipv6.address=none
+          echo CHANGED: bridge
+        fi
+        if ! incus info "$C" >/dev/null 2>&1; then
+          incus init -q images:debian/12 "$C" --storage "{{ claude_incus_sandbox_storage_pool }}" --network "$BR"
+          incus config device set "$C" eth0 ipv4.address={{ it_forgejo_server_ip }}
+          echo CHANGED: container
+        fi
+        if [ "$(incus list -c s -f csv "^$C\$")" != RUNNING ]; then
+          incus start "$C"
+          echo CHANGED: started
+        fi
+        for i in $(seq 1 60); do
+          incus exec "$C" -- sh -c 'systemctl is-system-running 2>/dev/null | grep -qE "running|degraded"' && break
+          [ "$i" = 60 ] && { echo "the container does not come up" >&2; exit 1; }
+          sleep 2
+        done
+      args:
+        executable: /bin/bash
+      register: _it_server
+      changed_when: "'CHANGED' in _it_server.stdout"
+
+    # Through the upstream proxy of this VM, as for the other instances of the test. git is
+    # installed here too: the role's apt task then finds a fresh cache and needs no network.
+    - name: Install SSH, python3, sudo and git in the server
+      ansible.builtin.shell: |
+        set -eo pipefail
+        C="{{ it_forgejo_server_name }}"
+        if incus exec "$C" -- sh -c 'command -v sshd && command -v python3 && command -v git && command -v sudo' >/dev/null 2>&1; then
+          exit 0
+        fi
+        PROXY="{{ lookup('ansible.builtin.env', 'IT_UPSTREAM_PROXY') }}"
+        if [ -n "$PROXY" ]; then
+          printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' "$PROXY" "$PROXY" |
+            incus exec "$C" -- sh -c 'cat > /etc/apt/apt.conf.d/99proxy'
+        fi
+        for i in 1 2 3; do
+          incus exec "$C" -- sh -c 'export DEBIAN_FRONTEND=noninteractive
+            apt-get update -q && apt-get install -y -q --no-install-recommends openssh-server python3 git ca-certificates sudo' && break
+          [ "$i" = 3 ] && exit 1
+          sleep 10
+        done
+        echo CHANGED
+      args:
+        executable: /bin/bash
+      register: _it_server_pkgs
+      changed_when: "'CHANGED' in _it_server_pkgs.stdout"
+
+    - name: Let this VM log in to the server as root
+      ansible.builtin.shell: |
+        set -eo pipefail
+        C="{{ it_forgejo_server_name }}"
+        incus exec "$C" -- install -d -m 0700 /root/.ssh
+        incus file push -q --mode 0600 "{{ it_forgejo_server_key }}.pub" "$C/root/.ssh/authorized_keys"
+        for i in $(seq 1 30); do
+          ssh -i "{{ it_forgejo_server_key }}" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o ConnectTimeout=5 root@{{ it_forgejo_server_ip }} true && exit 0
+          sleep 2
+        done
+        echo "cannot log in to the server over SSH" >&2
+        exit 1
+      args:
+        executable: /bin/bash
+      changed_when: false

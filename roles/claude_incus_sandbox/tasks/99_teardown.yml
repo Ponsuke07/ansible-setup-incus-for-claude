@@ -229,5 +229,6 @@
       - "Host source directory '{{ claude_incus_sandbox_project_src }}' was preserved."
       - "Claude's state (login, memory) in '{{ claude_incus_sandbox_state_dir }}/claude-home' was preserved."
       - "{{ 'Kept (data of the Forgejo of the tickets): ' ~ (_claude_incus_sandbox_teardown_project.stdout_lines | select('match', '^KEPT:') | join('; '))
-            ~ '; the Forgejo files in ' ~ claude_incus_sandbox_state_dir ~ '/forgejo (admin password, binary).'
+            ~ '; the Forgejo files in ' ~ claude_incus_sandbox_state_dir ~ '/forgejo (admin password, secrets)'
+            ~ ' and ' ~ claude_incus_sandbox_state_dir ~ '/forgejo-bin (binary).'
           if _claude_incus_sandbox_teardown_project.stdout is search('KEPT:') else 'No Forgejo data volume was kept.' }}"

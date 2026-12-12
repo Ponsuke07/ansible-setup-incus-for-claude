@@ -16,7 +16,7 @@ ConnectPort {{ port }}
 
 {% if claude_incus_sandbox_upstream_proxy | length > 0 %}
 Upstream http {{ claude_incus_sandbox_upstream_proxy | regex_replace('^https?://', '') | regex_replace('/$', '') }}
-{% for domain in claude_incus_sandbox_upstream_bypass_domains %}
+{% for domain in claude_incus_sandbox_upstream_bypass_domains + claude_tickets_upstream_bypass %}
 # Connect directly, not through the upstream proxy
 Upstream none "{{ domain }}"
 {% endfor %}

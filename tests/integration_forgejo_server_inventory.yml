@@ -1,0 +1,14 @@
+---
+# The Forgejo server of the integration test (scenario molecule/tickets_server): a container
+# of the build VM, see tests/integration_tickets_server.yml. A fresh container each time,
+# hence no host key check.
+all:
+  children:
+    claude_tickets_forgejo:
+      hosts:
+        it-forgejo-server:
+          ansible_host: 10.20.160.10
+          ansible_user: root
+          ansible_ssh_private_key_file: /var/tmp/ansible-test/it-forgejo-server-key
+          ansible_ssh_common_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          ansible_python_interpreter: /usr/bin/python3

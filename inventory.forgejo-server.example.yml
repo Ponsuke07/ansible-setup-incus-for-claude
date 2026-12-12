@@ -1,0 +1,15 @@
+---
+# Example inventory for claude_tickets_forgejo_mode "server": the playbook still runs on
+# localhost (the host of the environment) and installs Forgejo over SSH on the one host of
+# the group claude_tickets_forgejo. Copy it, set the server, and run
+#   ansible-playbook -i inventory.yml -i my-inventory.yml site.yml -K
+# The server: Debian or Ubuntu with python3, reachable over SSH from this host, a user that
+# may use sudo (ansible_become_password, or the -K password if it is the same).
+all:
+  children:
+    claude_tickets_forgejo:
+      hosts:
+        forgejo-server:
+          ansible_host: forgejo.example.lan
+          ansible_user: admin
+          # ansible_become_password: "{{ vault_forgejo_become_password }}"

@@ -255,6 +255,11 @@ IT_ENVS ?= 1
 # host; scenario molecule/tickets, variables tests/integration_tickets.yml: set the version and
 # sha256 of the Forgejo binary there first) and checks it (tests/check_tickets.sh)
 IT_TICKETS ?= 0
+# IT_TICKETS_SERVER=1 also installs the Forgejo of the tickets on a server (claude_tickets_forgejo_mode
+# server; scenario molecule/tickets_server: a container of the build VM plays the server,
+# variables tests/integration_tickets_server.yml on top of tests/integration_tickets.yml) and
+# checks it (tests/check_tickets_server.sh). After IT_TICKETS=1 when both are set.
+IT_TICKETS_SERVER ?= 0
 
 # Molecule scenarios: default (environment 1) and env2 (environment 2). prepare
 # (molecule/shared/prepare.yml: Incus, storage pool, dummy skill) runs on every run.
@@ -281,6 +286,12 @@ ifeq ($(IT_TICKETS),1)
 	$(call it_molecule,converge,tickets,integration-tickets-converge)
 	$(call it_molecule,idempotence,tickets,integration-tickets-idempotence)
 	$(call it_molecule,verify,tickets,integration-tickets-verify)
+endif
+ifeq ($(IT_TICKETS_SERVER),1)
+	@echo "=== Integration test: Forgejo of the tickets on a server (environment 1: $(IT_PROJECT)) ($$(date +%T)) ==="
+	$(call it_molecule,converge,tickets_server,integration-tickets-server-converge)
+	$(call it_molecule,idempotence,tickets_server,integration-tickets-server-idempotence)
+	$(call it_molecule,verify,tickets_server,integration-tickets-server-verify)
 endif
 
 # Show the state of the integration test environment (for debugging; changes nothing)

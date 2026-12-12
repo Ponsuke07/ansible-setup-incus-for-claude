@@ -446,8 +446,8 @@
         tasks_from: work_vm.yml
 
     # After the runner (it puts the token of the bot where the runner reads it) and before 05
-    - name: 04c. Build the Forgejo of the tickets in an Incus container (mode host)
-      when: claude_tickets_forgejo_mode == 'host'
+    - name: 04c. Build the Forgejo of the tickets (mode host or server)
+      when: claude_tickets_forgejo_mode in ['host', 'server']
       ansible.builtin.include_role:
         name: claude_tickets_forgejo
 

@@ -1,0 +1,145 @@
+---
+# What "host" and "server" share, on the host that runs the playbook: the checks, the Forgejo
+# binary and the secrets of app.ini and of the administrator.
+
+- name: Check the settings of Forgejo
+  ansible.builtin.assert:
+    that:
+      - claude_tickets_forgejo_version is match('^[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.+-]*)?$')
+      - claude_tickets_forgejo_sha256 is match('^[0-9a-f]{64}$')
+      - claude_tickets_forgejo_binary_src | length == 0 or claude_tickets_forgejo_binary_src is match('^/[A-Za-z0-9._/-]+$')
+      - claude_tickets_forgejo_port | string is match('^[0-9]+$')
+      - claude_tickets_org is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - claude_tickets_forgejo_admin is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - claude_tickets_bot is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - claude_tickets_forgejo_admin != claude_tickets_bot
+      - claude_tickets_forgejo_owners | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]*$') | list | length
+        == claude_tickets_forgejo_owners | length
+      - claude_tickets_forgejo_bot_token_owner is match('^[a-z_][a-z0-9_-]*$')
+      - claude_tickets_forgejo_root_url is match('^https?://[^\s/]+(/[^\s]*)?$')
+      - claude_tickets_forgejo_state_dir is match('^/[A-Za-z0-9._/-]+$')
+      - claude_tickets_forgejo_bin_dir is match('^/[A-Za-z0-9._/-]+$')
+    fail_msg: >-
+      Check the claude_tickets_* settings (see roles/claude_tickets_forgejo/defaults/main.yml):
+      claude_tickets_forgejo_version (e.g. 12.0.0) and claude_tickets_forgejo_sha256 (64 hex digits of
+      forgejo-<version>-linux-amd64) must be set; names are letters, digits, ".", "_" and "-".
+    quiet: true
+
+# ---- Files on the host: binary, secrets, password of the administrator ----
+- name: Create the directory of the Forgejo files on the host
+  become: true
+  ansible.builtin.file:
+    path: "{{ claude_tickets_forgejo_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# Apart from the secrets and readable: with "server", the copy to the server reads it as the
+# user who runs the playbook
+- name: Create the directory of the Forgejo binary on the host
+  become: true
+  ansible.builtin.file:
+    path: "{{ claude_tickets_forgejo_bin_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Set the path of the Forgejo binary on the host
+  ansible.builtin.set_fact:
+    _claude_tickets_forgejo_bin: "{{ claude_tickets_forgejo_bin_dir }}/forgejo-{{ claude_tickets_forgejo_version }}-linux-amd64"
+
+# The host that runs the playbook downloads the binary (codeberg.org is not in the
+# allowlist of work-vm); the sha256 is the one of the variable
+- name: Download the Forgejo binary
+  become: true
+  when: claude_tickets_forgejo_binary_src | length == 0
+  environment:
+    http_proxy: "{{ claude_incus_sandbox_upstream_proxy }}"
+    https_proxy: "{{ claude_incus_sandbox_upstream_proxy }}"
+  ansible.builtin.get_url:
+    url: "{{ claude_tickets_forgejo_download_url }}"
+    dest: "{{ _claude_tickets_forgejo_bin }}"
+    checksum: "sha256:{{ claude_tickets_forgejo_sha256 }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+# copy's checksum is sha1 only: the sha256 is checked below
+- name: Copy the Forgejo binary that is already on the host
+  become: true
+  when: claude_tickets_forgejo_binary_src | length > 0
+  ansible.builtin.copy:
+    src: "{{ claude_tickets_forgejo_binary_src }}"
+    dest: "{{ _claude_tickets_forgejo_bin }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check the sha256 of the Forgejo binary
+  become: true
+  ansible.builtin.stat:
+    path: "{{ _claude_tickets_forgejo_bin }}"
+    checksum_algorithm: sha256
+  register: _claude_tickets_forgejo_bin_stat
+
+- name: Stop if the Forgejo binary is not the expected one
+  ansible.builtin.assert:
+    that:
+      - _claude_tickets_forgejo_bin_stat.stat.checksum == claude_tickets_forgejo_sha256
+    fail_msg: >-
+      {{ _claude_tickets_forgejo_bin }} does not have the sha256 claude_tickets_forgejo_sha256
+      ({{ claude_tickets_forgejo_sha256 }}).
+    quiet: true
+
+# SECRET_KEY, INTERNAL_TOKEN and JWT_SECRET are made once and kept, so that app.ini is the same
+# on every run (Forgejo does not write to it) and a rebuilt container or server keeps working
+# with its data
+- name: Make the secrets of Forgejo and the password of the administrator (once)
+  become: true
+  ansible.builtin.shell: |
+    set -eo pipefail
+    umask 077
+    D="{{ claude_tickets_forgejo_state_dir }}"
+    BIN="{{ _claude_tickets_forgejo_bin }}"
+    make_file() {   # name, command that prints the content
+      if [ ! -s "$D/$1" ]; then
+        "${@:2}" > "$D/$1.tmp"
+        mv "$D/$1.tmp" "$D/$1"
+        echo CHANGED
+      fi
+    }
+    make_file secret-key "$BIN" generate secret SECRET_KEY
+    make_file internal-token "$BIN" generate secret INTERNAL_TOKEN
+    # Forgejo writes a JWT_SECRET into app.ini at its first start (even with oauth2 off), and it
+    # cannot write the read-only app.ini: it gets one here
+    make_file jwt-secret "$BIN" generate secret JWT_SECRET
+    make_file admin-password python3 -c 'import secrets; print(secrets.token_hex(24))'
+  args:
+    executable: /bin/bash
+  register: _claude_tickets_forgejo_secrets
+  changed_when: "'CHANGED' in _claude_tickets_forgejo_secrets.stdout"
+
+- name: Read the secrets of Forgejo
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ claude_tickets_forgejo_state_dir }}/{{ item }}"
+  loop: [secret-key, internal-token, jwt-secret]
+  register: _claude_tickets_forgejo_secret_files
+  no_log: true
+
+# Used by templates/app.ini.j2
+- name: Keep the secrets of app.ini
+  ansible.builtin.set_fact:
+    _claude_tickets_forgejo_secret_key: >-
+      {{ (_claude_tickets_forgejo_secret_files.results | selectattr('item', 'eq', 'secret-key') | first).content
+         | b64decode | trim }}
+    _claude_tickets_forgejo_internal_token: >-
+      {{ (_claude_tickets_forgejo_secret_files.results | selectattr('item', 'eq', 'internal-token') | first).content
+         | b64decode | trim }}
+    _claude_tickets_forgejo_jwt_secret: >-
+      {{ (_claude_tickets_forgejo_secret_files.results | selectattr('item', 'eq', 'jwt-secret') | first).content
+         | b64decode | trim }}
+  no_log: true

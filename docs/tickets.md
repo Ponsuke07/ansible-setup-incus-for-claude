@@ -12,8 +12,8 @@ The design and the reasons behind it are in [tickets-design.md](tickets-design.m
 is about the setup.
 
 `claude_tickets_forgejo_mode: external` uses a Forgejo server that already runs; `host` builds
-one in an Incus container of the environment (see "Forgejo in a container"). Building Forgejo on
-another server comes later.
+one in an Incus container of the environment (see "Forgejo in a container"); `server` installs
+one on a server of yours over SSH (see "Forgejo on a server").
 
 ## What the playbook installs
 
@@ -90,8 +90,8 @@ claude_tickets_board_repo: my-project   # an issue there lists all open tickets 
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `claude_tickets_forgejo_mode` | `none` | `none` or `external` |
-| `claude_tickets_forgejo_url` | `""` | URL as work-vm reaches it (scheme, host, port) |
+| `claude_tickets_forgejo_mode` | `none` | `none`, `external`, `host` or `server` |
+| `claude_tickets_forgejo_url` | `""` | URL as work-vm reaches it (scheme, host, port); `external` and `server` |
 | `claude_tickets_org` / `claude_tickets_bot` | `claude` / `claude-bot` | Organization and bot user |
 | `claude_tickets_bot_token_file` | `""` | File on the host with the token of the bot |
 | `claude_tickets_projects` | `[]` | Projects: `name`, `path` (under `/workspace`), `base` or `kind: repo` |
@@ -115,9 +115,52 @@ Instead of an existing Forgejo (`external`): with `host`, the playbook builds a 
 - **Data**: the storage volume `forgejo-data` (`/var/lib/forgejo`); it survives rebuilding the container. Backup: `incus --project claude-sandbox exec forgejo -- runuser -u git -- /usr/local/bin/forgejo --config /etc/forgejo/app.ini dump -f /var/lib/forgejo/forgejo-dump.zip` (not automated).
 - **Initial setup** (idempotent): the administrator `claude_tickets_forgejo_admin` (password in `<state dir>/forgejo/admin-password`, `0600`, root; no token of the administrator is ever made), the organization `claude_tickets_org`, the labels (including `interactive`), the team `claude` (code read, issues write), the bot `claude_tickets_bot` and its token, which goes to `/etc/claude-tix/bot-token` in work-vm (owner `dev`, `0600`; before the clean-baseline snapshot, so a restore keeps it). The token is made again only if the one in work-vm does not work.
 - **People's accounts** are not made by the playbook: log in as the administrator and create yours, then list it in `claude_tickets_forgejo_owners` and run the playbook again to make it an owner of the organization.
-- **Teardown** deletes the container, the bridge and the ACL, but keeps the data volume (marked `user.claude-incus-sandbox.keep=true`; so the Incus project is kept as well) and `<state dir>/forgejo` (administrator password, secrets, binary). Delete them by hand to start over: `incus --project claude-sandbox storage volume delete default custom/forgejo-data`.
+- **Teardown** deletes the container, the bridge and the ACL, but keeps the data volume (marked `user.claude-incus-sandbox.keep=true`; so the Incus project is kept as well) and `<state dir>/forgejo` (administrator password, secrets) and `<state dir>/forgejo-bin` (binary). Delete them by hand to start over: `incus --project claude-sandbox storage volume delete default custom/forgejo-data`.
 
 With `host`, you skip "Prepare Forgejo" above: the playbook does it. The other variables (projects, author, language, board) are the same as with `external`.
+
+## Forgejo on a server (`claude_tickets_forgejo_mode: server`)
+
+With `server`, the playbook installs Forgejo over SSH on a server of yours (Debian or Ubuntu), the
+one host of the inventory group `claude_tickets_forgejo`. The playbook still runs on the host of
+the environment; it reaches the server by delegation, so `site.yml` needs no change. Copy
+[`inventory.forgejo-server.example.yml`](../inventory.forgejo-server.example.yml), set the
+server, and pass both inventories:
+
+```bash
+ansible-playbook -i inventory.yml -i my-forgejo-server.yml site.yml -K
+```
+
+```yaml
+claude_tickets_forgejo_mode: server
+claude_tickets_forgejo_url: "http://forgejo.example.lan:3000"   # work-vm, the people and the playbook use it
+claude_tickets_forgejo_version: "12.0.0"
+claude_tickets_forgejo_sha256: "<sha256 of forgejo-12.0.0-linux-amd64>"
+```
+
+- **The server**: python3, SSH from the host, and a user that may use `sudo` (set
+  `ansible_become_password` in the inventory, or use the `-K` password if it is the same). The
+  playbook installs `git` with apt, makes the user `git`, `/var/lib/forgejo` (the data: SQLite,
+  repositories), `/etc/forgejo/app.ini` (`root:git`, `0640`; Forgejo does not write it) and the
+  systemd service `forgejo`. Forgejo listens on `claude_tickets_forgejo_server_http_addr`
+  (default `0.0.0.0`) and `claude_tickets_forgejo_port` (3000).
+- **Firewall**: left to the administrator of the server. Open tcp `claude_tickets_forgejo_port`
+  to the host of the environment (tinyproxy of work-vm, the API calls of the playbook, the mirror)
+  and to the people who use the web UI. Nothing else is needed (no SSH server in Forgejo: git
+  over HTTP).
+- **work-vm** reaches it through tinyproxy: the host of the URL is added to the allowlist (and,
+  with `https` on another port than 443, the port to the CONNECT ports). With an upstream proxy
+  (`claude_incus_sandbox_upstream_proxy`), tinyproxy connects to that host directly, since the
+  host reaches the server anyway.
+- **The binary and the secrets** stay on the host as with `host`: the host downloads the binary
+  (`<state dir>/forgejo-bin`; `claude_tickets_forgejo_binary_src` as above) and copies it to the
+  server; the secrets of `app.ini` and the password of the administrator are in
+  `<state dir>/forgejo` (root, `0600`). The initial setup and the token of the bot are the same as
+  with `host` (the API calls go from the host to `claude_tickets_forgejo_url`, without a proxy).
+- **Backup**: on the server, `sudo -u git /usr/local/bin/forgejo --config /etc/forgejo/app.ini dump`
+  (not automated).
+- **Teardown** does not touch the server: its data and service stay. Stop it there by hand
+  (`systemctl disable --now forgejo`) if you no longer need it.
 
 ## Using it
 

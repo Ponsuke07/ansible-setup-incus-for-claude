@@ -11,7 +11,7 @@ work-vm のランナー (tix) が issue を見て、`status/ready` にしたチ�
 設計と理由は [tickets-design.ja.md](tickets-design.ja.md) にあります。このページは設定の手順です。
 
 `claude_tickets_forgejo_mode: external` は動いている Forgejo を使い、`host` は環境の Incus コンテナに
-Forgejo を作ります (「コンテナの Forgejo」)。別のサーバーに作る機能は後から入ります。
+Forgejo を作り (「コンテナの Forgejo」)、`server` は手元のサーバに SSH で Forgejo を入れます (「サーバの Forgejo」)。
 
 ## playbook が入れるもの
 
@@ -105,6 +105,44 @@ URL には、ホストの tinyproxy を通ってつながる必要がありま�
 - 人のアカウントは作りません。管理者でログインして自分のアカウントを作り、`claude_tickets_forgejo_owners` に
   書いてもう一度実行すると、organization のオーナーになります。
 - teardown はコンテナ、ブリッジ、ACL を消し、データのボリューム `forgejo-data` と `<state dir>/forgejo` は残します。
+
+## サーバの Forgejo (`claude_tickets_forgejo_mode: server`)
+
+`server` では、playbook が手元のサーバ (Debian か Ubuntu) に SSH で Forgejo を入れます。サーバは inventory の
+グループ `claude_tickets_forgejo` のただ一つのホストです。playbook は今までどおり環境のホストで動き、サーバには
+委任 (delegate) で入るので、`site.yml` は変えません。
+[`inventory.forgejo-server.example.yml`](../inventory.forgejo-server.example.yml) をコピーしてサーバを書き、
+両方の inventory を渡します:
+
+```bash
+ansible-playbook -i inventory.yml -i my-forgejo-server.yml site.yml -K
+```
+
+```yaml
+claude_tickets_forgejo_mode: server
+claude_tickets_forgejo_url: "http://forgejo.example.lan:3000"   # work-vm、人、playbook がこの URL を使う
+claude_tickets_forgejo_version: "12.0.0"
+claude_tickets_forgejo_sha256: "<forgejo-12.0.0-linux-amd64 の sha256>"
+```
+
+- サーバ: python3、ホストからの SSH、`sudo` を使えるユーザーが要ります (`ansible_become_password` を inventory に
+  書くか、同じなら `-K` のパスワード)。playbook は apt で `git` を入れ、ユーザー `git`、`/var/lib/forgejo`
+  (データ: SQLite とリポジトリ)、`/etc/forgejo/app.ini` (`root:git`、`0640`。Forgejo は書き換えない)、systemd の
+  サービス `forgejo` を作ります。待ち受けは `claude_tickets_forgejo_server_http_addr` (既定 `0.0.0.0`) と
+  `claude_tickets_forgejo_port` (3000) です。
+- ファイアウォール: サーバの管理者に任せます。環境のホスト (work-vm の tinyproxy、playbook の API 呼び出し、
+  ミラー) と、Web を使う人に tcp `claude_tickets_forgejo_port` を開けてください。ほかは要りません (Forgejo の
+  SSH はなし。git は HTTP)。
+- work-vm からは tinyproxy を通ります。URL のホストを許可リストに足します (443 以外のポートの `https` なら、
+  そのポートを CONNECT のポートにも)。上流のプロキシ (`claude_incus_sandbox_upstream_proxy`) があるときは、
+  tinyproxy はそのホストに直接つなぎます (ホストはサーバに直接届くので)。
+- バイナリと秘密情報は `host` と同じくホストに置きます。バイナリはホストが取り (`<state dir>/forgejo-bin`。
+  `claude_tickets_forgejo_binary_src` も同じ)、サーバにコピーします。`app.ini` の秘密情報と管理者のパスワードは
+  `<state dir>/forgejo` (root、`0600`) です。初期設定とボットのトークンも `host` と同じです (API はホストから
+  `claude_tickets_forgejo_url` へ、プロキシなしで呼びます)。
+- バックアップ: サーバで `sudo -u git /usr/local/bin/forgejo --config /etc/forgejo/app.ini dump` (自動化なし)。
+- teardown はサーバに触れません。データとサービスは残ります。要らなくなったら、サーバで
+  `systemctl disable --now forgejo` で止めてください。
 
 ## 使い方
 

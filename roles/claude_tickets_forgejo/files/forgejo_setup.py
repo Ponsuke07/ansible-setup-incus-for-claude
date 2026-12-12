@@ -21,6 +21,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# The host reaches its Forgejo directly (the container's proxy device, or the server it installs
+# over SSH): never through the proxy of the environment variables
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 # name, color, exclusive, description, set only by Claude (archived)
 LABELS = [
     ("status/proposed", "bfd4f2", True, "Split off by Claude: review, then set status/ready", True),
@@ -56,7 +60,7 @@ class Forgejo:
         req.add_header("Authorization", self.auth)
         req.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with OPENER.open(req, timeout=30) as r:
                 text = r.read().decode()
         except urllib.error.HTTPError as e:
             raise ApiError(e.code, e.read().decode(errors="replace")) from None
@@ -71,7 +75,7 @@ def wait_up(url, seconds=120):
     end = time.time() + seconds
     while True:
         try:
-            with urllib.request.urlopen(url.rstrip("/") + "/api/healthz", timeout=5):
+            with OPENER.open(url.rstrip("/") + "/api/healthz", timeout=5):
                 return
         except (urllib.error.URLError, OSError):
             if time.time() > end:

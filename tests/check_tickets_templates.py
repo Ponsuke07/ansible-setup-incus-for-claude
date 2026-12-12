@@ -110,7 +110,7 @@ def scenario(name, overrides):
            # facts the claude_incus_sandbox role derives before the templates
            "_claude_incus_sandbox_work_gw": "10.10.130.1", "_claude_incus_sandbox_work_subnet": "10.10.130.0/24",
            "_claude_incus_sandbox_proxy_url": "http://10.10.130.1:8888",
-           "ansible_managed": "Ansible managed", **overrides}
+           "ansible_managed": "Ansible managed", "groups": {"all": ["localhost"]}, **overrides}
     ok = True
     for task in load("roles/claude_tickets/tasks/check.yml"):
         local = {**ctx, **task.get("vars", {})}
@@ -222,9 +222,62 @@ check(tix_load_config(h["config.toml"])["forgejo"]["url"] == "http://10.10.150.1
 check("Read(//etc/claude-tix/bot-token)" in json.loads(h["claude_settings.json"])["permissions"]["deny"],
       "host: managed settings deny the token")
 
+# --- server: Forgejo on the server of the inventory group; work-vm reaches it through tinyproxy
+srv = {"claude_tickets_forgejo_mode": "server", "claude_tickets_forgejo_url": "http://git.example.lan:3000",
+       "claude_tickets_projects": [{"name": "p", "path": "/workspace/p"}],
+       "groups": {"all": ["localhost", "git"], "claude_tickets_forgejo": ["git"]}}
+sv = scenario("server", srv)
+check(sv is not None, "server: the checks pass without a token file")
+check(sv["allowed_domains"].splitlines()[-1] == r"^git\.example\.lan$" and sv["tinyproxy.conf"] == off["tinyproxy.conf"],
+      "server: the host of the URL in the allowlist, CONNECT ports unchanged (http)")
+svp = scenario("server with an upstream proxy", {**srv, "claude_incus_sandbox_upstream_proxy": "http://proxy.corp:8080"})
+check('Upstream none "git.example.lan"' in svp["tinyproxy.conf"], "server: tinyproxy reaches the server without the upstream proxy")
+ep = scenario("external with an upstream proxy", {"claude_tickets_forgejo_mode": "external",
+              "claude_tickets_forgejo_url": "http://f.lan:3000", "claude_tickets_bot_token_file": "/x/token",
+              "claude_tickets_projects": [{"name": "p", "path": "/workspace/p"}],
+              "claude_incus_sandbox_upstream_proxy": "http://proxy.corp:8080"})
+check("Upstream none" not in ep["tinyproxy.conf"], "external: no bypass of the upstream proxy is added")
+check(tix_load_config(sv["config.toml"])["forgejo"]["url"] == "http://git.example.lan:3000"
+      and "`http://git.example.lan:3000`" in sv["CLAUDE.md"], "server: the runner and CLAUDE.md use the URL")
+check(scenario("refused: server without the inventory group", {**srv, "groups": {"all": ["localhost"]}}) is None,
+      "refused: server without the inventory group")
+check(scenario("refused: server with two hosts in the group",
+               {**srv, "groups": {"claude_tickets_forgejo": ["a", "b"]}}) is None,
+      "refused: server with two hosts in the group")
+check(scenario("refused: server without URL", {**srv, "claude_tickets_forgejo_url": ""}) is None,
+      "refused: server without URL")
+
+# --- app.ini of Forgejo (role claude_tickets_forgejo), with the facts of host.yml / server.yml
+def app_ini(mode, overrides, facts):
+    ctx = {**load("roles/claude_incus_sandbox/defaults/main.yml"), **load("roles/claude_tickets/defaults/main.yml"),
+           **load("roles/claude_tickets_forgejo/defaults/main.yml"), "claude_tickets_forgejo_mode": mode,
+           "_claude_tickets_forgejo_secret_key": "SK", "_claude_tickets_forgejo_internal_token": "IT",
+           "_claude_tickets_forgejo_jwt_secret": "JS", **overrides}
+    ctx = resolve_all(ctx)
+    ctx.update({k: _render(v, ctx) for k, v in facts.items()})
+    return TEXT.from_string((ROOT / "roles/claude_tickets_forgejo/templates/app.ini.j2").read_text()).render(ctx)
+
+
+def ini_has(text, *lines):
+    have = text.splitlines()
+    return all(l in have for l in lines)
+
+
+hi = app_ini("host", {}, {"_claude_tickets_forgejo_domain": "{{ claude_tickets_forgejo_ip }}",
+                          "_claude_tickets_forgejo_http_addr": "0.0.0.0"})
+check(ini_has(hi, "HTTP_ADDR = 0.0.0.0", "HTTP_PORT = 3000", "DOMAIN = 10.10.150.10",
+              "ROOT_URL = http://127.0.0.1:3000/", "JWT_SECRET = JS", "DISABLE_REGISTRATION = true"),
+      "app.ini (host): container address, URL of the proxy device")
+si = app_ini("server", {"claude_tickets_forgejo_url": "http://git.example.lan:3000"},
+             {"_claude_tickets_forgejo_domain": "{{ claude_tickets_forgejo_root_url | urlsplit('hostname') }}",
+              "_claude_tickets_forgejo_http_addr": "{{ claude_tickets_forgejo_server_http_addr }}"})
+check(ini_has(si, "HTTP_ADDR = 0.0.0.0", "HTTP_PORT = 3000", "DOMAIN = git.example.lan",
+              "ROOT_URL = http://git.example.lan:3000/", "SECRET_KEY = SK", "DISABLE_REGISTRATION = true"),
+      "app.ini (server): the URL of claude_tickets_forgejo_url")
+
 # --- settings the checks refuse
 for name, bad in [
-        ("mode server (not implemented yet)", {"claude_tickets_forgejo_mode": "server"}),
+        ("unknown mode", {"claude_tickets_forgejo_mode": "cloud"}),
         ("URL with a path", {"claude_tickets_forgejo_url": "http://f.lan:3000/sub"}),
         ("no projects", {"claude_tickets_projects": []}),
         ("project outside /workspace", {"claude_tickets_projects": [{"name": "p", "path": "/home/dev/p"}]}),

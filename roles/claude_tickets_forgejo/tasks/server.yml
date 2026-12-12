@@ -1,0 +1,99 @@
+---
+# claude_tickets_forgejo_mode "server": Forgejo on the server of the inventory group
+# claude_tickets_forgejo (Debian or Ubuntu), installed over SSH. The data is in /var/lib/forgejo
+# on the server. The firewall of the server is left to its administrator: work-vm reaches
+# Forgejo through the tinyproxy of the host, so the host (and the people) must reach
+# claude_tickets_forgejo_port there.
+
+- name: Set the facts of the Forgejo server
+  ansible.builtin.set_fact:
+    _claude_tickets_forgejo_target: "{{ groups['claude_tickets_forgejo'][0] }}"
+    # The forgejo command runs on the server itself (setup.yml)
+    _claude_tickets_forgejo_exec: ""
+    _claude_tickets_forgejo_domain: "{{ claude_tickets_forgejo_root_url | urlsplit('hostname') }}"
+    _claude_tickets_forgejo_http_addr: "{{ claude_tickets_forgejo_server_http_addr }}"
+    # The host uses the URL of the runner for the API
+    _claude_tickets_forgejo_api_url: "{{ claude_tickets_forgejo_url | regex_replace('/$', '') }}"
+
+- name: Check the settings of the Forgejo server
+  ansible.builtin.assert:
+    that:
+      - claude_tickets_forgejo_server_http_addr is match('^[0-9.]+$')
+    fail_msg: claude_tickets_forgejo_server_http_addr must be an IPv4 address (0.0.0.0 for all).
+    quiet: true
+
+- name: Install Forgejo on the server
+  delegate_to: "{{ _claude_tickets_forgejo_target }}"
+  become: true
+  block:
+    # git: Forgejo needs it for the repositories
+    - name: Install git on the Forgejo server
+      ansible.builtin.apt:
+        name: [git, ca-certificates]
+        state: present
+        update_cache: true
+        cache_valid_time: 86400
+
+    - name: Create the group of Forgejo on the server
+      ansible.builtin.group:
+        name: git
+        system: true
+
+    - name: Create the user of Forgejo on the server
+      ansible.builtin.user:
+        name: git
+        group: git
+        system: true
+        home: /var/lib/forgejo
+        create_home: false
+        shell: /bin/bash
+        comment: Forgejo
+
+    - name: Create the directories of Forgejo on the server
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: git
+        mode: "0750"
+      loop:
+        - { path: /var/lib/forgejo, owner: git }
+        - { path: /etc/forgejo, owner: root }
+
+    - name: Copy the Forgejo binary to the server
+      ansible.builtin.copy:
+        src: "{{ _claude_tickets_forgejo_bin }}"
+        dest: /usr/local/bin/forgejo
+        owner: root
+        group: root
+        mode: "0755"
+      register: _claude_tickets_forgejo_srv_bin
+
+    # Read-only for Forgejo (root:git 0640): the secrets are made on the host (common.yml)
+    - name: Generate app.ini on the server
+      ansible.builtin.template:
+        src: app.ini.j2
+        dest: /etc/forgejo/app.ini
+        owner: root
+        group: git
+        mode: "0640"
+      register: _claude_tickets_forgejo_srv_ini
+      no_log: true
+
+    - name: Install the unit of Forgejo on the server
+      ansible.builtin.template:
+        src: forgejo.service.j2
+        dest: /etc/systemd/system/forgejo.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: _claude_tickets_forgejo_srv_unit
+
+    - name: Start Forgejo on the server
+      ansible.builtin.systemd_service:
+        name: forgejo
+        enabled: true
+        state: >-
+          {{ 'restarted' if (_claude_tickets_forgejo_srv_bin is changed or _claude_tickets_forgejo_srv_ini is changed
+                             or _claude_tickets_forgejo_srv_unit is changed) else 'started' }}
+        daemon_reload: "{{ _claude_tickets_forgejo_srv_unit is changed }}"

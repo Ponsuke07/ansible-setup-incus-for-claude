@@ -1,0 +1,151 @@
+---
+# Initial setup of Forgejo and the token of the bot, the same for "host" and "server". The
+# forgejo command runs on _claude_tickets_forgejo_target (prefixed by _claude_tickets_forgejo_exec:
+# incus exec for the container); the API is used from the host at _claude_tickets_forgejo_api_url.
+
+# ---- Initial setup ----
+- name: Read the password of the administrator
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ claude_tickets_forgejo_state_dir }}/admin-password"
+  register: _claude_tickets_forgejo_admin_pw
+  no_log: true
+
+- name: Create the administrator and the bot
+  delegate_to: "{{ _claude_tickets_forgejo_target }}"
+  environment:
+    FORGEJO_ADMIN_PASSWORD: "{{ _claude_tickets_forgejo_admin_pw.content | b64decode | trim }}"
+  ansible.builtin.shell: |
+    set -eo pipefail
+    fj() { {{ _claude_tickets_forgejo_exec }} runuser -u git -- env FORGEJO_WORK_DIR=/var/lib/forgejo \
+      /usr/local/bin/forgejo --config /etc/forgejo/app.ini "$@"; }
+    # Wait until the database is ready (the first start makes it)
+    for i in $(seq 1 60); do
+      fj admin user list >/dev/null 2>&1 && break
+      [ "$i" = 60 ] && { fj admin user list; exit 1; }
+      sleep 2
+    done
+    USERS=$(fj admin user list | awk 'NR > 1 {print $2}')
+    PW=$FORGEJO_ADMIN_PASSWORD
+    if ! grep -qx "{{ claude_tickets_forgejo_admin }}" <<< "$USERS"; then
+      fj admin user create --admin --username "{{ claude_tickets_forgejo_admin }}" \
+        --email "{{ claude_tickets_forgejo_admin }}@forgejo.invalid" --password "$PW" --must-change-password=false >/dev/null
+      echo "CHANGED: administrator"
+    else
+      # The file is the truth: the password is set again if it is not the one in the file
+      fj admin user change-password --username "{{ claude_tickets_forgejo_admin }}" --password "$PW" --must-change-password=false >/dev/null
+    fi
+    if ! grep -qx "{{ claude_tickets_bot }}" <<< "$USERS"; then
+      fj admin user create --username "{{ claude_tickets_bot }}" \
+        --email "{{ claude_tickets_bot }}@forgejo.invalid" --random-password --must-change-password=false >/dev/null
+      echo "CHANGED: bot"
+    fi
+  args:
+    executable: /bin/bash
+  become: true
+  register: _claude_tickets_forgejo_users
+  changed_when: "'CHANGED' in _claude_tickets_forgejo_users.stdout"
+  no_log: true
+
+# Only the API of Forgejo with the password of the administrator: no token of the
+# administrator is ever made, so there is none to delete afterwards
+- name: Set up the organization, labels, team and owners
+  become: true
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -I
+      - "{{ role_path }}/files/forgejo_setup.py"
+      - setup
+      - --url
+      - "{{ _claude_tickets_forgejo_api_url }}"
+      - --admin
+      - "{{ claude_tickets_forgejo_admin }}"
+      - --password-file
+      - "{{ claude_tickets_forgejo_state_dir }}/admin-password"
+      - --org
+      - "{{ claude_tickets_org }}"
+      - --bot
+      - "{{ claude_tickets_bot }}"
+      - --owners
+      - "{{ claude_tickets_forgejo_owners | join(',') }}"
+  register: _claude_tickets_forgejo_setup
+  changed_when: "'CHANGED' in _claude_tickets_forgejo_setup.stdout"
+
+- name: Report the owners that do not exist yet
+  ansible.builtin.debug:
+    msg: "{{ _claude_tickets_forgejo_setup.stdout_lines | select('match', '^SKIPPED:') | list }}"
+  when: _claude_tickets_forgejo_setup.stdout is search('SKIPPED:')
+
+# ---- The token of the bot goes to work-vm ----
+- name: Read the token of the bot in work-vm
+  ansible.builtin.command:
+    argv:
+      - incus
+      - --project
+      - "{{ claude_incus_sandbox_incus_project }}"
+      - exec
+      - "{{ claude_incus_sandbox_work_vm }}"
+      - --
+      - cat
+      - "{{ claude_tickets_token_path }}"
+  register: _claude_tickets_forgejo_token_cur
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Check that the token of the bot in work-vm still works
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -I
+      - "{{ role_path }}/files/forgejo_setup.py"
+      - check-token
+      - --url
+      - "{{ _claude_tickets_forgejo_api_url }}"
+      - --bot
+      - "{{ claude_tickets_bot }}"
+    stdin: "{{ _claude_tickets_forgejo_token_cur.stdout | default('') }}"
+  register: _claude_tickets_forgejo_token_check
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Make a new token of the bot
+  when: _claude_tickets_forgejo_token_check.rc != 0
+  delegate_to: "{{ _claude_tickets_forgejo_target }}"
+  become: true
+  ansible.builtin.shell: |
+    set -eo pipefail
+    {{ _claude_tickets_forgejo_exec }} runuser -u git -- \
+      env FORGEJO_WORK_DIR=/var/lib/forgejo /usr/local/bin/forgejo --config /etc/forgejo/app.ini \
+      admin user generate-access-token --username "{{ claude_tickets_bot }}" \
+      --token-name "tix-$(date +%s)" --scopes all --raw
+  args:
+    executable: /bin/bash
+  register: _claude_tickets_forgejo_new_token
+  changed_when: true
+  failed_when: _claude_tickets_forgejo_new_token.rc != 0 or (_claude_tickets_forgejo_new_token.stdout | trim | length == 0)
+  no_log: true
+
+- name: Put the new token of the bot in work-vm
+  when: _claude_tickets_forgejo_token_check.rc != 0
+  ansible.builtin.shell: |
+    set -eo pipefail
+    DEST="{{ claude_tickets_token_path }}"
+    incus --project "{{ claude_incus_sandbox_incus_project }}" exec "{{ claude_incus_sandbox_work_vm }}" -- sh -c "
+      set -e
+      install -d -m 0755 \"$(dirname "$DEST")\"
+      umask 077
+      cat > \"$DEST.tmp\"
+      chown {{ claude_tickets_forgejo_bot_token_owner }}: \"$DEST.tmp\"
+      mv \"$DEST.tmp\" \"$DEST\""
+  args:
+    executable: /bin/bash
+    stdin: "{{ _claude_tickets_forgejo_new_token.stdout | trim }}"
+  no_log: true
+  changed_when: true
+  # The token is on the root disk of work-vm: it must be in the clean-baseline snapshot
+  notify:
+    - Mark the work-vm snapshot as outdated
+    - Restart the ticket runner

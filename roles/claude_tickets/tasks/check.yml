@@ -6,10 +6,13 @@
   vars:
     _claude_tickets_on: "{{ claude_tickets_forgejo_mode != 'none' }}"
     _claude_tickets_ext: "{{ claude_tickets_forgejo_mode == 'external' }}"
+    # external and server: work-vm reaches the URL through tinyproxy
+    _claude_tickets_url: "{{ claude_tickets_forgejo_mode in ['external', 'server'] }}"
   ansible.builtin.assert:
     that:
-      - claude_tickets_forgejo_mode in ['none', 'external', 'host']
-      - not _claude_tickets_ext or claude_tickets_forgejo_url is match('^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$')
+      - claude_tickets_forgejo_mode in ['none', 'external', 'host', 'server']
+      - not _claude_tickets_url or claude_tickets_forgejo_url is match('^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$')
+      - claude_tickets_forgejo_mode != 'server' or groups['claude_tickets_forgejo'] | default([]) | length == 1
       - not _claude_tickets_on or claude_tickets_org is match('^[A-Za-z0-9_.-]+$')
       - not _claude_tickets_on or claude_tickets_bot is match('^[A-Za-z0-9_.-]+$')
       - not _claude_tickets_ext or claude_tickets_bot_token_file is match('^/')
@@ -24,9 +27,10 @@
       - claude_tickets_state_dir is match('^/[A-Za-z0-9._/-]+$')
       - not (claude_tickets_state_dir ~ '/').startswith('/workspace/')
     fail_msg: >-
-      claude_tickets_forgejo_mode must be none, external or host (server is not implemented yet).
-      With external: claude_tickets_forgejo_url must be like http://forgejo.lan:3000 (scheme, host and
-      port only) and claude_tickets_bot_token_file an absolute path on the host. With external or host:
+      claude_tickets_forgejo_mode must be none, external, host or server. With external or server:
+      claude_tickets_forgejo_url must be like http://forgejo.lan:3000 (scheme, host and port only).
+      With external: claude_tickets_bot_token_file must be an absolute path on the host. With server:
+      the inventory group claude_tickets_forgejo must have exactly one host. With a Forgejo:
       claude_tickets_org and claude_tickets_bot must be Forgejo names; claude_tickets_projects must
       not be empty. Each project needs a unique name (letters, digits, "_", "." and "-") and a path
       under /workspace; kind is git (default) or repo. claude_tickets_board_repo must be empty or one
@@ -60,7 +64,7 @@
   vars:
     _claude_tickets_on: "{{ claude_tickets_forgejo_mode != 'none' }}"
     # host: work-vm reaches the container through the ACL, not through tinyproxy
-    _claude_tickets_ext: "{{ claude_tickets_forgejo_mode == 'external' }}"
+    _claude_tickets_ext: "{{ claude_tickets_forgejo_mode in ['external', 'server'] }}"
     _claude_tickets_scheme: "{{ claude_tickets_forgejo_url | urlsplit('scheme') if _claude_tickets_ext else '' }}"
     _claude_tickets_host: "{{ claude_tickets_forgejo_url | urlsplit('hostname') if _claude_tickets_ext else '' }}"
     _claude_tickets_port: "{{ (claude_tickets_forgejo_url | urlsplit('port') or '') if _claude_tickets_ext else '' }}"
@@ -71,6 +75,9 @@
     # tix-op requests (written by the interactive session, read by the runner)
     claude_tickets_ops_dir: "/run/user/{{ _claude_incus_sandbox_uid }}/claude-tix/ops"
     claude_tickets_allowed_domains: "{{ ['^' ~ (_claude_tickets_host | regex_escape) ~ '$'] if _claude_tickets_ext else [] }}"
+    # server: this host installs it over SSH, so it reaches it directly; tinyproxy connects
+    # to it without the upstream proxy
+    claude_tickets_upstream_bypass: "{{ [_claude_tickets_host] if claude_tickets_forgejo_mode == 'server' else [] }}"
     # Plain HTTP goes through tinyproxy on any port; HTTPS needs the port as a CONNECT port
     claude_tickets_connect_ports: >-
       {{ [_claude_tickets_port | int]

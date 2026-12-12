@@ -8,6 +8,7 @@ Usage: python3 -I tests/test_forgejo_setup.py  (from the repository root)
 """
 import base64
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -91,8 +92,11 @@ class Fake(BaseHTTPRequestHandler):
 
 
 def run(*args, stdin=None):
+    # A proxy in the environment (as on a host behind a corporate proxy) must not be used
+    env = {k: v for k, v in os.environ.items() if k.lower() not in ("no_proxy", "http_proxy", "https_proxy")}
+    env.update(http_proxy="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9")
     return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], input=stdin,
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, env=env, timeout=60)
 
 
 def main():

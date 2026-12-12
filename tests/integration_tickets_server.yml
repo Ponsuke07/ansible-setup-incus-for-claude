@@ -1,0 +1,17 @@
+---
+# The Forgejo of the tickets on a server (make integration IT_TICKETS_SERVER=1, scenario
+# molecule/tickets_server), loaded after tests/integration_vars.yml and
+# tests/integration_tickets.yml (the Forgejo binary, version and sha256 are taken from there).
+# The server is a Debian container of the build VM on its own NAT bridge, made by
+# molecule/tickets_server/prepare.yml; tests/integration_forgejo_server_inventory.yml puts
+# it in the inventory group claude_tickets_forgejo.
+
+claude_tickets_forgejo_mode: "server"
+claude_tickets_forgejo_url: "http://10.20.160.10:3000"
+
+# The server of the test (used by prepare.yml and tests/check_tickets_server.sh only)
+it_forgejo_server_name: "it-forgejo-server"
+it_forgejo_server_bridge: "itsrvbr0"
+it_forgejo_server_cidr: "10.20.160.1/24"
+it_forgejo_server_ip: "10.20.160.10"
+it_forgejo_server_key: "/var/tmp/ansible-test/it-forgejo-server-key"

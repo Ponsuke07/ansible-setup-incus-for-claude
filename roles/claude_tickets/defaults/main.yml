@@ -6,10 +6,13 @@
 # external: use an existing Forgejo at claude_tickets_forgejo_url
 # host: build Forgejo in an Incus container of this environment (role claude_tickets_forgejo);
 #       the runner reaches it at claude_tickets_forgejo_host_url, the playbook makes the bot token
-# (server comes later)
+# server: install Forgejo over SSH on the one host of the inventory group claude_tickets_forgejo
+#       (role claude_tickets_forgejo); work-vm reaches it at claude_tickets_forgejo_url through
+#       tinyproxy, the playbook makes the bot token
 claude_tickets_forgejo_mode: none
 
-# URL of the Forgejo server as work-vm reaches it, e.g. "http://forgejo.lan:3000".
+# URL of the Forgejo server as work-vm reaches it, e.g. "http://forgejo.lan:3000" (external and
+# server; with server, also the URL of the people and of the API calls of the playbook).
 # Its host is added to the allowlist of the proxy (claude_incus_sandbox_allowed_domains);
 # with https on a port other than 443, the port is added to the CONNECT ports.
 claude_tickets_forgejo_url: ""

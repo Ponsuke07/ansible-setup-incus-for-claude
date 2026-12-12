@@ -1,5 +1,8 @@
 ---
 # Environment-specific values are set in group_vars/all.yml
+# All plays run on localhost. With claude_tickets_forgejo_mode "server", the role
+# claude_tickets_forgejo reaches the server of the inventory group claude_tickets_forgejo
+# by delegation (see inventory.forgejo-server.example.yml): no play of its own.
 - name: Setup the Claude Code Incus sandbox (work-vm, test-vm)
   hosts: localhost
   gather_facts: false

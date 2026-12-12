@@ -1,0 +1,29 @@
+---
+# Verify of the tickets_server scenario: tests/check_tickets_server.sh prints OK / FAIL per check
+- name: Check the Forgejo of the tickets on the server
+  hosts: localhost
+  gather_facts: false
+  vars:
+    _it_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+    _it_vars: "{{ lookup('ansible.builtin.env', 'IT_VARS_FILES') | split }}"
+  tasks:
+    - name: Run tests/check_tickets_server.sh
+      ansible.builtin.command:
+        argv: [bash, tests/check_tickets_server.sh, "{{ _it_vars[0] }}", "{{ _it_vars[2] }}"]
+        chdir: "{{ _it_dir }}"
+      environment:
+        # Molecule runs as root (make integration)
+        SUDO: ""
+      register: _it_check
+      changed_when: false
+      failed_when: false
+
+    - name: Show the result of the checks
+      ansible.builtin.debug:
+        var: _it_check.stdout_lines
+
+    - name: Fail if a check failed
+      ansible.builtin.assert:
+        that: _it_check.rc == 0
+        fail_msg: "{{ _it_check.stderr_lines | join('\n') }}"
+        quiet: true

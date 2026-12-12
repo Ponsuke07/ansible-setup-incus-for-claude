@@ -1,8 +1,19 @@
 ---
-# Forgejo for the tickets in an Incus container (claude_tickets_forgejo_mode: host). Included
-# by the role claude_incus_sandbox after the runner is installed in work-vm and before the
-# clean-baseline snapshot of work-vm (the token of the bot goes there). The mode is checked by
-# roles/claude_tickets/tasks/check.yml; the teardown is in claude_incus_sandbox
-# (tasks/99_teardown.yml).
+# Forgejo for the tickets, built by the playbook (claude_tickets_forgejo_mode "host" or
+# "server"). Included by the role claude_incus_sandbox after the runner is installed in work-vm
+# and before the clean-baseline snapshot of work-vm (the token of the bot goes there). The mode
+# is checked by roles/claude_tickets/tasks/check.yml; the teardown of "host" is in
+# claude_incus_sandbox (tasks/99_teardown.yml). "server" is not torn down: its data stays.
+- name: Binary and secrets of Forgejo on the host
+  ansible.builtin.import_tasks: common.yml
+
 - name: Build the Forgejo of the tickets in an Incus container
+  when: claude_tickets_forgejo_mode == 'host'
   ansible.builtin.import_tasks: host.yml
+
+- name: Install the Forgejo of the tickets on the server
+  when: claude_tickets_forgejo_mode == 'server'
+  ansible.builtin.import_tasks: server.yml
+
+- name: Initial setup of Forgejo and the token of the bot
+  ansible.builtin.import_tasks: setup.yml

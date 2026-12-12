@@ -1,8 +1,10 @@
 ---
-# Forgejo for the tickets (see docs/tickets-design.md), with claude_tickets_forgejo_mode "host"
-# (roles/claude_tickets/defaults/main.yml): Forgejo in an Incus container of the sandbox project.
-# The network values (bridge, cidr, ip, port) are in roles/claude_incus_sandbox/defaults/main.yml,
-# because the work ACL, the host firewall and the teardown of that role need them.
+# Forgejo for the tickets (see docs/tickets-design.md), with claude_tickets_forgejo_mode
+# (roles/claude_tickets/defaults/main.yml) "host" (an Incus container of the sandbox project) or
+# "server" (the server of the inventory group claude_tickets_forgejo, over SSH).
+# The network values of the container (bridge, cidr, ip) and the port Forgejo listens on are in
+# roles/claude_incus_sandbox/defaults/main.yml, because the work ACL, the host firewall and the
+# teardown of that role need them.
 
 # ---- Forgejo binary (downloaded by the host that runs the playbook, from codeberg.org) ----
 # The version (e.g. "12.0.0": the release tag without "v") and the sha256 of the file
@@ -15,7 +17,11 @@ claude_tickets_forgejo_download_url: >-
 # sha256 is still checked). For hosts that cannot reach codeberg.org.
 claude_tickets_forgejo_binary_src: ""
 
-# ---- The container ----
+# The directory of the binary on the host (readable: with "server" the copy reads it as the
+# user who runs the playbook)
+claude_tickets_forgejo_bin_dir: "{{ claude_incus_sandbox_state_dir }}/forgejo-bin"
+
+# ---- The container (host) ----
 claude_tickets_forgejo_container: "forgejo"
 claude_tickets_forgejo_image_alias: "debian/12"
 # Storage volume (filesystem) with the data of Forgejo (database, repositories). It is kept
@@ -28,8 +34,17 @@ claude_tickets_forgejo_data_size: ""
 # only the host itself; set the IP of the host to open it to the LAN.
 claude_tickets_forgejo_listen_address: "127.0.0.1"
 claude_tickets_forgejo_listen_port: 3000
-# ROOT_URL of Forgejo (links in the web UI): the URL of the people
-claude_tickets_forgejo_root_url: "http://{{ claude_tickets_forgejo_listen_address }}:{{ claude_tickets_forgejo_listen_port }}/"
+# ROOT_URL of Forgejo (links in the web UI): the URL of the people. host: the proxy device;
+# server: claude_tickets_forgejo_url
+claude_tickets_forgejo_root_url: >-
+  {{ (claude_tickets_forgejo_url | regex_replace('/?$', '/')) if claude_tickets_forgejo_mode == 'server'
+     else 'http://' ~ claude_tickets_forgejo_listen_address ~ ':' ~ claude_tickets_forgejo_listen_port ~ '/' }}
+
+# ---- The server (server) ----
+# The server is the one host of the inventory group "claude_tickets_forgejo" (Debian or
+# Ubuntu, reached over SSH with become; see docs/tickets.md). Forgejo listens there on this
+# address and on claude_tickets_forgejo_port; claude_tickets_forgejo_url must lead to it.
+claude_tickets_forgejo_server_http_addr: "0.0.0.0"
 
 # ---- Initial setup ----
 # Names (the labels are fixed; see docs/tickets-design.md). The organization and the bot are
@@ -41,6 +56,6 @@ claude_tickets_forgejo_owners: []
 # The token of the bot goes to claude_tickets_token_path in work-vm (the runner reads it),
 # owned by this user
 claude_tickets_forgejo_bot_token_owner: "dev"
-# Host directory with the files of Forgejo (password of the administrator, secrets of
-# app.ini, binary). The teardown keeps it with the data volume.
+# Host directory with the secrets of Forgejo (password of the administrator, secrets of
+# app.ini). The teardown keeps it with the data volume. With "server" too, they stay on the host.
 claude_tickets_forgejo_state_dir: "{{ claude_incus_sandbox_state_dir }}/forgejo"
