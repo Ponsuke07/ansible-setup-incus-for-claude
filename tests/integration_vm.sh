@@ -16,6 +16,16 @@
 #   IT_VM_CPU / IT_VM_MEMORY / IT_VM_DISK   resources (default: 8 / 12GiB / 80GiB)
 #   IT_VM_LOG_DIR where the logs go (default: /var/tmp/ansible-test/vm-logs/<VM name>)
 #   IT_VM_KEEP    1: keep the VM after the test (for debugging; delete it yourself)
+#   IT_VM_SAVE_BASE  1: if the test passes, stop the VM and keep it as the base VM (replacing
+#                 the previous one) instead of deleting it. Only from a new VM (not with
+#                 IT_VM_FROM_BASE), so that the base is always a fresh install.
+#   IT_VM_FROM_BASE  1: start from a copy of the base VM instead of a new one: the environment
+#                 is already built there, so converge only applies the changes of the sources
+#                 (a few minutes instead of about 20). It does not test a fresh install, and
+#                 the dependencies (apt, pip, collections, Node.js, Claude Code) are those of
+#                 the base: run a full test (with IT_VM_SAVE_BASE=1) after changing them, and
+#                 before merging.
+#   IT_VM_BASE    name of the base VM (default: build-ansible-it-base-<release without dots>)
 #   IT_UPSTREAM_PROXY  proxy for the VM (default: https_proxy / HTTPS_PROXY of this VM)
 #   IT_CUSTOM_CA  CA certificate to install in the VM (default: the custom proxy CA of this VM)
 set -euo pipefail
@@ -38,6 +48,21 @@ PROXY=${IT_UPSTREAM_PROXY:-${https_proxy:-${HTTPS_PROXY:-}}}
 CA=${IT_CUSTOM_CA-/usr/local/share/ca-certificates/custom-proxy-ca.crt}
 # Marker checked by make integration and molecule/shared/prepare.yml
 MARKER=/etc/claude-sandbox-integration-vm
+BASE=${IT_VM_BASE:-build-ansible-it-base-${RELEASE//./}}
+SAVE_BASE=${IT_VM_SAVE_BASE:-0}
+FROM_BASE=${IT_VM_FROM_BASE:-0}
+# What the base VM was made from (written when it is saved, shown when it is used)
+BASE_INFO=/etc/claude-sandbox-integration-base
+
+if [ "$SAVE_BASE" = 1 ] && [ "$FROM_BASE" = 1 ]; then
+  echo "ERROR: IT_VM_SAVE_BASE=1 needs a new VM: do not combine it with IT_VM_FROM_BASE=1." >&2
+  exit 1
+fi
+if [ "$FROM_BASE" = 1 ] && ! incus info "$BASE" >/dev/null 2>&1; then
+  echo "ERROR: the base VM $BASE does not exist. Make it with a full run:" >&2
+  echo "       IT_VM_SAVE_BASE=1 $0 $RELEASE ..." >&2
+  exit 1
+fi
 
 if incus info "$VM" >/dev/null 2>&1; then
   echo "ERROR: $VM already exists. Delete it (incus delete --force $VM) or set IT_VM_NAME." >&2
@@ -53,7 +78,9 @@ cleanup() {
   if incus info "$VM" >/dev/null 2>&1; then
     rm -rf "$LOG_DIR/logs"
     incus file pull -r -q "$VM/var/tmp/ansible-test/logs" "$LOG_DIR/" 2>/dev/null
-    if [ "$KEEP" = 1 ]; then
+    if [ "$SAVE_BASE" = 1 ] && [ $rc -eq 0 ]; then
+      save_base
+    elif [ "$KEEP" = 1 ]; then
       echo "=== Kept $VM (delete it with: incus delete --force $VM) ==="
     else
       incus delete --force "$VM"
@@ -62,30 +89,60 @@ cleanup() {
   echo "=== Integration test in $VM: $([ $rc -eq 0 ] && echo passed || echo "FAILED (exit $rc)"); logs in $LOG_DIR ==="
   exit $rc
 }
+# Keep the VM of a passed run as the base VM (stopped), replacing the previous one
+save_base() {
+  echo "=== Save $VM as the base VM $BASE ($(date +%T)) ==="
+  printf 'made: %s\nrelease: %s\nsources: %s\nmake args: %s\n' "$(date -u +%FT%TZ)" "$RELEASE" \
+    "$(git -C "$SRC" describe --always --dirty 2>/dev/null) ($(git -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null))" \
+    "$MAKE_ARGS" | incus file push -q - "$VM$BASE_INFO"
+  # The environment inside shuts down its VMs (work-vm) with it; they start again with it
+  incus stop "$VM" --timeout 300 || incus stop "$VM" --force
+  if incus info "$BASE" >/dev/null 2>&1; then
+    incus delete --force "$BASE"
+  fi
+  incus move "$VM" "$BASE"
+  echo "=== Use it with IT_VM_FROM_BASE=1 (delete it with: incus delete --force $BASE) ==="
+}
+MAKE_ARGS="$*"
+
 trap cleanup EXIT
 
-echo "=== Create $VM (images:ubuntu/$RELEASE, $CPU CPU, $MEMORY, $DISK) ($(date +%T)) ==="
-incus launch -q "images:ubuntu/$RELEASE" "$VM" --vm \
-  -c limits.cpu="$CPU" -c limits.memory="$MEMORY" -d root,size="$DISK"
-for _ in $(seq 1 100); do
-  incus exec "$VM" -- true >/dev/null 2>&1 && break
-  sleep 3
-done
-incus exec "$VM" -- systemctl is-system-running --wait >/dev/null || true
+wait_for_vm() {
+  for _ in $(seq 1 100); do
+    incus exec "$VM" -- true >/dev/null 2>&1 && break
+    sleep 3
+  done
+  incus exec "$VM" -- systemctl is-system-running --wait >/dev/null || true
+}
 
-echo "=== Set the proxy and the marker in $VM ==="
-if [ -n "$PROXY" ]; then
-  incus exec "$VM" -- sh -c "
-    printf 'Acquire::http::Proxy \"%s\";\nAcquire::https::Proxy \"%s\";\n' '$PROXY' '$PROXY' \
-      > /etc/apt/apt.conf.d/99proxy
-    for v in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; do echo \"\$v=$PROXY\"; done >> /etc/environment
-    for v in no_proxy NO_PROXY; do echo \"\$v=localhost,127.0.0.1,.incus\"; done >> /etc/environment"
+if [ "$FROM_BASE" = 1 ]; then
+  echo "=== Copy the base VM $BASE to $VM ($(date +%T)) ==="
+  incus copy "$BASE" "$VM"
+  incus start "$VM"
+  wait_for_vm
+  incus exec "$VM" -- cat "$BASE_INFO" 2>/dev/null | sed 's/^/    base /' || true
+  # The proxy, the CA and the marker are there already; only the logs of this run are copied
+  incus exec "$VM" -- rm -rf /var/tmp/ansible-test/logs /root/src
+else
+  echo "=== Create $VM (images:ubuntu/$RELEASE, $CPU CPU, $MEMORY, $DISK) ($(date +%T)) ==="
+  incus launch -q "images:ubuntu/$RELEASE" "$VM" --vm \
+    -c limits.cpu="$CPU" -c limits.memory="$MEMORY" -d root,size="$DISK"
+  wait_for_vm
+
+  echo "=== Set the proxy and the marker in $VM ==="
+  if [ -n "$PROXY" ]; then
+    incus exec "$VM" -- sh -c "
+      printf 'Acquire::http::Proxy \"%s\";\nAcquire::https::Proxy \"%s\";\n' '$PROXY' '$PROXY' \
+        > /etc/apt/apt.conf.d/99proxy
+      for v in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; do echo \"\$v=$PROXY\"; done >> /etc/environment
+      for v in no_proxy NO_PROXY; do echo \"\$v=localhost,127.0.0.1,.incus\"; done >> /etc/environment"
+  fi
+  if [ -n "$CA" ] && [ -f "$CA" ]; then
+    incus file push -q "$CA" "$VM/usr/local/share/ca-certificates/custom-proxy-ca.crt"
+    incus exec "$VM" -- update-ca-certificates >/dev/null
+  fi
+  incus exec "$VM" -- touch "$MARKER"
 fi
-if [ -n "$CA" ] && [ -f "$CA" ]; then
-  incus file push -q "$CA" "$VM/usr/local/share/ca-certificates/custom-proxy-ca.crt"
-  incus exec "$VM" -- update-ca-certificates >/dev/null
-fi
-incus exec "$VM" -- touch "$MARKER"
 
 echo "=== Copy the sources to $VM ==="
 incus exec "$VM" -- mkdir -p /root/src

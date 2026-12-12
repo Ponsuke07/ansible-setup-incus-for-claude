@@ -213,7 +213,9 @@ ensure-integration-vm:
 	echo "       It changes the settings of the machine it runs on (tinyproxy, sshd, firewall, etc.)." >&2; \
 	echo "       Run \"make integration-vm\" in work-vm instead." >&2; exit 1; }
 
-# One disposable build VM per release (make -j2 integration-vm runs them side by side)
+# One disposable build VM per release (make -j2 integration-vm runs them side by side).
+# IT_VM_SAVE_BASE=1 keeps the VM of a passed run as the base VM; IT_VM_FROM_BASE=1 starts
+# from a copy of it (see tests/integration_vm.sh). Both are passed on in the environment.
 integration-vm: $(addprefix integration-vm-,$(IT_VM_RELEASES))
 
 integration-vm-%: ensure-work-vm
