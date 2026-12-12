@@ -25,6 +25,12 @@
 - name: Install Forgejo on the server
   delegate_to: "{{ _claude_tickets_forgejo_target }}"
   become: true
+  vars:
+    # No tty (ssh -tt is the default): with a tty, systemctl starts
+    # systemd-tty-ask-password-agent and can wait forever for it to exit after
+    # the unit started (seen with Debian 12, systemd 252, in an Incus container
+    # on a 7.0 kernel: every time with a tty, never without)
+    ansible_ssh_use_tty: false
   block:
     # git: Forgejo needs it for the repositories
     - name: Install git on the Forgejo server
