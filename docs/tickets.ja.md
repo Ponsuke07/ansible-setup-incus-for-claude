@@ -12,8 +12,9 @@ work-vm のランナー (tix) が issue を見て、`status/ready` にしたチ�
 有効にしたときにサンドボックスの何が変わるかは、設計と理由とともに
 [tickets-design.ja.md](tickets-design.ja.md#有効にしたときに変わること) にあります。このページは設定の手順です。
 
-`claude_tickets_forgejo_mode: external` は動いている Forgejo を使い、`host` は環境の Incus コンテナに
-Forgejo を作り (「コンテナの Forgejo」)、`server` は手元のサーバに SSH で Forgejo を入れます (「サーバの Forgejo」)。
+チケットの Forgejo は playbook が作ります。`claude_tickets_forgejo_mode: host` は環境の Incus コンテナに作り
+(「コンテナの Forgejo」。いちばん簡単)、`server` は手元のサーバに SSH で入れます (「サーバの Forgejo」)。
+任意で、`external` で動いている Forgejo を使うこともできます (「既存の Forgejo」)。
 
 ## playbook が入れるもの
 
@@ -34,36 +35,11 @@ Claude Code とプロキシの設定に:
   書き込みを許可します。
 - managed CLAUDE.md: 「Tickets on Forgejo」の節 (`tix-op` と `tix-note` の使い方、Forgejo と話すのは
   ランナーだけであること、ボット以外のアカウントの issue はユーザーの指示であること)。
-- tinyproxy の許可リスト: `claude_tickets_forgejo_url` のホスト。443 以外のポートの `https` なら、
+- tinyproxy の許可リスト (`server`、`external`): `claude_tickets_forgejo_url` のホスト。443 以外のポートの `https` なら、
   そのポートを CONNECT のポートに足します。
 
 `claude_tickets_forgejo_mode: none` (既定) ではどれも入りません。以前に playbook が入れたランナーは
 止めて削除します (状態のディレクトリは残します)。
-
-## Forgejo の準備 (最初に一度)
-
-1. organization (既定 `claude`) と、プロジェクトごとのリポジトリを `claude_tickets_projects` と同じ名前で
-   作ります。中身はホストから入れます (プロジェクトのミラー push など)。ボットにも work-vm にも
-   push の権限はありません。
-2. ボットのユーザー (既定 `claude-bot`) と、ボットのトークンを作ります。スコープは `read:user`、
-   `read:organization`、`write:issue`、`read:repository` です。トークンは、playbook を実行するユーザーが
-   読めるホスト上のファイルに置きます (例: `~/.config/claude-tix/bot-token`、`chmod 600`)。
-3. ラベルとボットのチームを `tix.py setup` で作ります。**ホストで**このリポジトリから、organization の
-   オーナーのトークン (スコープ `write:organization` と `read:user`) で実行します。このトークンは
-   work-vm には要らないので置かず、使ったら削除してください:
-
-   ```bash
-   cat > /tmp/tix-setup.toml <<'EOF'
-   [forgejo]
-   url = "http://forgejo.lan:3000"
-   org = "claude"
-   EOF
-   python3 roles/claude_tickets/files/tix/tix.py -c /tmp/tix-setup.toml setup \
-     --admin-token-file ~/.config/claude-tix/admin-token --bot claude-bot
-   ```
-
-   何度実行しても同じ結果になります。新しい版でラベル (例: `interactive`) が増えたら、もう一度
-   実行します。それまでもランナーは動き、ラベルがないことを警告します。
 
 ## 変数
 
@@ -71,9 +47,9 @@ Claude Code とプロキシの設定に:
 `roles/claude_tickets/defaults/main.yml` にあります。例と一覧は [英語版](tickets.md#variables) と同じです:
 
 ```yaml
-claude_tickets_forgejo_mode: external
-claude_tickets_forgejo_url: "http://forgejo.lan:3000"
-claude_tickets_bot_token_file: "/home/me/.config/claude-tix/bot-token"   # ホスト上
+claude_tickets_forgejo_mode: host                  # または server。external は「既存の Forgejo」
+claude_tickets_forgejo_version: "12.0.0"
+claude_tickets_forgejo_sha256: "<forgejo-12.0.0-linux-amd64 の sha256>"
 claude_tickets_projects:
   - name: my-project               # Forgejo のリポジトリ
     path: /workspace/my-project    # work-vm の git リポジトリ
@@ -86,8 +62,7 @@ claude_tickets_language: Japanese  # チケットに書くメモの言語
 claude_tickets_board_repo: my-project   # 開いているチケットの一覧の issue を置くリポジトリ (空: なし)
 ```
 
-URL には、ホストの tinyproxy を通ってつながる必要があります。playbook はそのホストを許可しますが、
-ホスト自身がそこにつなげることも確かめてください (LAN のアドレスならファイアウォールも)。
+Forgejo そのものの変数は、下のモードごとの節にあります。
 
 ## コンテナの Forgejo (`claude_tickets_forgejo_mode: host`)
 
@@ -103,7 +78,6 @@ URL には、ホストの tinyproxy を通ってつながる必要がありま�
   ホストが取れないときは、ファイルを置いて `claude_tickets_forgejo_binary_src` を指定します。
 - 初期設定 (冪等): 管理者 (パスワードは `<state dir>/forgejo/admin-password`)、organization、ラベル、チーム、
   ボット (`claude_tickets_bot`) とそのトークン (work-vm の `/etc/claude-tix/bot-token`。スナップショットの前に置く)。
-  上の「Forgejo の準備」は要りません。
 - 人のアカウントは作りません。管理者でログインして自分のアカウントを作り、`claude_tickets_forgejo_owners` に
   書いてもう一度実行すると、organization のオーナーになります。
 - teardown はコンテナ、ブリッジ、ACL を消し、データのボリューム `forgejo-data` と `<state dir>/forgejo` は残します。
@@ -193,6 +167,46 @@ claude_tickets_forgejo_sha256: "<forgejo-12.0.0-linux-amd64 の sha256>"
 `roles/claude_tickets_mirror/files/mirror-to-forgejo.sh` と `mirror.conf.example` をコピーし、
 `~/.config/forgejo-mirror/mirror.conf` とトークンを置いて、`-n` で試してから systemd のユーザー
 タイマーか cron で 5 分ごとに動かします。1 つのリポジトリをミラーするのは 1 か所だけにします。
+
+## 既存の Forgejo (`claude_tickets_forgejo_mode: external`、任意)
+
+すでに動いている Forgejo があれば、playbook が作る代わりにそれを使えます。そのとき playbook は、そのホストを
+tinyproxy の許可リストに足し、ランナー (有効ならミラーも) を入れるだけです。organization、ボット、その
+トークン、ラベルは利用者が用意します。
+
+```yaml
+claude_tickets_forgejo_mode: external
+claude_tickets_forgejo_url: "http://forgejo.lan:3000"
+claude_tickets_bot_token_file: "/home/me/.config/claude-tix/bot-token"   # ホスト上
+```
+
+URL には、ホストの tinyproxy を通ってつながる必要があります。playbook はそのホストを許可しますが、
+ホスト自身がそこにつなげることも確かめてください (LAN のアドレスならファイアウォールも)。
+
+Forgejo を一度だけ準備します:
+
+1. organization (既定 `claude`) と、プロジェクトごとのリポジトリを `claude_tickets_projects` と同じ名前で
+   作ります。中身はホストから入れます (プロジェクトのミラー push など)。ボットにも work-vm にも
+   push の権限はありません。
+2. ボットのユーザー (既定 `claude-bot`) と、ボットのトークンを作ります。スコープは `read:user`、
+   `read:organization`、`write:issue`、`read:repository` です。トークンは、playbook を実行するユーザーが
+   読めるホスト上のファイルに置きます (例: `~/.config/claude-tix/bot-token`、`chmod 600`)。
+3. ラベルとボットのチームを `tix.py setup` で作ります。**ホストで**このリポジトリから、organization の
+   オーナーのトークン (スコープ `write:organization` と `read:user`) で実行します。このトークンは
+   work-vm には要らないので置かず、使ったら削除してください:
+
+   ```bash
+   cat > /tmp/tix-setup.toml <<'EOF'
+   [forgejo]
+   url = "http://forgejo.lan:3000"
+   org = "claude"
+   EOF
+   python3 roles/claude_tickets/files/tix/tix.py -c /tmp/tix-setup.toml setup \
+     --admin-token-file ~/.config/claude-tix/admin-token --bot claude-bot
+   ```
+
+   何度実行しても同じ結果になります。新しい版でラベル (例: `interactive`) が増えたら、もう一度
+   実行します。それまでもランナーは動き、ラベルがないことを警告します。
 
 ## claude-tickets からの移行
 

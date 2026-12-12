@@ -13,9 +13,10 @@ without it. What turning it on changes in the sandbox is in
 [tickets-design.md](tickets-design.md#what-changes-when-it-is-on), with the design and the reasons
 behind it. This page is about the setup.
 
-`claude_tickets_forgejo_mode: external` uses a Forgejo server that already runs; `host` builds
-one in an Incus container of the environment (see "Forgejo in a container"); `server` installs
-one on a server of yours over SSH (see "Forgejo on a server").
+The playbook builds the Forgejo for the tickets: `claude_tickets_forgejo_mode: host` in an Incus
+container of the environment (see "Forgejo in a container"; the simplest), or `server` on a
+server of yours over SSH (see "Forgejo on a server"). As an option, `external` uses a Forgejo
+that already runs (see "An existing Forgejo").
 
 ## What the playbook installs
 
@@ -37,37 +38,11 @@ And in the settings of Claude Code and the proxy:
 - managed CLAUDE.md: a section "Tickets on Forgejo" (how to use `tix-op` and `tix-note`, that
   only the runner talks to Forgejo, that issues of accounts other than the bot are your
   instructions).
-- the allowlist of tinyproxy: the host of `claude_tickets_forgejo_url`. With `https` on a port other
+- the allowlist of tinyproxy (`server`, `external`): the host of `claude_tickets_forgejo_url`. With `https` on a port other
   than 443, that port is added to the CONNECT ports.
 
 With `claude_tickets_forgejo_mode: none` (the default) none of this is there, and a runner the
 playbook installed before is stopped and removed (the state directory stays).
-
-## Prepare Forgejo (once)
-
-1. Create an organization (default `claude`) and one repository per project, with the same name
-   as in `claude_tickets_projects`. Fill the repositories from the host (for example a mirror push
-   of the project); the bot cannot push, and work-vm has no push rights either.
-2. Create the bot user (default `claude-bot`) and a token of the bot with the scopes
-   `read:user`, `read:organization`, `write:issue` and `read:repository`. Put the token in a file on
-   the host that the user who runs the playbook can read, e.g. `~/.config/claude-tix/bot-token`
-   (`chmod 600`).
-3. Create the labels and the team of the bot with `tix.py setup`, run **on the host** from this
-   repository with a token of an owner of the organization (scopes `write:organization` and
-   `read:user`; it is not needed in work-vm, do not put it there, and delete it afterwards):
-
-   ```bash
-   cat > /tmp/tix-setup.toml <<'EOF'
-   [forgejo]
-   url = "http://forgejo.lan:3000"
-   org = "claude"
-   EOF
-   python3 roles/claude_tickets/files/tix/tix.py -c /tmp/tix-setup.toml setup \
-     --admin-token-file ~/.config/claude-tix/admin-token --bot claude-bot
-   ```
-
-   It is idempotent. Run it again when a new version adds a label (e.g. `interactive`); until
-   then the runner works and warns that the label is missing.
 
 ## Variables
 
@@ -75,9 +50,9 @@ Set them in `group_vars/all.yml` (or in the `envs/` file of the environment). Th
 their descriptions are in `roles/claude_tickets/defaults/main.yml`.
 
 ```yaml
-claude_tickets_forgejo_mode: external
-claude_tickets_forgejo_url: "http://forgejo.lan:3000"
-claude_tickets_bot_token_file: "/home/me/.config/claude-tix/bot-token"   # on the host
+claude_tickets_forgejo_mode: host                  # or server; external: see "An existing Forgejo"
+claude_tickets_forgejo_version: "12.0.0"
+claude_tickets_forgejo_sha256: "<sha256 of forgejo-12.0.0-linux-amd64>"
 claude_tickets_projects:
   - name: my-project               # the Forgejo repository
     path: /workspace/my-project    # a git repository in work-vm
@@ -93,9 +68,9 @@ claude_tickets_board_repo: my-project   # an issue there lists all open tickets 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `claude_tickets_forgejo_mode` | `none` | `none`, `external`, `host` or `server` |
-| `claude_tickets_forgejo_url` | `""` | URL as work-vm reaches it (scheme, host, port); `external` and `server` |
+| `claude_tickets_forgejo_url` | `""` | `server` and `external`: URL as work-vm reaches it (scheme, host, port) |
 | `claude_tickets_org` / `claude_tickets_bot` | `claude` / `claude-bot` | Organization and bot user |
-| `claude_tickets_bot_token_file` | `""` | File on the host with the token of the bot |
+| `claude_tickets_bot_token_file` | `""` | `external` only: file on the host with the token of the bot (`host` and `server` make it) |
 | `claude_tickets_projects` | `[]` | Projects: `name`, `path` (under `/workspace`), `base` or `kind: repo` |
 | `claude_tickets_default_model` / `claude_tickets_model_names` | `sonnet` / `{}` | Model of the sessions (labels `model/opus`, `model/sonnet` override it); names for `{model_name}` |
 | `claude_tickets_commit_author` / `claude_tickets_commit_trailer` | `""` / `Co-Authored-By: {model_name} <noreply@anthropic.com>` | Author and last line of the commits of the sessions |
@@ -104,12 +79,11 @@ claude_tickets_board_repo: my-project   # an issue there lists all open tickets 
 | `claude_tickets_poll_seconds` / `_max_sessions` / `_max_heavy` | `60` / `4` / `1` | Polling, sessions at the same time, of them `heavy` |
 | `claude_tickets_state_dir` | `/build/claude-tix/state` | State of the runner (outside `/workspace`) |
 
-The URL must be reachable through tinyproxy of the host: the playbook allows its host, but the
-host machine itself must be able to connect to it (for a LAN address, also check the firewall).
+The variables of the Forgejo itself are in the sections of each mode below.
 
 ## Forgejo in a container (`claude_tickets_forgejo_mode: host`)
 
-Instead of an existing Forgejo (`external`): with `host`, the playbook builds a [Forgejo](https://forgejo.org/) for the tickets in an Incus container (Debian 12) of the Incus project of the environment:
+With `host`, the playbook builds a [Forgejo](https://forgejo.org/) for the tickets in an Incus container (Debian 12) of the Incus project of the environment:
 
 - **Network**: its own bridge `incusbr-sbx-tix` (`claude_tickets_forgejo_bridge` / `_cidr` / `_ip`) and the Network ACL `<claude_incus_sandbox_acl_name>-tix`: ingress only from work-vm on tcp 3000, no egress. work-vm reaches it through the host (the work ACL and the host firewall get one rule for it); it does not go through tinyproxy, so no domain is added to the allowlist. The runner's URL is `claude_tickets_forgejo_host_url` (`http://<ip>:3000`); `claude_tickets_forgejo_url` and `claude_tickets_bot_token_file` are not used.
 - **People** (browser, the mirror `claude_tickets_mirror_url`): an Incus proxy device on `claude_tickets_forgejo_listen_address`:`_listen_port` of the host (default `127.0.0.1:3000`, the host only; set the IP of the host to open it to the LAN).
@@ -118,8 +92,6 @@ Instead of an existing Forgejo (`external`): with `host`, the playbook builds a 
 - **Initial setup** (idempotent): the administrator `claude_tickets_forgejo_admin` (password in `<state dir>/forgejo/admin-password`, `0600`, root; no token of the administrator is ever made), the organization `claude_tickets_org`, the labels (including `interactive`), the team `claude` (code read, issues write), the bot `claude_tickets_bot` and its token, which goes to `/etc/claude-tix/bot-token` in work-vm (owner `dev`, `0600`; before the clean-baseline snapshot, so a restore keeps it). The token is made again only if the one in work-vm does not work.
 - **People's accounts** are not made by the playbook: log in as the administrator and create yours, then list it in `claude_tickets_forgejo_owners` and run the playbook again to make it an owner of the organization.
 - **Teardown** deletes the container, the bridge and the ACL, but keeps the data volume (marked `user.claude-incus-sandbox.keep=true`; so the Incus project is kept as well) and `<state dir>/forgejo` (administrator password, secrets) and `<state dir>/forgejo-bin` (binary). Delete them by hand to start over: `incus --project claude-sandbox storage volume delete default custom/forgejo-data`.
-
-With `host`, you skip "Prepare Forgejo" above: the playbook does it. The other variables (projects, author, language, board) are the same as with `external`.
 
 ## Forgejo on a server (`claude_tickets_forgejo_mode: server`)
 
@@ -230,6 +202,47 @@ the playbook): copy `roles/claude_tickets_mirror/files/mirror-to-forgejo.sh` and
 3. Run it every 5 minutes with a systemd user timer (`loginctl enable-linger <user>` if nobody is
    logged in) or with cron: `*/5 * * * * /path/to/mirror-to-forgejo.sh`.
 4. Give each repository one mirror only.
+
+## An existing Forgejo (`claude_tickets_forgejo_mode: external`, optional)
+
+If you already run a Forgejo, the tickets can use it instead of one built by the playbook. The
+playbook then only adds its host to the allowlist of tinyproxy and installs the runner (and the
+mirror, if enabled); the organization, the bot, its token and the labels are yours to prepare.
+
+```yaml
+claude_tickets_forgejo_mode: external
+claude_tickets_forgejo_url: "http://forgejo.lan:3000"
+claude_tickets_bot_token_file: "/home/me/.config/claude-tix/bot-token"   # on the host
+```
+
+The URL must be reachable through tinyproxy of the host: the playbook allows its host, but the
+host machine itself must be able to connect to it (for a LAN address, also check the firewall).
+
+Prepare the Forgejo once:
+
+1. Create an organization (default `claude`) and one repository per project, with the same name
+   as in `claude_tickets_projects`. Fill the repositories from the host (for example a mirror push
+   of the project); the bot cannot push, and work-vm has no push rights either.
+2. Create the bot user (default `claude-bot`) and a token of the bot with the scopes
+   `read:user`, `read:organization`, `write:issue` and `read:repository`. Put the token in a file on
+   the host that the user who runs the playbook can read, e.g. `~/.config/claude-tix/bot-token`
+   (`chmod 600`).
+3. Create the labels and the team of the bot with `tix.py setup`, run **on the host** from this
+   repository with a token of an owner of the organization (scopes `write:organization` and
+   `read:user`; it is not needed in work-vm, do not put it there, and delete it afterwards):
+
+   ```bash
+   cat > /tmp/tix-setup.toml <<'EOF'
+   [forgejo]
+   url = "http://forgejo.lan:3000"
+   org = "claude"
+   EOF
+   python3 roles/claude_tickets/files/tix/tix.py -c /tmp/tix-setup.toml setup \
+     --admin-token-file ~/.config/claude-tix/admin-token --bot claude-bot
+   ```
+
+   It is idempotent. Run it again when a new version adds a label (e.g. `interactive`); until
+   then the runner works and warns that the label is missing.
 
 ## Moving from claude-tickets
 

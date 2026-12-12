@@ -107,12 +107,12 @@ The three-tier layout stays as it is; turning the tickets on adds the following 
 
 **Egress of work-vm** (otherwise: tinyproxy with the allowlist, the dedicated sshd, SSH to test-vm)
 
-- `external`, `server`: the host of `claude_tickets_forgejo_url` is added to the allowlist of
-  tinyproxy (and its port to the CONNECT ports for `https` on a port other than 443). With an
-  upstream proxy, tinyproxy connects to a `server` directly.
 - `host`: one more path that does not go through tinyproxy: the Network ACL of work-vm and the
   host firewall allow tcp 3000 from work-vm to the Forgejo container, and nothing else. The
   container has no egress.
+- `server` (and `external`): the host of `claude_tickets_forgejo_url` is added to the allowlist of
+  tinyproxy (and its port to the CONNECT ports for `https` on a port other than 443). With an
+  upstream proxy, tinyproxy connects to a `server` directly.
 
 **What can leave work-vm, and what comes in**
 
@@ -176,7 +176,7 @@ The three-tier layout stays as it is; turning the tickets on adds the following 
 | `none` (default) | nothing; the whole feature is off | - |
 | `host` | Forgejo in an Incus container on the host (in the same Incus project as work-vm and test-vm, `claude-sandbox`; Debian 12). It is not in the Incus project that Claude can use, so work-vm cannot manage it | a dedicated bridge and ACL: only work-vm → container tcp 3000; not through tinyproxy |
 | `server` | Forgejo installed over SSH on the server of the inventory group `claude_tickets_forgejo` (Debian / Ubuntu) | tinyproxy; the host of the URL is added to the allowlist |
-| `external` | nothing; use the URL of an existing Forgejo | tinyproxy; the host of the URL is added to the allowlist |
+| `external` (option) | nothing; use the URL of an existing Forgejo | tinyproxy; the host of the URL is added to the allowlist |
 
 ### Installing Forgejo (`host` and `server`)
 

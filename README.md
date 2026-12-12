@@ -219,9 +219,9 @@ variables: [docs/tickets.md](docs/tickets.md) ([日本語](docs/tickets.ja.md));
 The rest of this README describes the sandbox without the tickets. **Turning them on changes it**
 (details: [What changes when it is on](docs/tickets-design.md#what-changes-when-it-is-on)):
 
-- **Egress**: work-vm reaches Forgejo, through tinyproxy (`external`, `server`: its host is added
-  to the allowlist) or, with `host`, over one more ACL rule (tcp 3000 to the Forgejo container,
-  not through tinyproxy).
+- **Egress**: work-vm reaches Forgejo: with `host`, over one more ACL rule (tcp 3000 to the
+  Forgejo container, not through tinyproxy); with `server` (or `external`), through tinyproxy
+  (its host is added to the allowlist).
 - **Writing out**: the runner in work-vm holds a token of the bot, which can write comments,
   labels and issues (not push); Claude Code is denied reading it. What a session writes in a
   comment leaves work-vm.
@@ -237,7 +237,7 @@ The rest of this README describes the sandbox without the tickets. **Turning the
 **Turn it on** with `claude_tickets_forgejo_mode` and the list of projects:
 
 ```yaml
-claude_tickets_forgejo_mode: host        # none (default), external, host or server
+claude_tickets_forgejo_mode: host        # none (default), host, server; external as an option
 claude_tickets_projects:
   - {name: myproject, path: /workspace/myproject, base: main}
 claude_tickets_commit_author: "Your Name <you@example.com>"
@@ -245,9 +245,9 @@ claude_tickets_commit_author: "Your Name <you@example.com>"
 
 | Mode | Forgejo | work-vm reaches it | Bot token |
 | --- | --- | --- | --- |
-| `external` | one that already runs, at `claude_tickets_forgejo_url` | through tinyproxy (its host is added to the allowlist) | a file on the host, `claude_tickets_bot_token_file` |
 | `host` | built by the playbook in an Incus container of the environment (`claude_tickets_forgejo_version` / `_sha256`) | its own bridge and Network ACL (only work-vm, tcp 3000), not through tinyproxy | made by the playbook |
 | `server` | installed by the playbook over SSH on the host of the inventory group `claude_tickets_forgejo` (Debian / Ubuntu) | through tinyproxy (its host is added to the allowlist) | made by the playbook |
+| `external` (option) | one you already run, at `claude_tickets_forgejo_url` | through tinyproxy (its host is added to the allowlist) | a file on the host, `claude_tickets_bot_token_file` |
 
 - **Token**: the bot's token is in `/etc/claude-tix/bot-token` in work-vm (owner `dev`, `0600`); the
   managed settings deny Claude reading it, and the runner is the only one that talks to Forgejo.
@@ -255,7 +255,7 @@ claude_tickets_commit_author: "Your Name <you@example.com>"
 - **Mirror**: the sessions work on clones from Forgejo, so the host's repositories must be there.
   `claude_tickets_mirror_enabled: true` installs a systemd timer on the host that mirrors them
   every 5 minutes with a token of your own Forgejo account (`<state dir>/forgejo-mirror/token`).
-- **Labels** (created by the playbook, or by `tix.py setup` for `external`):
+- **Labels** (created by the playbook; with `external`, by `tix.py setup`):
 
   | Label | Set by | Meaning |
   | --- | --- | --- |
@@ -445,7 +445,7 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_work_snapshot` / `_work_refresh_snapshot` | `true` / `false` | `clean-baseline` snapshot of work-vm |
 | `claude_incus_sandbox_manage_host_firewall` | `true` | Coexistence with UFW / Docker |
 | `claude_incus_sandbox_incus_project` | `claude-sandbox` | Incus project (lowercase letters, digits, `-`) |
-| `claude_tickets_forgejo_mode` | `none` | Tickets: `external` (an existing Forgejo) or `host` (Forgejo in a container); see [docs/tickets.md](docs/tickets.md). The settings are in the defaults of `claude_tickets` and `claude_tickets_forgejo`, the network ones (`_bridge`, `_cidr`, `_ip`, `_port`) in those of `claude_incus_sandbox` |
+| `claude_tickets_forgejo_mode` | `none` | Tickets: `host` (Forgejo in a container), `server` (Forgejo on a server over SSH), or as an option `external` (an existing Forgejo); see [docs/tickets.md](docs/tickets.md). The settings are in the defaults of `claude_tickets` and `claude_tickets_forgejo`, the network ones (`_bridge`, `_cidr`, `_ip`, `_port`) in those of `claude_incus_sandbox` |
 
 ### Behind a corporate proxy
 

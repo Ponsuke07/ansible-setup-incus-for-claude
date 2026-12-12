@@ -103,11 +103,11 @@ push する。work-vm の中から Forgejo へ push するものはない。
 
 **work-vm から外への通信** (無効のときは、許可リスト付きの tinyproxy、専用の sshd、test-vm への SSH だけ)
 
-- `external`、`server`: `claude_tickets_forgejo_url` のホストを tinyproxy の許可リストに足します (443 以外の
-  ポートの `https` なら、そのポートを CONNECT のポートにも)。上流のプロキシがあるときは、tinyproxy は `server` に
-  直接つなぎます。
 - `host`: tinyproxy を通らない経路が 1 つ増えます。work-vm の Network ACL とホストのファイアウォールが、work-vm
   から Forgejo のコンテナへの tcp 3000 だけを通します。コンテナから外へは出られません。
+- `server` (と `external`): `claude_tickets_forgejo_url` のホストを tinyproxy の許可リストに足します (443 以外の
+  ポートの `https` なら、そのポートを CONNECT のポートにも)。上流のプロキシがあるときは、tinyproxy は `server` に
+  直接つなぎます。
 
 **work-vm から出ていくもの、入ってくるもの**
 
@@ -167,7 +167,7 @@ push する。work-vm の中から Forgejo へ push するものはない。
 | `none` (既定) | 何もしない。この機能全体が無効 | - |
 | `host` | ホストの Incus コンテナ (work-vm・test-vm と同じ Incus プロジェクト `claude-sandbox`、Debian 12) に Forgejo を入れる。Claude が使える Incus プロジェクトとは別なので、work-vm からは操作できない | 専用のブリッジと ACL。work-vm → コンテナの tcp 3000 だけを通す。tinyproxy を通さない |
 | `server` | inventory のグループ `claude_tickets_forgejo` のサーバに SSH で入れる (Debian / Ubuntu) | tinyproxy。URL のホストを許可リストに自動で足す |
-| `external` | 何も構築しない。既存の Forgejo の URL を使う (今の ajco の形) | tinyproxy。URL のホストを許可リストに自動で足す |
+| `external` (任意) | 何も構築しない。既存の Forgejo の URL を使う (今の ajco の形) | tinyproxy。URL のホストを許可リストに自動で足す |
 
 ### Forgejo の入れ方 (`host` と `server` で共通)
 
