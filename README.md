@@ -216,6 +216,24 @@ variables: [docs/tickets.md](docs/tickets.md) ([日本語](docs/tickets.ja.md));
 `host`: [docs/tutorial-tickets.md](docs/tutorial-tickets.md) ([日本語](docs/tutorial-tickets.ja.md)); the design:
 [docs/tickets-design.md](docs/tickets-design.md).
 
+The rest of this README describes the sandbox without the tickets. **Turning them on changes it**
+(details: [What changes when it is on](docs/tickets-design.md#what-changes-when-it-is-on)):
+
+- **Egress**: work-vm reaches Forgejo, through tinyproxy (`external`, `server`: its host is added
+  to the allowlist) or, with `host`, over one more ACL rule (tcp 3000 to the Forgejo container,
+  not through tinyproxy).
+- **Writing out**: the runner in work-vm holds a token of the bot, which can write comments,
+  labels and issues (not push); Claude Code is denied reading it. What a session writes in a
+  comment leaves work-vm.
+- **Instructions**: issues and comments of accounts other than the bot are the user's
+  instructions, so the Forgejo accounts are a trust boundary.
+- **Claude's rules**: CLAUDE.md and the managed settings get a tickets section and rules for the
+  token and `tix-op` (still read-only from the host).
+- **Unattended sessions**: the runner starts sessions nobody watches, in the sandbox in auto mode,
+  without `/build`, Incus, test-vm or real hardware.
+- **The host**: with `host`, a container, a bridge, an ACL, a data volume and a proxy device on
+  `127.0.0.1:3000`; with the mirror, a systemd timer that pushes the host repositories to Forgejo.
+
 **Turn it on** with `claude_tickets_forgejo_mode` and the list of projects:
 
 ```yaml

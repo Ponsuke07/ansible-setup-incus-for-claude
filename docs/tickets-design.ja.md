@@ -2,6 +2,10 @@
 
 英語版は `tickets-design.md` です。
 
+チケットは [3 層構成](three-tier-design.ja.md) (work-vm、test-vm、ホスト) の上に載る任意の拡張です。既定では
+無効 (`claude_tickets_forgejo_mode: none`) で、そのとき playbook は 3 層だけを作ります。有効にしたときに何が
+変わるかは、下の「有効にしたときに変わること」にあります。
+
 状態: 実装済み (2026-12、「実装の分け方」の 6 つすべて)。設定と変数は [tickets.ja.md](tickets.ja.md)、
 手順を追った説明は [tutorial-tickets.ja.md](tutorial-tickets.ja.md) にあります。この文書は設計の記録として
 残します。実装が設計と違うところ:
@@ -32,6 +36,59 @@ env/home ブランチの設定) で動いている。これを変数で有効に
   - work-vm からの書き込み先は、決まった Forgejo の issue だけ。
   - work-vm に push 権を与えない。コードは、ホストから Forgejo へミラーする。
   - ボットのトークンを、Claude のセッションから読めないようにする。
+
+## 有効にしたときに変わること
+
+3 層構成はそのままで、チケットを有効にすると次のものが加わります。`claude_tickets_forgejo_mode: none` では
+どれもなく、前に入れたランナーは取り除かれます。
+
+**work-vm から外への通信** (無効のときは、許可リスト付きの tinyproxy、専用の sshd、test-vm への SSH だけ)
+
+- `external`、`server`: `claude_tickets_forgejo_url` のホストを tinyproxy の許可リストに足します (443 以外の
+  ポートの `https` なら、そのポートを CONNECT のポートにも)。上流のプロキシがあるときは、tinyproxy は `server` に
+  直接つなぎます。
+- `host`: tinyproxy を通らない経路が 1 つ増えます。work-vm の Network ACL とホストのファイアウォールが、work-vm
+  から Forgejo のコンテナへの tcp 3000 だけを通します。コンテナから外へは出られません。
+
+**work-vm から出ていくもの、入ってくるもの**
+
+- Forgejo が、Claude の作業の書き込み先になります。ボットとして、organization のリポジトリにコメント、ラベル、
+  新しい issue を書けます。push はできません。トークン (`/etc/claude-tix/bot-token`、`dev`、`0600`) を持つのは
+  ランナーだけで、managed settings が Claude Code にその読み取りとランナーの変更を禁じます。許可したドメインと
+  同じく、セッションがコメントに書いたものは work-vm の外に出ます。CLAUDE.md は、認証情報、環境変数、ログ全体を
+  含まないまとめを書くよう求めますが、技術的な制限ではありません。
+- issue が指示の入口になります。CLAUDE.md は、ボット以外のアカウントの issue とコメントをユーザーの指示として
+  扱うよう定めます。そこに issue を書ける人は Claude に指示できるので、Forgejo のアカウントが信頼の境界に
+  なります (`host` と `server` では playbook が登録を無効にします。`external` では利用者が決めます)。ボットが書いた文と、チケットが指すファイルやログは、データのままです。
+
+**Claude のルール** (今までどおりホストから読み取り専用)
+
+- CLAUDE.md に「Tickets on Forgejo」の節が加わり、managed settings に上の禁止と、`tix-op` の依頼ディレクトリへの
+  書き込みの許可が加わります。
+
+**誰も見ていないセッション**
+
+- ランナーは、端末にユーザーがいない Claude Code のセッションを、サンドボックスの中で auto モードで始めます。
+  このセッションは `/build`、Incus、`ssh testctl` / test-vm、実機を使えません。test-vm は対話セッションだけの
+  ものです。それが要るチケットはラベル `interactive` を付けて、対話セッションを
+  待ちます。
+
+**work-vm** (`clean-baseline` スナップショットの前に入れるので、復元しても残る)
+
+- `/opt/claude-tix` のランナー、`/etc/claude-tix` の設定とトークン、`dev` のユーザーサービス `claude-tix`、
+  `/build/claude-tix` の状態。
+
+**ホスト**
+
+- `host`: 環境の Incus プロジェクトのコンテナ `forgejo`、ブリッジ `incusbr-sbx-tix` とその ACL、データの
+  ボリューム `forgejo-data` (teardown でも残す)、人が使う `127.0.0.1:3000` のプロキシデバイス、
+  `<state dir>/forgejo` (管理者のパスワード、秘密情報) と `<state dir>/forgejo-bin`。
+- `server`: 同じ秘密情報とバイナリを状態ディレクトリに置きます。Forgejo そのものはサーバ (ユーザー `git`、
+  `/var/lib/forgejo`、`/etc/forgejo`、サービス `forgejo`) にあり、SSH で入ります。
+- ミラー (`claude_tickets_mirror_enabled`): スクリプトと、ワークスペースの所有者として動き、ユーザーの
+  アカウントのトークンで Forgejo へ push する systemd のタイマー、`<state dir>/forgejo-mirror` のリポジトリごとの
+  bare のコピー。push はそのコピーから行うので、`/workspace` のフックや git の設定 (work-vm から変えられる) は
+  ホストで何も実行しません。
 
 ## 何を入れるか
 

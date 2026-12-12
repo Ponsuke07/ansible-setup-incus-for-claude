@@ -2,6 +2,11 @@
 
 The Japanese version is `tickets-design.ja.md`.
 
+The tickets are an optional extension on top of the [three-tier layout](three-tier-design.md)
+(work-vm, test-vm, the host). They are off by default (`claude_tickets_forgejo_mode: none`), and
+then the playbook builds the three tiers only. What turning them on changes is in "What changes
+when it is on" below.
+
 Status: implemented (2026-12, all six steps of "Splitting the work"). The setup and the variables
 are in [tickets.md](tickets.md), a walkthrough in [tutorial-tickets.md](tutorial-tickets.md). This
 document stays as the record of the design; where the implementation differs:
@@ -36,6 +41,64 @@ that variables turn on.
   - From work-vm, the only place to write to is the issues of the configured Forgejo.
   - work-vm gets no push access. Code goes from the host to Forgejo as a mirror.
   - The Claude sessions cannot read the bot token.
+
+## What changes when it is on
+
+The three-tier layout stays as it is; turning the tickets on adds the following to it. With
+`claude_tickets_forgejo_mode: none` none of this exists, and a runner installed before is removed.
+
+**Egress of work-vm** (otherwise: tinyproxy with the allowlist, the dedicated sshd, SSH to test-vm)
+
+- `external`, `server`: the host of `claude_tickets_forgejo_url` is added to the allowlist of
+  tinyproxy (and its port to the CONNECT ports for `https` on a port other than 443). With an
+  upstream proxy, tinyproxy connects to a `server` directly.
+- `host`: one more path that does not go through tinyproxy: the Network ACL of work-vm and the
+  host firewall allow tcp 3000 from work-vm to the Forgejo container, and nothing else. The
+  container has no egress.
+
+**What can leave work-vm, and what comes in**
+
+- Forgejo is a destination that Claude's work writes to: comments, labels and new issues in the
+  repositories of the organization, as the bot. The bot cannot push. Only the runner holds the
+  token (`/etc/claude-tix/bot-token`, `dev`, `0600`); the managed settings deny Claude Code reading
+  it and changing the runner. As with the allowed domains, what a session writes into a comment
+  leaves work-vm; CLAUDE.md asks for summaries without credentials, environment variables or full
+  logs, but that is not a technical limit.
+- Issues become a source of instructions: CLAUDE.md says that issues and comments of accounts
+  other than the bot are the user's instructions. Whoever can write issues there can instruct
+  Claude, so the accounts of the Forgejo are a trust boundary (with `host` and `server` the
+  playbook turns registration off; with `external` that is up to you). Text
+  written by the bot, and files and logs a ticket points to, stay data.
+
+**Claude's rules** (still read-only from the host)
+
+- CLAUDE.md gets a section "Tickets on Forgejo"; the managed settings get the deny rules above and
+  allow writing the request directory of `tix-op`.
+
+**Sessions nobody watches**
+
+- The runner starts Claude Code sessions without a user at the terminal, in the sandbox, in auto
+  mode. They cannot use `/build`, Incus, `ssh testctl` / test-vm or real hardware: test-vm
+  stays with the interactive session. A ticket that needs them gets
+  the label `interactive` and waits for it.
+
+**work-vm** (before the `clean-baseline` snapshot, so a restore keeps it)
+
+- the runner in `/opt/claude-tix`, its settings and the token in `/etc/claude-tix`, the user
+  service `claude-tix` of `dev`, its state in `/build/claude-tix`.
+
+**The host**
+
+- `host`: the container `forgejo` in the Incus project of the environment, the bridge
+  `incusbr-sbx-tix`, its ACL, the data volume `forgejo-data` (kept by the teardown), a proxy
+  device on `127.0.0.1:3000` for people, and `<state dir>/forgejo` (administrator password, secrets)
+  and `<state dir>/forgejo-bin`.
+- `server`: the same secrets and binary in the state directory; the Forgejo itself is on the
+  server (user `git`, `/var/lib/forgejo`, `/etc/forgejo`, the service `forgejo`), reached over SSH.
+- With the mirror (`claude_tickets_mirror_enabled`): a script, a systemd timer that runs as the
+  owner of the workspace and pushes to Forgejo with a token of the user's account, and a bare copy
+  of each repository in `<state dir>/forgejo-mirror`. It pushes from that copy, so the hooks and
+  the git configuration in `/workspace` (which work-vm can change) run nothing on the host.
 
 ## What gets installed
 

@@ -8,8 +8,10 @@ session for each ticket you set to `status/ready`. The session works on a branch
 worktree next to the project (`/workspace/<project>-t<n>`) and reports on the ticket. You review
 and merge on the host, as with the work of an interactive session.
 
-The design and the reasons behind it are in [tickets-design.md](tickets-design.md). This page
-is about the setup.
+It is off by default (`claude_tickets_forgejo_mode: none`): then the playbook builds the sandbox
+without it. What turning it on changes in the sandbox is in
+[tickets-design.md](tickets-design.md#what-changes-when-it-is-on), with the design and the reasons
+behind it. This page is about the setup.
 
 `claude_tickets_forgejo_mode: external` uses a Forgejo server that already runs; `host` builds
 one in an Incus container of the environment (see "Forgejo in a container"); `server` installs

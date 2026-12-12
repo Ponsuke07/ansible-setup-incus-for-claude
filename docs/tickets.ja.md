@@ -8,7 +8,9 @@ work-vm のランナー (tix) が issue を見て、`status/ready` にしたチ�
 ブランチ `t/<n>` で作業し、チケットに報告します。レビューとマージは、対話セッションの作業と同じく
 ホストで行います。
 
-設計と理由は [tickets-design.ja.md](tickets-design.ja.md) にあります。このページは設定の手順です。
+既定では無効 (`claude_tickets_forgejo_mode: none`) で、そのとき playbook はチケットなしでサンドボックスを作ります。
+有効にしたときにサンドボックスの何が変わるかは、設計と理由とともに
+[tickets-design.ja.md](tickets-design.ja.md#有効にしたときに変わること) にあります。このページは設定の手順です。
 
 `claude_tickets_forgejo_mode: external` は動いている Forgejo を使い、`host` は環境の Incus コンテナに
 Forgejo を作り (「コンテナの Forgejo」)、`server` は手元のサーバに SSH で Forgejo を入れます (「サーバの Forgejo」)。
