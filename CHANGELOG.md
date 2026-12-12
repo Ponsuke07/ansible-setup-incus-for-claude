@@ -43,10 +43,17 @@ Upgrade: **in place**. If you ran the ticket runner of claude-tickets by hand, s
 claude-tickets" in [docs/tickets.md](docs/tickets.md#moving-from-claude-tickets) first: the
 playbook stops while its `tix-runner.service` exists.
 
-- Added: tickets, optional and off by default. The role `claude_tickets` installs the ticket runner
-  (tix) in work-vm for an existing Forgejo (`claude_tickets_forgejo_mode: external`), and the role
-  `claude_tickets_mirror` mirrors the host repositories to Forgejo
-  (`claude_tickets_mirror_enabled`). The defaults of `claude_incus_sandbox` do not change.
+- Added: tickets, optional and off by default (`claude_tickets_forgejo_mode: none`): hand out
+  work as Forgejo issues, worked on by a ticket runner (tix) in work-vm. The playbook builds the
+  Forgejo, in an Incus container of the environment (`host`) or on a server over SSH (`server`);
+  an existing Forgejo can be used instead (`external`). The role `claude_tickets_mirror` mirrors
+  the host repositories to Forgejo (`claude_tickets_mirror_enabled`). See
+  [docs/tickets.md](docs/tickets.md), the walkthrough
+  [docs/tutorial-tickets.md](docs/tutorial-tickets.md), and what turning them on changes in
+  [docs/tickets-design.md](docs/tickets-design.md#what-changes-when-it-is-on).
+- Added to the defaults of `claude_incus_sandbox`, for the Forgejo of the tickets:
+  `claude_tickets_forgejo_bridge`, `_cidr`, `_ip`, `_host_url` (`host` only) and `_port` (`host`
+  and `server`). The other defaults of `claude_incus_sandbox` do not change.
 - Added: `tests/integration_vm.sh` can keep a passed build VM as a base (`IT_VM_SAVE_BASE=1`),
   start from it (`IT_VM_FROM_BASE=1`) and test a git ref (`IT_VM_SRC_REF`);
   `make integration-upgrade-vm` tests the upgrade from the latest tag.
