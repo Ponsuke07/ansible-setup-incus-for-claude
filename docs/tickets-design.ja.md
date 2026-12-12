@@ -37,6 +37,65 @@ env/home ブランチの設定) で動いている。これを変数で有効に
   - work-vm に push 権を与えない。コードは、ホストから Forgejo へミラーする。
   - ボットのトークンを、Claude のセッションから読めないようにする。
 
+## 構成図
+
+`claude_tickets_forgejo_mode: host` のとき (`+` の付いたものが、チケットで
+[3 層構成](three-tier-design.ja.md) に加わるもの。ほかは無効のときと同じ。図の中の文字は英語版と同じ):
+
+```
+Host                                                    (+ = added by the tickets)
+├── tinyproxy (:8888 on the work bridge) ──► allowlist ──► (upstream proxy) ──► Internet
+├── dedicated sshd (:2022)  claude-testctl / claude-hostdiag
+├── + claude-forgejo-mirror-<project>.timer   (every 5 min, as the owner of the workspace)
+│       <workspace>/<repo> ──fetch──► <state dir>/forgejo-mirror/cache (bare)
+│                                        └──push (token of your account)──► 127.0.0.1:3000
+├── + <state dir>/forgejo      admin password, secrets of app.ini (root, 0600)
+├── + <state dir>/forgejo-bin  the Forgejo binary (downloaded from codeberg.org)
+├── + proxy device 127.0.0.1:3000 ──► forgejo:3000   (browser, mirror; a LAN IP if set)
+│
+├── incusbr-sbx-wrk ── work-vm (VM)
+│     ACL: tinyproxy :8888, sshd :2022, test-vm :22, + forgejo tcp 3000
+│     + claude-tix (user service of dev): tix.py, tix-op, tix-note in /opt/claude-tix
+│     +   /etc/claude-tix/bot-token (dev, 0600; Claude Code may not read it)
+│     +   starts Claude Code sessions (sandbox, auto mode) in /workspace/<project>-t<n>
+│     +   state in /build/claude-tix
+│        └──── HTTP, issues and labels as claude-bot ───┐
+│                                                       │
+├── + incusbr-sbx-tix (10.10.150.1/24) ── forgejo       ▼ (container, Debian 12)
+│       ACL: ingress tcp 3000 from work-vm only; no egress
+│       /usr/local/bin/forgejo web   (SQLite, no registration, offline, no SSH)
+│       /var/lib/forgejo  ◄── storage volume forgejo-data (kept by the teardown)
+│
+└── incusbr-sbx-tst ── test-vm (VM)   unchanged: ticket sessions do not use it
+```
+
+`server` のとき (`external` も似た形):
+
+```
+Host
+├── tinyproxy: allowlist + the server, no upstream ───────┐
+├── + claude-forgejo-mirror-<project>.timer: push ────────┤
+├── playbook: API calls, without a proxy ─────────────────┤
+│     └── SSH + become: binary, app.ini, the unit ──────┐ │
+├── + <state dir>/forgejo, forgejo-bin (secrets stay)   │ │
+└── incusbr-sbx-wrk ── work-vm                          │ │
+      + claude-tix ── HTTP ──► tinyproxy (above)        │ │
+                                                        ▼ ▼
+Server (the host of the inventory group claude_tickets_forgejo; Debian / Ubuntu)
+├── + forgejo.service (user git), :3000; its firewall: up to its administrator
+├── + /etc/forgejo/app.ini (root:git, 0640)
+└── + /var/lib/forgejo (SQLite, repositories)
+```
+
+`external` は SSH の経路と playbook の API 呼び出しがないだけで同じ形です。Forgejo は利用者のもので (`tix.py setup` は
+利用者が一度実行します)、playbook はそのホストを
+許可リストに足し、ランナーとミラーを入れるだけです。
+
+チケットの流れ: 利用者が issue を書く (ブラウザ → Forgejo)。work-vm のランナーが Forgejo を見て
+`status/in-progress` にし、プロジェクトの worktree でセッションを始める。セッションはそこでコミットし、
+`tix-note` → ランナー → Forgejo で報告する。利用者がホストでレビューしてマージし、ミラーがその結果を Forgejo に
+push する。work-vm の中から Forgejo へ push するものはない。
+
 ## 有効にしたときに変わること
 
 3 層構成はそのままで、チケットを有効にすると次のものが加わります。`claude_tickets_forgejo_mode: none` では

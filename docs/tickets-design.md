@@ -42,6 +42,64 @@ that variables turn on.
   - work-vm gets no push access. Code goes from the host to Forgejo as a mirror.
   - The Claude sessions cannot read the bot token.
 
+## Layout
+
+With `claude_tickets_forgejo_mode: host` (the parts marked `+` are what the tickets add to the
+[three-tier layout](three-tier-design.md); the rest is as without them):
+
+```
+Host                                                    (+ = added by the tickets)
+├── tinyproxy (:8888 on the work bridge) ──► allowlist ──► (upstream proxy) ──► Internet
+├── dedicated sshd (:2022)  claude-testctl / claude-hostdiag
+├── + claude-forgejo-mirror-<project>.timer   (every 5 min, as the owner of the workspace)
+│       <workspace>/<repo> ──fetch──► <state dir>/forgejo-mirror/cache (bare)
+│                                        └──push (token of your account)──► 127.0.0.1:3000
+├── + <state dir>/forgejo      admin password, secrets of app.ini (root, 0600)
+├── + <state dir>/forgejo-bin  the Forgejo binary (downloaded from codeberg.org)
+├── + proxy device 127.0.0.1:3000 ──► forgejo:3000   (browser, mirror; a LAN IP if set)
+│
+├── incusbr-sbx-wrk ── work-vm (VM)
+│     ACL: tinyproxy :8888, sshd :2022, test-vm :22, + forgejo tcp 3000
+│     + claude-tix (user service of dev): tix.py, tix-op, tix-note in /opt/claude-tix
+│     +   /etc/claude-tix/bot-token (dev, 0600; Claude Code may not read it)
+│     +   starts Claude Code sessions (sandbox, auto mode) in /workspace/<project>-t<n>
+│     +   state in /build/claude-tix
+│        └──── HTTP, issues and labels as claude-bot ───┐
+│                                                       │
+├── + incusbr-sbx-tix (10.10.150.1/24) ── forgejo       ▼ (container, Debian 12)
+│       ACL: ingress tcp 3000 from work-vm only; no egress
+│       /usr/local/bin/forgejo web   (SQLite, no registration, offline, no SSH)
+│       /var/lib/forgejo  ◄── storage volume forgejo-data (kept by the teardown)
+│
+└── incusbr-sbx-tst ── test-vm (VM)   unchanged: ticket sessions do not use it
+```
+
+With `server` (`external` is similar):
+
+```
+Host
+├── tinyproxy: allowlist + the server, no upstream ───────┐
+├── + claude-forgejo-mirror-<project>.timer: push ────────┤
+├── playbook: API calls, without a proxy ─────────────────┤
+│     └── SSH + become: binary, app.ini, the unit ──────┐ │
+├── + <state dir>/forgejo, forgejo-bin (secrets stay)   │ │
+└── incusbr-sbx-wrk ── work-vm                          │ │
+      + claude-tix ── HTTP ──► tinyproxy (above)        │ │
+                                                        ▼ ▼
+Server (the host of the inventory group claude_tickets_forgejo; Debian / Ubuntu)
+├── + forgejo.service (user git), :3000; its firewall: up to its administrator
+├── + /etc/forgejo/app.ini (root:git, 0640)
+└── + /var/lib/forgejo (SQLite, repositories)
+```
+
+`external` is the same picture without the SSH path and the API calls of the playbook: the Forgejo
+is yours (you run `tix.py setup` once), and the playbook only adds its host to the allowlist and installs the runner and the mirror.
+
+Paths of a ticket: you write an issue (browser → Forgejo); the runner in work-vm polls Forgejo,
+sets `status/in-progress` and starts a session on a worktree of the project; the session commits
+there and reports through `tix-note` → runner → Forgejo; you review and merge on the host; the
+mirror pushes the result to Forgejo. Nothing in work-vm pushes to Forgejo.
+
 ## What changes when it is on
 
 The three-tier layout stays as it is; turning the tickets on adds the following to it. With
