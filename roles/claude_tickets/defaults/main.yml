@@ -4,7 +4,9 @@
 
 # none: off (nothing is installed; a runner installed before is removed)
 # external: use an existing Forgejo at claude_tickets_forgejo_url
-# (host and server, which build Forgejo, come later)
+# host: build Forgejo in an Incus container of this environment (role claude_tickets_forgejo);
+#       the runner reaches it at claude_tickets_forgejo_host_url, the playbook makes the bot token
+# (server comes later)
 claude_tickets_forgejo_mode: none
 
 # URL of the Forgejo server as work-vm reaches it, e.g. "http://forgejo.lan:3000".
@@ -16,7 +18,7 @@ claude_tickets_org: claude
 # The bot user of the runner (CLAUDE.md tells Claude that comments of other accounts are
 # the user's)
 claude_tickets_bot: claude-bot
-# File on the host (the machine running the playbook) that holds the token of the bot.
+# external: file on the host (the machine running the playbook) that holds the token of the bot.
 # It must be readable by the user running the playbook. It is copied to work-vm as
 # /etc/claude-tix/bot-token (dev, 0600); Claude Code is denied reading it.
 claude_tickets_bot_token_file: ""

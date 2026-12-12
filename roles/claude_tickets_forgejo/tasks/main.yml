@@ -1,19 +1,8 @@
 ---
-# Forgejo for the tickets. Nothing happens unless claude_tickets_forgejo_mode is "host"
-# (the default "none" changes nothing; the modes "server" and "external" are not built by
-# this role yet). The teardown (claude_incus_sandbox_state: absent) is in the role
-# claude_incus_sandbox (tasks/99_teardown.yml).
-- name: Check the mode of the Forgejo of the tickets
-  ansible.builtin.assert:
-    that:
-      - claude_tickets_forgejo_mode in ['none', 'host']
-    fail_msg: >-
-      claude_tickets_forgejo_mode must be "none" or "host" (now: {{ claude_tickets_forgejo_mode }});
-      "server" and "external" are not implemented yet.
-    quiet: true
-
+# Forgejo for the tickets in an Incus container (claude_tickets_forgejo_mode: host). Included
+# by the role claude_incus_sandbox after the runner is installed in work-vm and before the
+# clean-baseline snapshot of work-vm (the token of the bot goes there). The mode is checked by
+# roles/claude_tickets/tasks/check.yml; the teardown is in claude_incus_sandbox
+# (tasks/99_teardown.yml).
 - name: Build the Forgejo of the tickets in an Incus container
-  when:
-    - claude_tickets_forgejo_mode == 'host'
-    - claude_incus_sandbox_state == 'present'
   ansible.builtin.import_tasks: host.yml

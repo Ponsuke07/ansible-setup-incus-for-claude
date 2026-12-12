@@ -11,8 +11,9 @@ and merge on the host, as with the work of an interactive session.
 The design and the reasons behind it are in [tickets-design.md](tickets-design.md). This page
 is about the setup.
 
-Today the role supports `claude_tickets_forgejo_mode: external` only: you use a Forgejo server
-that already runs. Building Forgejo on the host or on a server comes later.
+`claude_tickets_forgejo_mode: external` uses a Forgejo server that already runs; `host` builds
+one in an Incus container of the environment (see "Forgejo in a container"). Building Forgejo on
+another server comes later.
 
 ## What the playbook installs
 
@@ -103,6 +104,20 @@ claude_tickets_board_repo: my-project   # an issue there lists all open tickets 
 
 The URL must be reachable through tinyproxy of the host: the playbook allows its host, but the
 host machine itself must be able to connect to it (for a LAN address, also check the firewall).
+
+## Forgejo in a container (`claude_tickets_forgejo_mode: host`)
+
+Instead of an existing Forgejo (`external`): with `host`, the playbook builds a [Forgejo](https://forgejo.org/) for the tickets in an Incus container (Debian 12) of the Incus project of the environment:
+
+- **Network**: its own bridge `incusbr-sbx-tix` (`claude_tickets_forgejo_bridge` / `_cidr` / `_ip`) and the Network ACL `<claude_incus_sandbox_acl_name>-tix`: ingress only from work-vm on tcp 3000, no egress. work-vm reaches it through the host (the work ACL and the host firewall get one rule for it); it does not go through tinyproxy, so no domain is added to the allowlist. The runner's URL is `claude_tickets_forgejo_host_url` (`http://<ip>:3000`); `claude_tickets_forgejo_url` and `claude_tickets_bot_token_file` are not used.
+- **People** (browser, the mirror `claude_tickets_mirror_url`): an Incus proxy device on `claude_tickets_forgejo_listen_address`:`_listen_port` of the host (default `127.0.0.1:3000`, the host only; set the IP of the host to open it to the LAN).
+- **Forgejo**: the single binary and a systemd service, SQLite, registration off, offline mode, no SSH (git over HTTP). The playbook host downloads the binary from `codeberg.org` (work-vm needs no access to it): set `claude_tickets_forgejo_version` (e.g. `12.0.0`) and `claude_tickets_forgejo_sha256` (of `forgejo-<version>-linux-amd64`; there are no defaults). If the host cannot reach codeberg.org, put the file on the host and set `claude_tickets_forgejo_binary_src`. `git` is installed in the container once, through the host tinyproxy (its allowlist needs `debian.org`) over a temporary proxy device.
+- **Data**: the storage volume `forgejo-data` (`/var/lib/forgejo`); it survives rebuilding the container. Backup: `incus --project claude-sandbox exec forgejo -- runuser -u git -- /usr/local/bin/forgejo --config /etc/forgejo/app.ini dump -f /var/lib/forgejo/forgejo-dump.zip` (not automated).
+- **Initial setup** (idempotent): the administrator `claude_tickets_forgejo_admin` (password in `<state dir>/forgejo/admin-password`, `0600`, root; no token of the administrator is ever made), the organization `claude_tickets_org`, the labels (including `interactive`), the team `claude` (code read, issues write), the bot `claude_tickets_bot` and its token, which goes to `/etc/claude-tix/bot-token` in work-vm (owner `dev`, `0600`; before the clean-baseline snapshot, so a restore keeps it). The token is made again only if the one in work-vm does not work.
+- **People's accounts** are not made by the playbook: log in as the administrator and create yours, then list it in `claude_tickets_forgejo_owners` and run the playbook again to make it an owner of the organization.
+- **Teardown** deletes the container, the bridge and the ACL, but keeps the data volume (marked `user.claude-incus-sandbox.keep=true`; so the Incus project is kept as well) and `<state dir>/forgejo` (administrator password, secrets, binary). Delete them by hand to start over: `incus --project claude-sandbox storage volume delete default custom/forgejo-data`.
+
+With `host`, you skip "Prepare Forgejo" above: the playbook does it. The other variables (projects, author, language, board) are the same as with `external`.
 
 ## Using it
 

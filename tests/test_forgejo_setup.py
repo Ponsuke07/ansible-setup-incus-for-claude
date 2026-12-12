@@ -122,6 +122,19 @@ def main():
         assert run("check-token", "--url", url, "--bot", BOT, stdin=TOKEN + "\n").returncode == 0
         assert run("check-token", "--url", url, "--bot", BOT, stdin="other").returncode == 1
         assert run("check-token", "--url", url, "--bot", BOT, stdin="").returncode == 1
+    # the labels are the ones the runner knows (tix.py setup makes the same for an external Forgejo)
+    roles = Path(__file__).resolve().parent.parent / "roles"
+    ns = {}
+    for f in ("claude_tickets_forgejo/files/forgejo_setup.py", "claude_tickets/files/tix/tix.py"):
+        src = (roles / f).read_text()
+        start = src.index("\nLABELS = [")
+        exec(src[start:src.index("\n]\n", start) + 3], ns)
+        if "CLAUDE_ONLY = " in src:
+            exec(src[src.index("CLAUDE_ONLY = "):src.index("}", src.index("CLAUDE_ONLY = ")) + 1], ns)
+        ns[f] = ns["LABELS"]
+    fj = {(n, x[-1]) for n, *x in ns["claude_tickets_forgejo/files/forgejo_setup.py"]}
+    tix = {(n, n in ns["CLAUDE_ONLY"]) for n, *_ in ns["claude_tickets/files/tix/tix.py"]}
+    assert fj == tix, f"labels differ from tix.py: {fj ^ tix}"
     print("test_forgejo_setup: OK")
 
 

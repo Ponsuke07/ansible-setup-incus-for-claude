@@ -10,8 +10,8 @@ work-vm のランナー (tix) が issue を見て、`status/ready` にしたチ�
 
 設計と理由は [tickets-design.ja.md](tickets-design.ja.md) にあります。このページは設定の手順です。
 
-今のロールは `claude_tickets_forgejo_mode: external` だけに対応します (動いている Forgejo を使う)。
-Forgejo をホストやサーバーに作る機能は後から入ります。
+`claude_tickets_forgejo_mode: external` は動いている Forgejo を使い、`host` は環境の Incus コンテナに
+Forgejo を作ります (「コンテナの Forgejo」)。別のサーバーに作る機能は後から入ります。
 
 ## playbook が入れるもの
 
@@ -86,6 +86,25 @@ claude_tickets_board_repo: my-project   # 開いているチケットの一覧�
 
 URL には、ホストの tinyproxy を通ってつながる必要があります。playbook はそのホストを許可しますが、
 ホスト自身がそこにつなげることも確かめてください (LAN のアドレスならファイアウォールも)。
+
+## コンテナの Forgejo (`claude_tickets_forgejo_mode: host`)
+
+`host` では、playbook が環境の Incus プロジェクトに Forgejo のコンテナ (Debian 12) を作ります。詳しくは
+[英語版](tickets.md#forgejo-in-a-container-claude_tickets_forgejo_mode-host) にあります。
+
+- ネットワーク: 専用のブリッジ `incusbr-sbx-tix` と ACL。入りは work-vm からの tcp 3000 だけで、出はありません。
+  tinyproxy を通らないので、許可リストには何も足しません。ランナーの URL は `claude_tickets_forgejo_host_url` です。
+- 人からの経路: ホストの `claude_tickets_forgejo_listen_address`:`_listen_port` (既定 `127.0.0.1:3000`) の
+  proxy デバイス。
+- Forgejo: 単体のバイナリと systemd、SQLite、登録なし、オフライン、SSH なし。バイナリはホストが codeberg.org から
+  取ります。`claude_tickets_forgejo_version` と `claude_tickets_forgejo_sha256` を設定してください (既定なし)。
+  ホストが取れないときは、ファイルを置いて `claude_tickets_forgejo_binary_src` を指定します。
+- 初期設定 (冪等): 管理者 (パスワードは `<state dir>/forgejo/admin-password`)、organization、ラベル、チーム、
+  ボット (`claude_tickets_bot`) とそのトークン (work-vm の `/etc/claude-tix/bot-token`。スナップショットの前に置く)。
+  上の「Forgejo の準備」は要りません。
+- 人のアカウントは作りません。管理者でログインして自分のアカウントを作り、`claude_tickets_forgejo_owners` に
+  書いてもう一度実行すると、organization のオーナーになります。
+- teardown はコンテナ、ブリッジ、ACL を消し、データのボリューム `forgejo-data` と `<state dir>/forgejo` は残します。
 
 ## 使い方
 

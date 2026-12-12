@@ -1,15 +1,14 @@
 ---
 # The Forgejo of the tickets in the integration test (make integration IT_TICKETS=1, scenario
 # molecule/tickets), used together with tests/integration_vars.yml, which it extends.
-# The playbook downloads the binary from codeberg.org, which the build VM may not reach:
-# put the binary on the build VM and set claude_tickets_forgejo_binary_src, or allow the
-# domain. The version and the sha256 have no default (see README, "Tickets").
-# Fill in the two values before the run (the test stops with a message if they are empty).
+# The playbook would download the binary from codeberg.org, which the build VM does not reach:
+# tests/integration_vm.sh copies the file named by IT_FORGEJO_BINARY (in work-vm) to the path
+# below. The version and the sha256 must be those of that file.
 
 claude_tickets_forgejo_mode: "host"
 claude_tickets_forgejo_version: ""
 claude_tickets_forgejo_sha256: ""
-# claude_tickets_forgejo_binary_src: "/var/tmp/ansible-test/forgejo-linux-amd64"
+claude_tickets_forgejo_binary_src: "/var/tmp/ansible-test/forgejo-linux-amd64"
 
 claude_tickets_forgejo_bridge: "incusbr-it-tix"
 claude_tickets_forgejo_cidr: "10.20.150.1/24"
@@ -19,5 +18,3 @@ claude_tickets_forgejo_listen_address: "127.0.0.1"
 claude_tickets_forgejo_listen_port: 3000
 # A person's account that does not exist: the playbook must skip it
 claude_tickets_forgejo_owners: ["it-person"]
-# Where the runner reads the token in work-vm (the dev user exists in work-vm)
-claude_tickets_forgejo_bot_token_dest: "/etc/claude-tix/bot-token"

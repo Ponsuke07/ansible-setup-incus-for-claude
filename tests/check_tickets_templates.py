@@ -211,9 +211,20 @@ check("git_author" not in c["runner"] and "board_repo" not in c["runner"]
       and c["runner"]["state_dir"] == "/home/dev/.local/state/claude-tix" and c["runner"]["model_names"] == {},
       "https: optional settings left out; state in the home without the build data disk")
 
+# --- host: Forgejo in a container; work-vm reaches it through the ACL, the playbook makes the token
+h = scenario("host", {"claude_tickets_forgejo_mode": "host",
+                      "claude_tickets_projects": [{"name": "p", "path": "/workspace/p"}]})
+check(h is not None, "host: the checks pass without URL and token file")
+check(h["allowed_domains"] == off["allowed_domains"] and h["tinyproxy.conf"] == off["tinyproxy.conf"],
+      "host: allowlist and CONNECT ports unchanged (the ACL lets work-vm in)")
+check(tix_load_config(h["config.toml"])["forgejo"]["url"] == "http://10.10.150.10:3000"
+      and "`http://10.10.150.10:3000`" in h["CLAUDE.md"], "host: the runner and CLAUDE.md use the container URL")
+check("Read(//etc/claude-tix/bot-token)" in json.loads(h["claude_settings.json"])["permissions"]["deny"],
+      "host: managed settings deny the token")
+
 # --- settings the checks refuse
 for name, bad in [
-        ("mode host (not implemented yet)", {"claude_tickets_forgejo_mode": "host"}),
+        ("mode server (not implemented yet)", {"claude_tickets_forgejo_mode": "server"}),
         ("URL with a path", {"claude_tickets_forgejo_url": "http://f.lan:3000/sub"}),
         ("no projects", {"claude_tickets_projects": []}),
         ("project outside /workspace", {"claude_tickets_projects": [{"name": "p", "path": "/home/dev/p"}]}),

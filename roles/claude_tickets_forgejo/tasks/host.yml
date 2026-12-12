@@ -21,12 +21,11 @@
       - claude_tickets_forgejo_listen_address is match('^[0-9.]+$')
       - claude_tickets_org is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
       - claude_tickets_forgejo_admin is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
-      - claude_tickets_forgejo_bot is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
-      - claude_tickets_forgejo_admin != claude_tickets_forgejo_bot
+      - claude_tickets_bot is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - claude_tickets_forgejo_admin != claude_tickets_bot
       - claude_tickets_forgejo_owners | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]*$') | list | length
         == claude_tickets_forgejo_owners | length
-      - claude_tickets_forgejo_bot_token_dest is match('^/[A-Za-z0-9._/-]+$')
-      - claude_tickets_forgejo_bot_token_owner is match('^[a-z_][a-z0-9_-]*$')
+      - claude_tickets_bot_token_owner is match('^[a-z_][a-z0-9_-]*$')
       - claude_tickets_forgejo_root_url is match('^https?://[^\s]+$')
       - claude_tickets_forgejo_state_dir is match('^/[A-Za-z0-9._/-]+$')
     fail_msg: >-
@@ -448,9 +447,9 @@
       # The file is the truth: the password is set again if it is not the one in the file
       fj admin user change-password --username "{{ claude_tickets_forgejo_admin }}" --password "$PW" --must-change-password=false >/dev/null
     fi
-    if ! grep -qx "{{ claude_tickets_forgejo_bot }}" <<< "$USERS"; then
-      fj admin user create --username "{{ claude_tickets_forgejo_bot }}" \
-        --email "{{ claude_tickets_forgejo_bot }}@forgejo.invalid" --random-password --must-change-password=false >/dev/null
+    if ! grep -qx "{{ claude_tickets_bot }}" <<< "$USERS"; then
+      fj admin user create --username "{{ claude_tickets_bot }}" \
+        --email "{{ claude_tickets_bot }}@forgejo.invalid" --random-password --must-change-password=false >/dev/null
       echo "CHANGED: bot"
     fi
   args:
@@ -479,7 +478,7 @@
       - --org
       - "{{ claude_tickets_org }}"
       - --bot
-      - "{{ claude_tickets_forgejo_bot }}"
+      - "{{ claude_tickets_bot }}"
       - --owners
       - "{{ claude_tickets_forgejo_owners | join(',') }}"
   register: _claude_tickets_forgejo_setup
@@ -501,7 +500,7 @@
       - "{{ claude_incus_sandbox_work_vm }}"
       - --
       - cat
-      - "{{ claude_tickets_forgejo_bot_token_dest }}"
+      - "{{ claude_tickets_token_path }}"
   register: _claude_tickets_forgejo_token_cur
   changed_when: false
   failed_when: false
@@ -517,7 +516,7 @@
       - --url
       - "{{ _claude_tickets_forgejo_api_url }}"
       - --bot
-      - "{{ claude_tickets_forgejo_bot }}"
+      - "{{ claude_tickets_bot }}"
     stdin: "{{ _claude_tickets_forgejo_token_cur.stdout | default('') }}"
   register: _claude_tickets_forgejo_token_check
   changed_when: false
@@ -531,18 +530,22 @@
     P="{{ claude_incus_sandbox_incus_project }}"
     TOKEN=$(incus --project "$P" exec "{{ claude_tickets_forgejo_container }}" -- runuser -u git -- \
       env FORGEJO_WORK_DIR=/var/lib/forgejo /usr/local/bin/forgejo --config /etc/forgejo/app.ini \
-      admin user generate-access-token --username "{{ claude_tickets_forgejo_bot }}" \
+      admin user generate-access-token --username "{{ claude_tickets_bot }}" \
       --token-name "tix-$(date +%s)" --scopes all --raw)
     [ -n "$TOKEN" ]
-    DEST="{{ claude_tickets_forgejo_bot_token_dest }}"
+    DEST="{{ claude_tickets_token_path }}"
     printf '%s\n' "$TOKEN" | incus --project "$P" exec "{{ claude_incus_sandbox_work_vm }}" -- sh -c "
       set -e
       install -d -m 0755 \"$(dirname "$DEST")\"
       umask 077
       cat > \"$DEST.tmp\"
-      chown {{ claude_tickets_forgejo_bot_token_owner }}: \"$DEST.tmp\"
+      chown {{ claude_tickets_bot_token_owner }}: \"$DEST.tmp\"
       mv \"$DEST.tmp\" \"$DEST\""
   args:
     executable: /bin/bash
   no_log: true
   changed_when: true
+  # The token is on the root disk of work-vm: it must be in the clean-baseline snapshot
+  notify:
+    - Mark the work-vm snapshot as outdated
+    - Restart the ticket runner

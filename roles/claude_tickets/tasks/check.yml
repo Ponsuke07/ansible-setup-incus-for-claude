@@ -5,13 +5,14 @@
 - name: Check the ticket settings
   vars:
     _claude_tickets_on: "{{ claude_tickets_forgejo_mode != 'none' }}"
+    _claude_tickets_ext: "{{ claude_tickets_forgejo_mode == 'external' }}"
   ansible.builtin.assert:
     that:
-      - claude_tickets_forgejo_mode in ['none', 'external']
-      - not _claude_tickets_on or claude_tickets_forgejo_url is match('^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$')
+      - claude_tickets_forgejo_mode in ['none', 'external', 'host']
+      - not _claude_tickets_ext or claude_tickets_forgejo_url is match('^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$')
       - not _claude_tickets_on or claude_tickets_org is match('^[A-Za-z0-9_.-]+$')
       - not _claude_tickets_on or claude_tickets_bot is match('^[A-Za-z0-9_.-]+$')
-      - not _claude_tickets_on or claude_tickets_bot_token_file is match('^/')
+      - not _claude_tickets_ext or claude_tickets_bot_token_file is match('^/')
       - not _claude_tickets_on or claude_tickets_projects | length > 0
       - claude_tickets_projects | rejectattr('name', 'match', '^[A-Za-z0-9_.-]+$') | list | length == 0
       - claude_tickets_projects | rejectattr('path', 'match', '^/workspace/[^\s]+$') | list | length == 0
@@ -23,10 +24,10 @@
       - claude_tickets_state_dir is match('^/[A-Za-z0-9._/-]+$')
       - not (claude_tickets_state_dir ~ '/').startswith('/workspace/')
     fail_msg: >-
-      claude_tickets_forgejo_mode must be none or external (host and server are not implemented yet).
+      claude_tickets_forgejo_mode must be none, external or host (server is not implemented yet).
       With external: claude_tickets_forgejo_url must be like http://forgejo.lan:3000 (scheme, host and
-      port only); claude_tickets_org and claude_tickets_bot must be Forgejo names;
-      claude_tickets_bot_token_file must be an absolute path on the host; claude_tickets_projects must
+      port only) and claude_tickets_bot_token_file an absolute path on the host. With external or host:
+      claude_tickets_org and claude_tickets_bot must be Forgejo names; claude_tickets_projects must
       not be empty. Each project needs a unique name (letters, digits, "_", "." and "-") and a path
       under /workspace; kind is git (default) or repo. claude_tickets_board_repo must be empty or one
       of the projects. claude_tickets_commit_author must be empty or "Name <email>".
@@ -34,8 +35,9 @@
       change the state of the runner).
     quiet: true
 
+# host: the playbook makes the token (role claude_tickets_forgejo)
 - name: Check that the bot token file exists on the host
-  when: claude_tickets_forgejo_mode != 'none'
+  when: claude_tickets_forgejo_mode == 'external'
   block:
     - name: Look for the bot token file
       ansible.builtin.stat:
@@ -57,15 +59,18 @@
 - name: Derive what the sandbox settings add for the tickets
   vars:
     _claude_tickets_on: "{{ claude_tickets_forgejo_mode != 'none' }}"
-    _claude_tickets_scheme: "{{ claude_tickets_forgejo_url | urlsplit('scheme') if _claude_tickets_on else '' }}"
-    _claude_tickets_host: "{{ claude_tickets_forgejo_url | urlsplit('hostname') if _claude_tickets_on else '' }}"
-    _claude_tickets_port: "{{ (claude_tickets_forgejo_url | urlsplit('port') or '') if _claude_tickets_on else '' }}"
+    # host: work-vm reaches the container through the ACL, not through tinyproxy
+    _claude_tickets_ext: "{{ claude_tickets_forgejo_mode == 'external' }}"
+    _claude_tickets_scheme: "{{ claude_tickets_forgejo_url | urlsplit('scheme') if _claude_tickets_ext else '' }}"
+    _claude_tickets_host: "{{ claude_tickets_forgejo_url | urlsplit('hostname') if _claude_tickets_ext else '' }}"
+    _claude_tickets_port: "{{ (claude_tickets_forgejo_url | urlsplit('port') or '') if _claude_tickets_ext else '' }}"
   ansible.builtin.set_fact:
     claude_tickets_enabled: "{{ _claude_tickets_on | bool }}"
-    claude_tickets_url: "{{ claude_tickets_forgejo_url.rstrip('/') }}"
+    claude_tickets_url: >-
+      {{ (claude_tickets_forgejo_host_url if claude_tickets_forgejo_mode == 'host' else claude_tickets_forgejo_url).rstrip('/') }}
     # tix-op requests (written by the interactive session, read by the runner)
     claude_tickets_ops_dir: "/run/user/{{ _claude_incus_sandbox_uid }}/claude-tix/ops"
-    claude_tickets_allowed_domains: "{{ ['^' ~ (_claude_tickets_host | regex_escape) ~ '$'] if _claude_tickets_on else [] }}"
+    claude_tickets_allowed_domains: "{{ ['^' ~ (_claude_tickets_host | regex_escape) ~ '$'] if _claude_tickets_ext else [] }}"
     # Plain HTTP goes through tinyproxy on any port; HTTPS needs the port as a CONNECT port
     claude_tickets_connect_ports: >-
       {{ [_claude_tickets_port | int]

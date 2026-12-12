@@ -206,7 +206,7 @@ Set `claude_incus_sandbox_skills_src` to a host directory with reviewed skills (
 
 ### Tickets (optional)
 
-With `claude_tickets_forgejo_mode: external`, a ticket runner in work-vm starts a Claude Code session for each issue you set to `status/ready` on a Forgejo server. The playbook installs the runner, its settings and the bot token (from a file on the host, `claude_tickets_bot_token_file`), and adds the Forgejo host to the allowlist and a tickets section to CLAUDE.md. It is off by default. See [docs/tickets.md](docs/tickets.md).
+A ticket runner in work-vm starts a Claude Code session for each issue you set to `status/ready` on a Forgejo server. With `claude_tickets_forgejo_mode: external` it uses an existing Forgejo (the bot token comes from a file on the host, `claude_tickets_bot_token_file`; the Forgejo host is added to the allowlist). With `host` the playbook builds Forgejo in an Incus container of the environment, reached by work-vm through a Network ACL, and makes the bot and its token. Either way it installs the runner and adds a tickets section to CLAUDE.md. It is off by default. See [docs/tickets.md](docs/tickets.md).
 
 ### Mirror to Forgejo (optional)
 
@@ -267,18 +267,6 @@ claude_incus_sandbox_work_incus_pool_path: "/build/incus"
 - The pool cannot move, also not back to `/var/lib/incus` by emptying the variable. If work-vm already has the pool `default` elsewhere, the playbook stops. To move it, as root in work-vm (`./scripts/work-vm-shell.sh root`): delete all instances (`incus list --all-projects`), the images and custom volumes on the pool (`incus storage volume list default --all-projects`), the per-user projects (`incus project list`; they are created again on first use) and the root device of the default profile (`incus profile device remove default root`), then `incus storage delete default`, and run the playbook again.
 
 Teardown runs only when both `--tags teardown` and `-e claude_incus_sandbox_state=absent` are given (to prevent accidents).
-
-### Tickets: Forgejo in a container (`claude_tickets_forgejo_mode: host`)
-
-Optional, off by default (`claude_tickets_forgejo_mode: none` changes nothing). The design is in [docs/tickets-design.md](docs/tickets-design.md). With `host`, the playbook builds a [Forgejo](https://forgejo.org/) for the tickets in an Incus container (Debian 12) of the Incus project of the environment:
-
-- **Network**: its own bridge `incusbr-sbx-tix` (`claude_tickets_forgejo_bridge` / `_cidr` / `_ip`) and the Network ACL `<claude_incus_sandbox_acl_name>-tix`: ingress only from work-vm on tcp 3000, no egress. work-vm reaches it through the host (the work ACL and the host firewall get one rule for it); it does not go through tinyproxy, so no domain is added to the allowlist. The runner's URL is `claude_tickets_forgejo_host_url` (`http://<ip>:3000`).
-- **People** (browser, mirror): an Incus proxy device on `claude_tickets_forgejo_listen_address`:`_listen_port` of the host (default `127.0.0.1:3000`, the host only; set the IP of the host to open it to the LAN).
-- **Forgejo**: the single binary and a systemd service, SQLite, registration off, offline mode, no SSH (git over HTTP). The playbook host downloads the binary from `codeberg.org` (work-vm needs no access to it): set `claude_tickets_forgejo_version` (e.g. `12.0.0`) and `claude_tickets_forgejo_sha256` (of `forgejo-<version>-linux-amd64`; there are no defaults). If the host cannot reach codeberg.org, put the file on the host and set `claude_tickets_forgejo_binary_src`. `git` is installed in the container once, through the host tinyproxy (its allowlist needs `debian.org`) over a temporary proxy device.
-- **Data**: the storage volume `forgejo-data` (`/var/lib/forgejo`); it survives rebuilding the container. Backup: `incus --project claude-sandbox exec forgejo -- runuser -u git -- /usr/local/bin/forgejo --config /etc/forgejo/app.ini dump -f /var/lib/forgejo/forgejo-dump.zip` (not automated).
-- **Initial setup** (idempotent): the administrator `claude_tickets_forgejo_admin` (password in `<state dir>/forgejo/admin-password`, `0600`, root; no token of the administrator is ever made), the organization `claude_tickets_org`, the labels (including `interactive`), the team `claude` (code read, issues write), the bot `claude_tickets_forgejo_bot` and its token, which goes to `claude_tickets_forgejo_bot_token_dest` in work-vm (owner `dev`, `0600`). The token is made again only if the one in work-vm does not work.
-- **People's accounts** are not made by the playbook: log in as the administrator and create yours, then list it in `claude_tickets_forgejo_owners` and run the playbook again to make it an owner of the organization.
-- **Teardown** deletes the container, the bridge and the ACL, but keeps the data volume (marked `user.claude-incus-sandbox.keep=true`; so the Incus project is kept as well) and `<state dir>/forgejo` (administrator password, secrets, binary). Delete them by hand to start over: `incus --project claude-sandbox storage volume delete default custom/forgejo-data`.
 
 ## Multiple environments (one per project)
 
@@ -365,7 +353,7 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_work_snapshot` / `_work_refresh_snapshot` | `true` / `false` | `clean-baseline` snapshot of work-vm |
 | `claude_incus_sandbox_manage_host_firewall` | `true` | Coexistence with UFW / Docker |
 | `claude_incus_sandbox_incus_project` | `claude-sandbox` | Incus project (lowercase letters, digits, `-`) |
-| `claude_tickets_forgejo_mode` | `none` | `host`: Forgejo for the tickets in a container (see above); the other settings are in `roles/claude_tickets_forgejo/defaults/main.yml` and the network ones (`_bridge`, `_cidr`, `_ip`, `_port`) in the defaults of `claude_incus_sandbox` |
+| `claude_tickets_forgejo_mode` | `none` | Tickets: `external` (an existing Forgejo) or `host` (Forgejo in a container); see [docs/tickets.md](docs/tickets.md). The settings are in the defaults of `claude_tickets` and `claude_tickets_forgejo`, the network ones (`_bridge`, `_cidr`, `_ip`, `_port`) in those of `claude_incus_sandbox` |
 
 ### Behind a corporate proxy
 

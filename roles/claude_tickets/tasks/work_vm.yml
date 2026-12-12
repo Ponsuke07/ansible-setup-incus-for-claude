@@ -79,8 +79,10 @@
             - Restart the ticket runner
 
         # Plan A of the design: the runner is a user service of dev, so dev owns the token;
-        # the managed settings deny Claude Code reading it
+        # the managed settings deny Claude Code reading it. With host, the role
+        # claude_tickets_forgejo makes the token and puts it there.
         - name: Install the token of the bot
+          when: claude_tickets_forgejo_mode == 'external'
           ansible.builtin.copy:
             src: "{{ claude_tickets_bot_token_file }}"
             dest: "{{ claude_tickets_token_path }}"

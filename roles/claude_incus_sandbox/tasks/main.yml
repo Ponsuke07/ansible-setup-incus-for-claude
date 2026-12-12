@@ -445,5 +445,11 @@
         name: claude_tickets
         tasks_from: work_vm.yml
 
+    # After the runner (it puts the token of the bot where the runner reads it) and before 05
+    - name: 04c. Build the Forgejo of the tickets in an Incus container (mode host)
+      when: claude_tickets_forgejo_mode == 'host'
+      ansible.builtin.include_role:
+        name: claude_tickets_forgejo
+
     - name: 05. Provision test-vm and connect the tiers (SSH keys, snapshots)
       ansible.builtin.import_tasks: 05_test_vm.yml

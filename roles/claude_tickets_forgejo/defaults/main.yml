@@ -1,8 +1,8 @@
 ---
-# Forgejo for the tickets (see docs/tickets-design.md). Only claude_tickets_forgejo_mode "host"
-# is implemented here: Forgejo in an Incus container of the sandbox project. The mode and the
-# network values (bridge, cidr, ip, port) are in roles/claude_incus_sandbox/defaults/main.yml,
-# because the work ACL and the host firewall of that role need them.
+# Forgejo for the tickets (see docs/tickets-design.md), with claude_tickets_forgejo_mode "host"
+# (roles/claude_tickets/defaults/main.yml): Forgejo in an Incus container of the sandbox project.
+# The network values (bridge, cidr, ip, port) are in roles/claude_incus_sandbox/defaults/main.yml,
+# because the work ACL, the host firewall and the teardown of that role need them.
 
 # ---- Forgejo binary (downloaded by the host that runs the playbook, from codeberg.org) ----
 # The version (e.g. "12.0.0": the release tag without "v") and the sha256 of the file
@@ -32,15 +32,14 @@ claude_tickets_forgejo_listen_port: 3000
 claude_tickets_forgejo_root_url: "http://{{ claude_tickets_forgejo_listen_address }}:{{ claude_tickets_forgejo_listen_port }}/"
 
 # ---- Initial setup ----
-# Names (the labels are fixed; see docs/tickets-design.md)
-claude_tickets_org: "claude"
+# Names (the labels are fixed; see docs/tickets-design.md). The organization and the bot are
+# claude_tickets_org and claude_tickets_bot of the role claude_tickets.
 claude_tickets_forgejo_admin: "forgejo-admin"
-claude_tickets_forgejo_bot: "claude-bot"
 # Accounts the people create themselves (log in as the administrator first): they are made
 # owners of the organization when they exist (the playbook skips the missing ones)
 claude_tickets_forgejo_owners: []
-# Where the token of the bot goes in work-vm (the runner reads it), and its owner there
-claude_tickets_forgejo_bot_token_dest: "/etc/claude-tix/bot-token"
+# The token of the bot goes to claude_tickets_token_path in work-vm (the runner reads it),
+# owned by this user
 claude_tickets_forgejo_bot_token_owner: "dev"
 # Host directory with the files of Forgejo (password of the administrator, secrets of
 # app.ini, binary). The teardown keeps it with the data volume.

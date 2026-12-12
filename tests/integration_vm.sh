@@ -32,6 +32,9 @@
 #                 from that version (make integration-upgrade-vm does both).
 #   IT_UPSTREAM_PROXY  proxy for the VM (default: https_proxy / HTTPS_PROXY of this VM)
 #   IT_CUSTOM_CA  CA certificate to install in the VM (default: the custom proxy CA of this VM)
+#   IT_FORGEJO_BINARY  Forgejo binary (forgejo-<version>-linux-amd64) for IT_TICKETS=1: copied to
+#                 claude_tickets_forgejo_binary_src of tests/integration_tickets.yml (the build VM
+#                 cannot download it)
 set -euo pipefail
 
 RELEASE=${1:?usage: $0 <Ubuntu release, e.g. 24.04> [make args...]}
@@ -172,6 +175,10 @@ else
     | grep -zv '^group_vars/' \
     | tar -C "$SRC" --null -T - -cf - \
     | incus exec "$VM" -- tar -C /root/src -xf -
+fi
+
+if [ -n "${IT_FORGEJO_BINARY:-}" ]; then
+  incus file push -q -p --mode 0755 "$IT_FORGEJO_BINARY" "$VM/var/tmp/ansible-test/forgejo-linux-amd64"
 fi
 
 # Ubuntu 26.04: sudo is sudo-rs, which ignores -E; the classic sudo is sudo.ws
