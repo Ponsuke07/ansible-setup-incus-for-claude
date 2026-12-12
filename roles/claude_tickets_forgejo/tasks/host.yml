@@ -25,7 +25,7 @@
       - claude_tickets_forgejo_admin != claude_tickets_bot
       - claude_tickets_forgejo_owners | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]*$') | list | length
         == claude_tickets_forgejo_owners | length
-      - claude_tickets_bot_token_owner is match('^[a-z_][a-z0-9_-]*$')
+      - claude_tickets_forgejo_bot_token_owner is match('^[a-z_][a-z0-9_-]*$')
       - claude_tickets_forgejo_root_url is match('^https?://[^\s]+$')
       - claude_tickets_forgejo_state_dir is match('^/[A-Za-z0-9._/-]+$')
     fail_msg: >-
@@ -539,7 +539,7 @@
       install -d -m 0755 \"$(dirname "$DEST")\"
       umask 077
       cat > \"$DEST.tmp\"
-      chown {{ claude_tickets_bot_token_owner }}: \"$DEST.tmp\"
+      chown {{ claude_tickets_forgejo_bot_token_owner }}: \"$DEST.tmp\"
       mv \"$DEST.tmp\" \"$DEST\""
   args:
     executable: /bin/bash
