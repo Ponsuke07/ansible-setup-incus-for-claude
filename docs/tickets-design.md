@@ -2,7 +2,27 @@
 
 The Japanese version is `tickets-design.ja.md`.
 
-Status: decided (2026-12-11). Next: split the implementation into tickets.
+Status: implemented (2026-12, all six steps of "Splitting the work"). The setup and the variables
+are in [tickets.md](tickets.md), a walkthrough in [tutorial-tickets.md](tutorial-tickets.md). This
+document stays as the record of the design; where the implementation differs:
+
+- **No admin token at all.** The initial setup uses the `forgejo` CLI in the container or on the
+  server and the API with the administrator's password; the bot token is made with
+  `forgejo admin user generate-access-token`. There is no admin token to delete (step 3 of "Initial
+  setup").
+- **`external`**: the playbook does not create the org, the bot or the labels; you run `tix.py setup`
+  once on the host with an owner's token (it is not handed to the playbook).
+- **`server`**: the binary and the secrets (`app.ini` secrets, the administrator's password) stay
+  on the host in `<state dir>/forgejo`, as with `host`; the server gets the binary and the rendered `app.ini`.
+  With an upstream proxy, tinyproxy connects to the server directly (an `upstream none` entry), and
+  the playbook calls the API without a proxy.
+- **`tix-op` is for the interactive session only**: the runner refuses its requests from ticket
+  sessions, which report with `tix-note`.
+- **Labels**: Forgejo ignores `is_archived` when a label is created, so the setup sets it with a
+  second request (PATCH).
+- **Moving an existing Forgejo with `forgejo dump`** (point 2 of "Moving from the current setup")
+  is not done by the playbook: the dump holds the administrator and the bot, which would no longer
+  match the secrets the playbook keeps. Keep the old Forgejo with `external`, or start fresh.
 
 ## Goal
 

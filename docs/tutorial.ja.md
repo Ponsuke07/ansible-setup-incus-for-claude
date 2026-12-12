@@ -2,7 +2,8 @@
 
 このチュートリアルでは、サンドボックスでのよくある作業を、最初のセッションから、実機の USB
 デバイスを使ったドライバのテストまで順に説明します。変数と操作の一覧は [README](../README.md) に、
-構成の理由は [three-tier-design.ja.md](three-tier-design.ja.md) にあります。
+構成の理由は [three-tier-design.ja.md](three-tier-design.ja.md) にあります。Forgejo のチケットで作業を頼む
+機能（任意、既定では無効）は、別のチュートリアル [tutorial-tickets.ja.md](tutorial-tickets.ja.md) にあります。
 
 [English](tutorial.md)
 

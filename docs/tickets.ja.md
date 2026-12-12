@@ -217,3 +217,20 @@ claude-tickets のチェックアウトからランナーを動かしていた�
 6. ラベル `interactive` を作るため、`tix.py setup` (上記) をもう一度実行します。
 7. claude-tickets の `host/mirror-to-forgejo.sh` でホストのリポジトリをミラーしていたら、
    `claude_tickets_mirror_enabled` を有効にするときにそのタイマー (または cron) を止めます (1 つのリポジトリを 2 か所からミラーしない)。
+
+ここまでの手順は、今の Forgejo を `claude_tickets_forgejo_mode: external` で使い続けます。いちばん簡単な方法です。
+playbook に Forgejo を動かさせる (`host` か `server`) 場合:
+
+- playbook は新しい空の Forgejo を作ります。古い Forgejo の issue、コメント、ラベルは取り込みません。先に古い
+  Forgejo の開いているチケットを片付けるか、残るものを手で新しい Forgejo に写し、ミラーを新しい URL に向けます。
+  ボットのトークンは playbook が作るので、`claude_tickets_bot_token_file` は設定しません (手順 1 のトークンの
+  コピーは `external` のときだけ)。
+- `forgejo dump` でデータを新しい Forgejo に移すことは、playbook では扱いません。dump には管理者とボットも
+  入っていて、playbook が `<state dir>/forgejo` と work-vm に持っているパスワードやトークンと合わなくなります。
+- 古い Forgejo からミラーや clone をしていたホスト以外のマシンは、新しい URL に変えます (`host` はホストと
+  work-vm からしか届きません。`server` は `claude_tickets_forgejo_url`)。
+- 手順 4 の状態のコピーは古い Forgejo の issue 番号を指すので、新しい Forgejo に移るときは省き、状態なしで
+  始めます。
+
+移行のあとは claude-tickets のリポジトリは要りません。ランナー、`tix-op`、ミラーのスクリプトはこの playbook
+(ロール `claude_tickets` と `claude_tickets_mirror`) に入り、claude-tickets はこれ以上変えません。

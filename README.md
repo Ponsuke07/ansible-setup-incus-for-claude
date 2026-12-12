@@ -14,7 +14,8 @@ It combines a VM boundary, a domain allowlist on the host, read-only agent confi
 | --- | --- |
 | This README | Setup, operations, variables and security model (reference) |
 | [docs/tutorial.md](docs/tutorial.md) ([日本語](docs/tutorial.ja.md)) | After the setup: a walkthrough of the usual work (builds, build containers and VMs, test-vm, hostdiag) |
-| [docs/tickets.md](docs/tickets.md) ([日本語](docs/tickets.ja.md)) | Optional: hand out work as Forgejo issues, worked on by a ticket runner in work-vm (role `claude_tickets`) |
+| [docs/tutorial-tickets.md](docs/tutorial-tickets.md) ([日本語](docs/tutorial-tickets.ja.md)) | Optional, off by default: a walkthrough of handing out work as tickets, with Forgejo in a container |
+| [docs/tickets.md](docs/tickets.md) ([日本語](docs/tickets.ja.md)) | Optional: hand out work as Forgejo issues, worked on by a ticket runner in work-vm (role `claude_tickets`); setup and variables |
 | [docs/three-tier-design.md](docs/three-tier-design.md) ([日本語](docs/three-tier-design.ja.md)) | To understand why the sandbox is built this way, and how it compares with other tools |
 | [CHANGELOG.md](CHANGELOG.md) | Before an upgrade: what changed in each version and how to upgrade; how to release |
 | [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) | Only if your host still runs an environment created with commit `8655355` or older (claude-dev / build-vm layout). Most users can skip it |
@@ -204,13 +205,86 @@ The rules for Claude are in `/etc/claude-code/CLAUDE.md` (template `roles/claude
 
 Set `claude_incus_sandbox_skills_src` to a host directory with reviewed skills (one directory per skill with a `SKILL.md`). It is mounted read-only at `~/.claude/skills`. It must be outside `claude_incus_sandbox_project_src` (work-vm can write there); the playbook stops otherwise.
 
-### Tickets (optional)
+## Tickets (optional)
 
-A ticket runner in work-vm starts a Claude Code session for each issue you set to `status/ready` on a Forgejo server. With `claude_tickets_forgejo_mode: external` it uses an existing Forgejo (the bot token comes from a file on the host, `claude_tickets_bot_token_file`; the Forgejo host is added to the allowlist). With `host` the playbook builds Forgejo in an Incus container of the environment, reached by work-vm through a Network ACL, and makes the bot and its token. Either way it installs the runner and adds a tickets section to CLAUDE.md. It is off by default. See [docs/tickets.md](docs/tickets.md).
+You can hand out work to Claude Code as issues ("tickets") on a [Forgejo](https://forgejo.org/)
+server. A ticket runner in work-vm (`tix`, a user service of `dev`) starts a Claude Code session
+for each ticket you set to `status/ready`. The session works on the branch `t/<n>` in a worktree
+next to the project (`/workspace/<project>-t<n>`), reports on the ticket, and sets its status. You
+review and merge on the host, as with the interactive session. It is off by default. Setup and all
+variables: [docs/tickets.md](docs/tickets.md) ([日本語](docs/tickets.ja.md)); a walkthrough with
+`host`: [docs/tutorial-tickets.md](docs/tutorial-tickets.md) ([日本語](docs/tutorial-tickets.ja.md)); the design:
+[docs/tickets-design.md](docs/tickets-design.md).
 
-### Mirror to Forgejo (optional)
+**Turn it on** with `claude_tickets_forgejo_mode` and the list of projects:
 
-The ticket runner works on copies of the repositories on Forgejo; work-vm cannot push. With `claude_tickets_mirror_enabled: true`, the role `claude_tickets_mirror` mirrors the repositories of the host workspace to Forgejo with a systemd timer (every 5 minutes), as the user who owns the workspace. It is off by default. See "Mirror to Forgejo" in [docs/tickets.md](docs/tickets.md#mirror-to-forgejo).
+```yaml
+claude_tickets_forgejo_mode: host        # none (default), external, host or server
+claude_tickets_projects:
+  - {name: myproject, path: /workspace/myproject, base: main}
+claude_tickets_commit_author: "Your Name <you@example.com>"
+```
+
+| Mode | Forgejo | work-vm reaches it | Bot token |
+| --- | --- | --- | --- |
+| `external` | one that already runs, at `claude_tickets_forgejo_url` | through tinyproxy (its host is added to the allowlist) | a file on the host, `claude_tickets_bot_token_file` |
+| `host` | built by the playbook in an Incus container of the environment (`claude_tickets_forgejo_version` / `_sha256`) | its own bridge and Network ACL (only work-vm, tcp 3000), not through tinyproxy | made by the playbook |
+| `server` | installed by the playbook over SSH on the host of the inventory group `claude_tickets_forgejo` (Debian / Ubuntu) | through tinyproxy (its host is added to the allowlist) | made by the playbook |
+
+- **Token**: the bot's token is in `/etc/claude-tix/bot-token` in work-vm (owner `dev`, `0600`); the
+  managed settings deny Claude reading it, and the runner is the only one that talks to Forgejo.
+  The bot can comment and set labels, and read code; it cannot push.
+- **Mirror**: the sessions work on clones from Forgejo, so the host's repositories must be there.
+  `claude_tickets_mirror_enabled: true` installs a systemd timer on the host that mirrors them
+  every 5 minutes with a token of your own Forgejo account (`<state dir>/forgejo-mirror/token`).
+- **Labels** (created by the playbook, or by `tix.py setup` for `external`):
+
+  | Label | Set by | Meaning |
+  | --- | --- | --- |
+  | `status/ready` | you | the runner may start it |
+  | `status/in-progress`, `status/blocked`, `status/review`, `status/failed` | Claude | working; waiting for your answer; done, to be reviewed; ended with an error |
+  | `status/proposed` | Claude | a ticket Claude wrote (e.g. split off); you set `ready` if you agree |
+  | `status/done` | you | reviewed and merged |
+  | `heavy` | you | big builds or VMs: fewer at a time |
+  | `model/opus`, `model/sonnet` | you | the model of the session |
+  | `interactive` | you / Claude | the runner does not start it: it needs the interactive session |
+
+- **`interactive` and tix-op**: ticket sessions run in the sandbox in auto mode and cannot use
+  `/build`, Incus, `ssh testctl` / test-vm or real hardware. A session that needs them sets
+  `interactive` and `status/blocked`. You take such a ticket over in the interactive session ("take
+  over ticket 12 of myproject"): there Claude uses `/opt/claude-tix/tix/tix-op` to list, read,
+  create and comment on tickets and to set their status, through the runner (the interactive
+  session has no token either). Ticket sessions report with `tix-note` only.
+- **Issue template**: the playbook installs none. An example for
+  `.forgejo/issue_template/ticket.md` in a project repository:
+
+  ```markdown
+  ---
+  name: "Ticket"
+  about: "Hand out work to Claude Code"
+  title: ""
+  labels: []
+  ---
+
+  Goal: <!-- what for (one or two sentences) -->
+
+  Done when: <!-- something that can be checked, e.g. `make test` passes -->
+
+  May change / must not change:
+
+  Depends on: <!-- e.g. after #12; "none" if nothing -->
+
+  External access: <!-- a domain that is not in the allowlist: decide before setting ready; "none" if nothing -->
+
+  <!--
+  - To start from the branch of another ticket, write this line in the body: tix-base: t/<number>
+  - Set `heavy` for VMs or big builds, `model/opus` for investigations and design.
+  - Set `status/ready` when it may run.
+  -->
+  ```
+
+- **Moving from claude-tickets** (the runner from a checkout, started by hand): see
+  [docs/tickets.md](docs/tickets.md#moving-from-claude-tickets).
 
 ## Operations
 

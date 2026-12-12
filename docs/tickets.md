@@ -255,3 +255,22 @@ If you ran the runner from a checkout of claude-tickets (`vm/install-runner.sh`,
 6. Run `tix.py setup` once more (see above) to create the label `interactive`.
 7. If you mirror the host repositories with `host/mirror-to-forgejo.sh` of claude-tickets, stop its timer
    (or cron entry) when you enable `claude_tickets_mirror_enabled`, so that one mirror pushes each repository.
+
+The steps above keep the Forgejo you have, with `claude_tickets_forgejo_mode: external`; that is
+the simplest way. To let the playbook run Forgejo instead (`host` or `server`):
+
+- The playbook builds a new, empty Forgejo: it does not import the issues, comments and labels
+  of the old one. Close or finish the open tickets on the old Forgejo first, or copy the ones
+  still open by hand to the new one, and point the mirror at the new URL. The bot token comes
+  from the playbook then: leave `claude_tickets_bot_token_file` unset (step 1 copies it only for
+  `external`).
+- Copying the data with `forgejo dump` into the new Forgejo is not supported by the playbook: the
+  dump also holds the administrator and the bot, whose passwords and token the playbook keeps in
+  `<state dir>/forgejo` and work-vm, so they would no longer match.
+- Machines other than the host that mirrored or cloned from the old Forgejo need the new URL
+  (`host`: only the host and work-vm reach it; `server`: `claude_tickets_forgejo_url`).
+- The state copy of step 4 refers to issue numbers of the old Forgejo: skip it, and start
+  without state, when you move to a new Forgejo.
+
+The claude-tickets repository is not needed afterwards: its runner, `tix-op` and mirror script are
+in this playbook (roles `claude_tickets` and `claude_tickets_mirror`), and it gets no more changes.

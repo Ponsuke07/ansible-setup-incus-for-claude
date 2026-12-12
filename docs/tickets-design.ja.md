@@ -2,7 +2,24 @@
 
 英語版は `tickets-design.md` です。
 
-状態: 決定 (2026-12-11)。次は実装をチケットに分ける。
+状態: 実装済み (2026-12、「実装の分け方」の 6 つすべて)。設定と変数は [tickets.ja.md](tickets.ja.md)、
+手順を追った説明は [tutorial-tickets.ja.md](tutorial-tickets.ja.md) にあります。この文書は設計の記録として
+残します。実装が設計と違うところ:
+
+- **管理者のトークンは一切作らない。** 初期設定はコンテナやサーバの `forgejo` CLI と、管理者のパスワードでの
+  API で行い、ボットのトークンは `forgejo admin user generate-access-token` で作る。消す管理者トークンはない
+  (「初期設定」の 3)。
+- **`external`**: playbook は organization、ボット、ラベルを作らない。オーナーのトークンでホストから
+  `tix.py setup` を一度実行する (トークンは playbook に渡さない)。
+- **`server`**: バイナリと秘密情報 (`app.ini` の秘密情報、管理者のパスワード) は `host` と同じくホストの
+  `<state dir>/forgejo` に置き、サーバにはバイナリと生成した `app.ini` を置く。上流のプロキシがあるときは、tinyproxy は
+  サーバに直接つなぎ (`upstream none`)、playbook は API をプロキシなしで呼ぶ。
+- **`tix-op` は対話セッション専用**: ランナーはチケットのセッションからの依頼を断る。チケットのセッションは
+  `tix-note` で報告する。
+- **ラベル**: Forgejo はラベルを作るときの `is_archived` を無視するので、2 回目の要求 (PATCH) で設定する。
+- **`forgejo dump` での既存の Forgejo の移動** (「今の環境からの移行」の 2) は playbook ではしない。dump には
+  管理者とボットが入っていて、playbook が持つ秘密情報と合わなくなる。古い Forgejo を `external` で使い続けるか、
+  新しく始める。
 
 ## 目的
 
