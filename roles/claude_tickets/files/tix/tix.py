@@ -218,6 +218,10 @@ class Runner:
         self.board_body = None
         # requests of the interactive Claude Code session (tix-op), which has no token
         self.ops_dir = rel(cfg, rc.get("ops_dir", "ops"))
+        # made now, before an interactive session starts: its sandbox can grant writing only to
+        # a directory that exists when it starts
+        for d in ("in", "out"):
+            (self.ops_dir / d).mkdir(parents=True, exist_ok=True)
         self.bot = self.fj.call("GET", "/user")["login"]
         labels = self.fj.call("GET", f"/orgs/{self.org}/labels", limit=100)
         self.label_id = {l["name"]: l["id"] for l in labels}
