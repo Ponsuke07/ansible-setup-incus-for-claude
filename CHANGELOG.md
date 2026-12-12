@@ -37,7 +37,7 @@ in `claude-home`, the secrets of Forgejo in `forgejo`).
    test a fresh install.
 4. Tag the commit that passed both, on the host: `git tag -a v0.x.y -m "..."`, and push it.
 
-## Unreleased
+## v0.2.0 (2026-12-12)
 
 Upgrade: **in place**. If you ran the ticket runner of claude-tickets by hand, see "Moving from
 claude-tickets" in [docs/tickets.md](docs/tickets.md#moving-from-claude-tickets) first: the
