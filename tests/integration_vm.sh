@@ -26,6 +26,10 @@
 #                 the base: run a full test (with IT_VM_SAVE_BASE=1) after changing them, and
 #                 before merging.
 #   IT_VM_BASE    name of the base VM (default: build-ansible-it-base-<release without dots>)
+#   IT_VM_SRC_REF  test this git ref (e.g. v0.1.0) instead of the working tree: its files are
+#                 taken with git archive. With IT_VM_SAVE_BASE=1, this makes a base of a
+#                 released version, and a run with IT_VM_FROM_BASE=1 from it tests the upgrade
+#                 from that version (make integration-upgrade-vm does both).
 #   IT_UPSTREAM_PROXY  proxy for the VM (default: https_proxy / HTTPS_PROXY of this VM)
 #   IT_CUSTOM_CA  CA certificate to install in the VM (default: the custom proxy CA of this VM)
 set -euo pipefail
@@ -53,6 +57,11 @@ SAVE_BASE=${IT_VM_SAVE_BASE:-0}
 FROM_BASE=${IT_VM_FROM_BASE:-0}
 # What the base VM was made from (written when it is saved, shown when it is used)
 BASE_INFO=/etc/claude-sandbox-integration-base
+SRC_REF=${IT_VM_SRC_REF:-}
+if [ -n "$SRC_REF" ] && ! git -C "$SRC" rev-parse -q --verify "$SRC_REF^{commit}" >/dev/null; then
+  echo "ERROR: IT_VM_SRC_REF=$SRC_REF is not a commit in $SRC" >&2
+  exit 1
+fi
 
 if [ "$SAVE_BASE" = 1 ] && [ "$FROM_BASE" = 1 ]; then
   echo "ERROR: IT_VM_SAVE_BASE=1 needs a new VM: do not combine it with IT_VM_FROM_BASE=1." >&2
@@ -89,11 +98,20 @@ cleanup() {
   echo "=== Integration test in $VM: $([ $rc -eq 0 ] && echo passed || echo "FAILED (exit $rc)"); logs in $LOG_DIR ==="
   exit $rc
 }
+# What is tested: a ref (IT_VM_SRC_REF) or the working tree
+sources_desc() {
+  if [ -n "$SRC_REF" ]; then
+    echo "$(git -C "$SRC" describe --always "$SRC_REF") (ref $SRC_REF)"
+  else
+    echo "$(git -C "$SRC" describe --always --dirty 2>/dev/null) ($(git -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null))"
+  fi
+}
+
 # Keep the VM of a passed run as the base VM (stopped), replacing the previous one
 save_base() {
   echo "=== Save $VM as the base VM $BASE ($(date +%T)) ==="
   printf 'made: %s\nrelease: %s\nsources: %s\nmake args: %s\n' "$(date -u +%FT%TZ)" "$RELEASE" \
-    "$(git -C "$SRC" describe --always --dirty 2>/dev/null) ($(git -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null))" \
+    "$(sources_desc)" \
     "$MAKE_ARGS" | incus file push -q - "$VM$BASE_INFO"
   # The environment inside shuts down its VMs (work-vm) with it; they start again with it
   incus stop "$VM" --timeout 300 || incus stop "$VM" --force
@@ -144,12 +162,17 @@ else
   incus exec "$VM" -- touch "$MARKER"
 fi
 
-echo "=== Copy the sources to $VM ==="
+echo "=== Copy the sources ($(sources_desc)) to $VM ==="
 incus exec "$VM" -- mkdir -p /root/src
-git -C "$SRC" ls-files -z --cached --others --exclude-standard \
-  | grep -zv '^group_vars/' \
-  | tar -C "$SRC" --null -T - -cf - \
-  | incus exec "$VM" -- tar -C /root/src -xf -
+if [ -n "$SRC_REF" ]; then
+  git -C "$SRC" archive --format=tar "$SRC_REF" \
+    | incus exec "$VM" -- tar -C /root/src -xf - --exclude='group_vars/*'
+else
+  git -C "$SRC" ls-files -z --cached --others --exclude-standard \
+    | grep -zv '^group_vars/' \
+    | tar -C "$SRC" --null -T - -cf - \
+    | incus exec "$VM" -- tar -C /root/src -xf -
+fi
 
 # Ubuntu 26.04: sudo is sudo-rs, which ignores -E; the classic sudo is sudo.ws
 SUDO_ARG=()

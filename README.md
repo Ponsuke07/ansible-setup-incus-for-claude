@@ -16,6 +16,7 @@ It combines a VM boundary, a domain allowlist on the host, read-only agent confi
 | [docs/tutorial.md](docs/tutorial.md) ([日本語](docs/tutorial.ja.md)) | After the setup: a walkthrough of the usual work (builds, build containers and VMs, test-vm, hostdiag) |
 | [docs/tickets.md](docs/tickets.md) ([日本語](docs/tickets.ja.md)) | Optional: hand out work as Forgejo issues, worked on by a ticket runner in work-vm (role `claude_tickets`) |
 | [docs/three-tier-design.md](docs/three-tier-design.md) ([日本語](docs/three-tier-design.ja.md)) | To understand why the sandbox is built this way, and how it compares with other tools |
+| [CHANGELOG.md](CHANGELOG.md) | Before an upgrade: what changed in each version and how to upgrade; how to release |
 | [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) | Only if your host still runs an environment created with commit `8655355` or older (claude-dev / build-vm layout). Most users can skip it |
 
 ## Architecture
@@ -221,6 +222,7 @@ The ticket runner works on copies of the repositories on Forgejo; work-vm cannot
 | Update Claude Code | `ansible-playbook -i inventory.yml site.yml -K -e claude_incus_sandbox_claude_code_update=true` |
 | Look at test-vm from the host | `incus --project claude-sandbox list`, `sudo env SSH_ORIGINAL_COMMAND=status /usr/local/sbin/claude-testctl claude-sandbox` |
 | Rebuild test-vm from scratch | `incus --project claude-sandbox delete --force test-vm`, then run the playbook |
+| Upgrade to a new version (read [CHANGELOG.md](CHANGELOG.md) first) | check out the version, then run the playbook |
 | Delete the whole environment (the source code and Claude's state are kept) | `ansible-playbook -i inventory.yml site.yml --tags teardown -e claude_incus_sandbox_state=absent -K` |
 | Move an environment created with commit `8655355` or older (claude-dev / build-vm layout) to this one; not needed for environments set up later | [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) |
 
@@ -291,6 +293,7 @@ Run in work-vm:
 | `make lint` | `yamllint`, `ansible-lint`, and the template syntax check (`make templates`) |
 | `make syntax` | `ansible-playbook --syntax-check` |
 | `make integration-vm` | Run the integration test in disposable build VMs, one per Ubuntu release in `IT_VM_RELEASES` (default `24.04 26.04`; `make -j2` runs them side by side): `tests/integration_vm.sh` creates the VM in your Incus project, sets the proxy in it, copies the sources (without `group_vars/`), runs `make integration` in it, copies the logs to `/var/tmp/ansible-test/vm-logs/<VM>` and deletes the VM (`IT_VM_KEEP=1` keeps it). No sudo in work-vm. `IT_ENVS=2` is passed on |
+| `make integration-upgrade-vm` | Test the upgrade from the latest tag (`IT_UPGRADE_FROM`) to the working tree, per release: a full run of the old version kept as a base VM, then the integration test of the working tree on a copy of it. Run it before tagging (see [CHANGELOG.md](CHANGELOG.md#releasing)) |
 | `make integration` | Inside the build VM only (run by `make integration-vm`). With Molecule (`molecule/`): prepare the VM (Incus, storage pool), build one environment (`tests/integration_vars.yml`) with the playbook (converge), run it again and check that nothing changed (idempotence), then check the isolation (verify, `tests/check_sandbox.sh`: egress, read-only Claude configuration, build containers, test-vm through testctl incl. USB allowlist, deadline and automatic stop, hostdiag, dedicated sshd). `IT_ENVS=2` adds a second environment (scenario `env2`) |
 | `make integration-teardown` | Inside the build VM (`IT_VM_KEEP=1`): tear down the environments created by the integration test |
 | `make clean` | Delete the work directory `/var/tmp/ansible-test` |

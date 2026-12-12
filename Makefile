@@ -105,7 +105,7 @@ ROOT  = $(SUDO) -E env "PATH=$(PATH)" "HOME=/root" "ANSIBLE_HOME=$(WORK_DIR)/ans
 	"XDG_CACHE_HOME=$(WORK_DIR)/cache-root"
 
 .PHONY: help build deps sync lint yamllint ansible-lint templates syntax \
-        integration integration-vm integration-status integration-teardown \
+        integration integration-vm integration-upgrade-vm integration-status integration-teardown \
         ensure-work-vm ensure-integration-vm clean
 
 help:
@@ -117,6 +117,7 @@ help:
 	@echo "  syntax                ansible-playbook --syntax-check"
 	@echo "  test-tix              offline tests of the ticket runner (tests/tix/)"
 	@echo "  integration-vm        run the integration test in a disposable build VM per release ($(IT_VM_RELEASES))"
+	@echo "  integration-upgrade-vm  test the upgrade from the latest tag (IT_UPGRADE_FROM) to the working tree"
 	@echo "  integration           (in that build VM) build one environment (IT_ENVS=2: two), check idempotency and isolation"
 	@echo "  integration-status    show the state of the integration test environment (for debugging)"
 	@echo "  integration-teardown  delete the integration test environment"
@@ -220,6 +221,26 @@ integration-vm: $(addprefix integration-vm-,$(IT_VM_RELEASES))
 
 integration-vm-%: ensure-work-vm
 	tests/integration_vm.sh $* IT_ENVS=$(IT_ENVS)
+
+# The upgrade from a released version (default: the latest tag) to the working tree, per
+# release: a full run of IT_UPGRADE_FROM kept as a base VM, then a run of the working tree
+# from a copy of it. Run it before tagging a release (see CHANGELOG.md). The base VM is
+# deleted afterwards. Extra make arguments for both runs: IT_UPGRADE_ARGS.
+IT_UPGRADE_FROM ?= $(shell git describe --tags --abbrev=0 2>/dev/null)
+IT_UPGRADE_ARGS ?=
+integration-upgrade-vm: $(addprefix integration-upgrade-vm-,$(IT_VM_RELEASES))
+
+integration-upgrade-vm-%: ensure-work-vm
+	@[ -n "$(IT_UPGRADE_FROM)" ] || { echo "ERROR: no tag to upgrade from; set IT_UPGRADE_FROM" >&2; exit 1; }
+	@echo "=== Upgrade test on $*: $(IT_UPGRADE_FROM) -> working tree ==="
+	IT_VM_NAME=build-ansible-it-upg-$(subst .,,$*) IT_VM_BASE=build-ansible-it-upgbase-$(subst .,,$*) \
+	  IT_VM_SAVE_BASE=1 IT_VM_SRC_REF=$(IT_UPGRADE_FROM) \
+	  IT_VM_LOG_DIR=/var/tmp/ansible-test/vm-logs/upgrade-$*-from \
+	  tests/integration_vm.sh $* $(IT_UPGRADE_ARGS)
+	IT_VM_NAME=build-ansible-it-upg-$(subst .,,$*) IT_VM_BASE=build-ansible-it-upgbase-$(subst .,,$*) \
+	  IT_VM_FROM_BASE=1 IT_VM_LOG_DIR=/var/tmp/ansible-test/vm-logs/upgrade-$*-to \
+	  tests/integration_vm.sh $* $(IT_UPGRADE_ARGS); \
+	  rc=$$?; incus delete --force build-ansible-it-upgbase-$(subst .,,$*); exit $$rc
 
 # Build environment 1 and verify that the second run is idempotent.
 # With IT_ENVS=2, also build environment 2 on the same host and verify that each run is
