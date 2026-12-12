@@ -6,8 +6,8 @@
 # below. The version and the sha256 must be those of that file.
 
 claude_tickets_forgejo_mode: "host"
-claude_tickets_forgejo_version: ""
-claude_tickets_forgejo_sha256: ""
+claude_tickets_forgejo_version: "17.0.3"
+claude_tickets_forgejo_sha256: "f9188d197d6ec5100165100a12ba71612e86f3dba772ad99eebc897c439fe79a"
 claude_tickets_forgejo_binary_src: "/var/tmp/ansible-test/forgejo-linux-amd64"
 
 claude_tickets_forgejo_bridge: "incusbr-it-tix"
