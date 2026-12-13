@@ -3,17 +3,17 @@
 Versions follow [Semantic Versioning](https://semver.org/) for `0.x`: the variables are the
 interface of the playbook. A change of the name or default of a variable, or of the layout of the
 environment, raises the minor version (`0.1.0` → `0.2.0`); a fix that changes no variable raises
-the patch version. `1.0.0` comes when the variables are kept compatible.
+the patch version. From `1.0.0` on, the variables will stay compatible.
 
 ## Upgrading
 
-Each version says how to upgrade from the version before it:
+Each version entry states how to upgrade from the previous version:
 
 - **In place**: check out the new version and run the playbook again
   (`ansible-playbook -i inventory.yml site.yml -K`). This is the normal case.
 - **Manual steps**: do the listed steps, then run the playbook.
 - **Teardown**: tear the environment down and build it again (this deletes `/build`; see
-  "Warning: changes to the host" in the README). Only when a version says so.
+  "Warning: changes to the host" in the README). Needed only when a version says so.
 
 Read the entries of all versions between yours and the new one. Before an upgrade, keep a copy of
 the state directory (`/var/lib/claude-incus-sandbox/<Incus project>/`: Claude's login and memory
@@ -21,7 +21,7 @@ in `claude-home`, the secrets of Forgejo in `forgejo`).
 
 ## Releasing
 
-1. Write the entry of the version below (what changed, and how to upgrade).
+1. Write the entry for the version below (what changed, and how to upgrade).
 2. Test the upgrade from the latest tag, on every release of `IT_VM_RELEASES`, in work-vm:
 
    ```bash

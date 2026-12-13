@@ -1,18 +1,18 @@
 # ansible-setup-incus-for-claude
 
-An Ansible playbook that builds a sandbox for Claude Code on an Incus host, for development work that includes Linux kernel and driver bugs:
+An Ansible playbook that builds a sandbox for Claude Code on an Incus host, for development work that includes fixing Linux kernel and driver bugs:
 
 - **work-vm** (VM): Claude Code runs here as `dev`, with `sudo` (each use approved by the user) and Incus for per-OS build containers. Its only outbound traffic goes to allowed domains through tinyproxy on the host.
 - **test-vm** (VM): a disposable VM for kernel and driver tests, normally stopped. It has no outbound traffic at all; work-vm reaches it over SSH, and the host controls it (`ssh testctl`), including passing allowed USB devices and stopping it at a deadline.
 - **hostdiag**: read-only diagnostics of the host (`ssh hostdiag`), e.g. kernel log, PCI, USB, sound.
 
-It combines a VM boundary, a domain allowlist on the host, read-only agent configuration and a disposable test VM with real devices. General-purpose agent sandboxes cover the first parts but not kernel and driver work; kernel test tools cover the last part but do not confine an agent. See [Comparison with other approaches](#comparison-with-other-approaches) below, and the design and its reasons in [docs/three-tier-design.md](docs/three-tier-design.md) ([日本語](docs/three-tier-design.ja.md)).
+It combines a VM boundary, a domain allowlist on the host, read-only agent configuration and a disposable test VM with real devices. General-purpose agent sandboxes cover the first three but not kernel and driver work; kernel test tools cover the last one but do not confine an agent. See [Comparison with other approaches](#comparison-with-other-approaches) below, and the design and its reasons in [docs/three-tier-design.md](docs/three-tier-design.md) ([日本語](docs/three-tier-design.ja.md)).
 
 ## Documentation
 
-| Read it | When |
+| Document | When to read it |
 | --- | --- |
-| This README | Setup, operations, variables and security model (reference) |
+| This README | Reference: setup, operations, variables and the security model |
 | [docs/tutorial.md](docs/tutorial.md) ([日本語](docs/tutorial.ja.md)) | After the setup: a walkthrough of the usual work (builds, build containers and VMs, test-vm, hostdiag) |
 | [docs/tutorial-tickets.md](docs/tutorial-tickets.md) ([日本語](docs/tutorial-tickets.ja.md)) | Optional, off by default: a walkthrough of handing out work as tickets, with Forgejo in a container |
 | [docs/tickets.md](docs/tickets.md) ([日本語](docs/tickets.ja.md)) | Optional: hand out work as Forgejo issues, worked on by a ticket runner in work-vm (role `claude_tickets`); setup and variables |
@@ -52,7 +52,7 @@ Host
 | --- | --- | --- | --- | --- |
 | Claude Code's built-in sandbox (bubblewrap on Linux, Seatbelt on macOS) | Each command in a process sandbox on the user's machine | Domain allowlist through a local proxy | No (same kernel, no root) | Used **inside** work-vm as an extra layer; the VM adds root with approval, Incus, and a boundary that does not depend on the agent's own settings |
 | Dev containers (e.g. the Claude Code reference `.devcontainer`, VS Code Dev Containers) | A container on Docker | iptables / ipset rules for the addresses that the allowed names resolve to when the container starts | No (shares the host kernel; nested containers need privileges) | A VM instead of a container; filtering by name on the host (no DNS for the agent, CDNs whose addresses change still work) |
-| Hardened runtimes (gVisor, Kata Containers) | A container with a user-space kernel or a lightweight VM | Not part of the runtime | No | Similar boundary, but egress policy, read-only configuration, test VM control and host diagnostics are what this playbook adds |
+| Hardened runtimes (gVisor, Kata Containers) | A container with a user-space kernel or a lightweight VM | Not part of the runtime | No | Similar boundary; this playbook adds the egress policy, read-only configuration, test VM control and host diagnostics |
 | Hosted agent sandboxes (e.g. E2B on Firecracker microVMs) | A microVM of a cloud service | Set by the service | No local hardware | Runs on your own host: sources stay local and USB devices can be passed to test-vm |
 | Kernel test tools (virtme-ng, kdevops, KernelCI / LAVA) | Not an agent sandbox | Not covered | Yes: boot a kernel in QEMU, VM fleets for test suites, real boards | Complementary: test-vm is a place to run them; this playbook confines the agent that drives them |
 | Plain VMs (libvirt / virt-manager, Vagrant, Multipass, Lima) | A VM | Up to you | Possible | This playbook is that VM plus the glue: allowlist proxy, Network ACLs, read-only Claude configuration, snapshots, testctl / hostdiag |
@@ -67,7 +67,7 @@ The playbook does not set up the following. Prepare them on the host before runn
 - Incus installed and initialized (`incus admin init`)
 - The user running the playbook is in the `incus-admin` group and can use `sudo`
 - The storage pool set in `claude_incus_sandbox_storage_pool` exists
-- KVM is available; nested virtualization (`kvm_intel` / `kvm_amd` `nested=1`) for VMs inside work-vm (builds that do not work in a container) and for this repository's integration test
+- KVM is available; nested virtualization (`kvm_intel` / `kvm_amd` `nested=1`) is needed for VMs inside work-vm (builds that do not work in a container) and for this repository's integration test
 - ansible-core 2.21.6 or later and the collections in `requirements.yml` (community.general 14.0.1, community.crypto 3.6.0, ansible.posix 2.2.2 or later). These are the versions the playbook is tested with; older versions are not supported, and the playbook stops at the start if it finds them. The packages of some distributions are too old (e.g. Ubuntu 24.04 ships ansible-core 2.16 and community.general 8.3.0, which fail to create VMs on Incus 7), so install them with pip and Ansible Galaxy:
 
 ```bash
@@ -84,7 +84,7 @@ For a freshly installed Ubuntu 24.04 (Desktop or Server), follow [Preparing a fr
 
 Run these steps as the user who will run the playbook (a regular user with `sudo`), in this order.
 
-1. **Corporate proxy** (skip without one). apt, pip and Ansible Galaxy need it; the playbook sets the Incus daemon's proxy itself (`claude_incus_sandbox_upstream_proxy`).
+1. **Corporate proxy** (skip this step if you have none). apt, pip and Ansible Galaxy need it; the playbook sets the Incus daemon's proxy itself (`claude_incus_sandbox_upstream_proxy`).
 
    ```bash
    PROXY=http://proxy.example.com:8080
@@ -101,9 +101,9 @@ Run these steps as the user who will run the playbook (a regular user with `sudo
    sudo apt install -y incus qemu-system-x86 ovmf virtiofsd git python3-venv
    ```
 
-   virtiofsd shares the host directories with work-vm (`/workspace`, `/etc/claude-code`, `~/.claude`) much faster than 9p, which Incus 6.0 uses without it.
+   virtiofsd shares the host directories with work-vm (`/workspace`, `/etc/claude-code`, `~/.claude`) much faster than 9p, which Incus 6.0 falls back to without it.
 
-   Ubuntu 24.04 ships Incus 6.0 LTS (universe); the integration test uses it.
+   Ubuntu 24.04 ships Incus 6.0 LTS in universe; the integration test uses this version.
 
 3. **Incus permissions**: add the user to `incus-admin`, then **log out and log in again** (on Desktop, end the session or reboot; `newgrp` affects only one shell).
 
@@ -193,7 +193,7 @@ Log in to Claude Code on the first start. The login and the memory live on the h
 
 ### What Claude can do in work-vm
 
-- Build directly (`make`, compilers, ...). Commands that need `sudo`, `ssh testctl extend`, and other commands that must run outside Claude Code's own sandbox (bubblewrap) need the user's approval each time. The managed settings allow `incus`, `scp`, `ssh test-vm`, `ssh testctl` and `ssh hostdiag` in advance: they run outside the sandbox without a prompt (they reach only Claude's own Incus project, test-vm and the fixed operations of the host). Only the managed permission rules apply (`allowManagedPermissionRulesOnly`), so "always allow" answers do not persist.
+- Run builds directly in work-vm (`make`, compilers, ...). Commands that need `sudo`, `ssh testctl extend`, and other commands that must run outside Claude Code's own sandbox (bubblewrap) need the user's approval each time. The managed settings allow `incus`, `scp`, `ssh test-vm`, `ssh testctl` and `ssh hostdiag` in advance: they run outside the sandbox without a prompt (they can only reach Claude's own Incus project, test-vm, and the fixed operations on the host). Only the managed permission rules apply (`allowManagedPermissionRulesOnly`), so "always allow" answers do not persist.
 - Create build containers for other OSes with Incus (`incus launch images:debian/12 build-deb12`). dev is in the `incus` group, not `incus-admin`: it gets its own restricted project and cannot create privileged containers or mount files of work-vm into them. Builds that an unprivileged container does not allow (e.g. Isar: `mknod`, binfmt) run in a VM (`incus launch ... --vm`; needs nested virtualization).
 - Test kernels and drivers in test-vm: `ssh testctl reset` (clean state, started), `ssh test-vm`, `scp`, `ssh testctl attach-usb <vid:pid>` (devices in `claude_incus_sandbox_test_usb_devices` only), `ssh testctl stop`. test-vm stops automatically `claude_incus_sandbox_test_default_hours` after `start` / `reset`; `ssh testctl extend <hours>` (approved by the user) moves the deadline, up to `claude_incus_sandbox_test_max_hours`.
 - Read host diagnostics: `ssh hostdiag <name> [arg]` (`ssh hostdiag` lists them).
@@ -212,27 +212,27 @@ server. A ticket runner in work-vm (`tix`, a user service of `dev`) starts a Cla
 for each ticket you set to `status/ready`. The session works on the branch `t/<n>` in a worktree
 next to the project (`/workspace/<project>-t<n>`), reports on the ticket, and sets its status. You
 review and merge on the host, as with the interactive session. It is off by default. Setup and all
-variables: [docs/tickets.md](docs/tickets.md) ([日本語](docs/tickets.ja.md)); a walkthrough with
-`host`: [docs/tutorial-tickets.md](docs/tutorial-tickets.md) ([日本語](docs/tutorial-tickets.ja.md)); the design:
+variables: [docs/tickets.md](docs/tickets.md) ([日本語](docs/tickets.ja.md)); a walkthrough of the
+`host` mode: [docs/tutorial-tickets.md](docs/tutorial-tickets.md) ([日本語](docs/tutorial-tickets.ja.md)); the design:
 [docs/tickets-design.md](docs/tickets-design.md).
 
 The rest of this README describes the sandbox without the tickets. **Turning them on changes it**
 (details: [What changes when it is on](docs/tickets-design.md#what-changes-when-it-is-on)):
 
-- **Egress**: work-vm reaches Forgejo: with `host`, over one more ACL rule (tcp 3000 to the
-  Forgejo container, not through tinyproxy); with `server` (or `external`), through tinyproxy
-  (its host is added to the allowlist).
-- **Writing out**: the runner in work-vm holds a token of the bot, which can write comments,
-  labels and issues (not push); Claude Code is denied reading it. What a session writes in a
-  comment leaves work-vm.
-- **Instructions**: issues and comments of accounts other than the bot are the user's
+- **Egress**: work-vm can reach Forgejo. In `host` mode through one additional ACL rule (tcp 3000
+  to the Forgejo container, not through tinyproxy); in `server` (or `external`) mode through
+  tinyproxy (the Forgejo host is added to the allowlist).
+- **Outbound writes**: the runner in work-vm holds the bot's token, which can write comments,
+  labels and issues (but cannot push); Claude Code is not allowed to read it. Anything a session
+  writes in a comment leaves work-vm.
+- **Instructions**: issues and comments written by accounts other than the bot are the user's
   instructions, so the Forgejo accounts are a trust boundary.
 - **Claude's rules**: CLAUDE.md and the managed settings get a tickets section and rules for the
   token and `tix-op` (still read-only from the host).
-- **Unattended sessions**: the runner starts sessions nobody watches, in the sandbox in auto mode,
+- **Unattended sessions**: the runner starts sessions that nobody watches, in the sandbox in auto mode,
   without `/build`, Incus, test-vm or real hardware.
-- **The host**: with `host`, a container, a bridge, an ACL, a data volume and a proxy device on
-  `127.0.0.1:3000`; with the mirror, a systemd timer that pushes the host repositories to Forgejo.
+- **The host**: in `host` mode, a container, a bridge, an ACL, a data volume and a proxy device on
+  `127.0.0.1:3000`; with the mirror enabled, a systemd timer that pushes the host repositories to Forgejo.
 
 **Turn it on** with `claude_tickets_forgejo_mode` and the list of projects:
 
@@ -250,9 +250,9 @@ claude_tickets_commit_author: "Your Name <you@example.com>"
 | `external` (option) | one you already run, at `claude_tickets_forgejo_url` | through tinyproxy (its host is added to the allowlist) | a file on the host, `claude_tickets_bot_token_file` |
 
 - **Token**: the bot's token is in `/etc/claude-tix/bot-token` in work-vm (owner `dev`, `0600`); the
-  managed settings deny Claude reading it, and the runner is the only one that talks to Forgejo.
+  managed settings deny Claude read access to it, and the runner is the only one that talks to Forgejo.
   The bot can comment and set labels, and read code; it cannot push.
-- **Mirror**: the sessions work on clones from Forgejo, so the host's repositories must be there.
+- **Mirror**: the sessions work on clones from Forgejo, so the host's repositories must be mirrored there.
   `claude_tickets_mirror_enabled: true` installs a systemd timer on the host that mirrors them
   every 5 minutes with a token of your own Forgejo account (`<state dir>/forgejo-mirror/token`).
 - **Labels** (created by the playbook; with `external`, by `tix.py setup`):
@@ -263,7 +263,7 @@ claude_tickets_commit_author: "Your Name <you@example.com>"
   | `status/in-progress`, `status/blocked`, `status/review`, `status/failed` | Claude | working; waiting for your answer; done, to be reviewed; ended with an error |
   | `status/proposed` | Claude | a ticket Claude wrote (e.g. split off); you set `ready` if you agree |
   | `status/done` | you | reviewed and merged |
-  | `heavy` | you | big builds or VMs: fewer at a time |
+  | `heavy` | you | big builds or VMs: the runner runs fewer of them at once |
   | `model/opus`, `model/sonnet` | you | the model of the session |
   | `interactive` | you / Claude | the runner does not start it: it needs the interactive session |
 
@@ -316,15 +316,15 @@ claude_tickets_commit_author: "Your Name <you@example.com>"
 | Rebuild test-vm from scratch | `incus --project claude-sandbox delete --force test-vm`, then run the playbook |
 | Upgrade to a new version (read [CHANGELOG.md](CHANGELOG.md) first) | check out the version, then run the playbook |
 | Delete the whole environment (the source code and Claude's state are kept) | `ansible-playbook -i inventory.yml site.yml --tags teardown -e claude_incus_sandbox_state=absent -K` |
-| Move an environment created with commit `8655355` or older (claude-dev / build-vm layout) to this one; not needed for environments set up later | [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) |
+| Move an environment created with commit `8655355` or older (claude-dev / build-vm layout) to the current layout; not needed for environments set up later | [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) |
 
-For an environment created from a variables file in `envs/`, add `-e @envs/<name>.yml` to the playbook, and `INCUS_PROJECT=<Incus project>` to the scripts.
+For an environment created from a variables file in `envs/`, add `-e @envs/<name>.yml` to the playbook command, and `INCUS_PROJECT=<Incus project>` to the scripts.
 
 The root disks can only grow (the playbook stops if a size is smaller than the current one). After enlarging a disk, restart the VM if it does not see the new size, and run the playbook again.
 
 ### Build data disk (`/build`)
 
-`/workspace` is a folder shared with the host (virtiofs), which is very slow for builds that handle many small files, such as bitbake (Yocto / Isar). When `claude_incus_sandbox_work_data_size` is set, the playbook creates a block volume for work-vm (`<work-vm>-data`), formats it with ext4, and mounts it at `/build` (`claude_incus_sandbox_work_data_path`). `/build` belongs to root with mode `1777` (like `/tmp`): dev creates its files and directories there, but cannot rename or delete those of root (`lost+found`, the storage pool of Incus below). As in `/tmp`, root cannot open a file of dev directly in `/build` for writing (`fs.protected_regular`, e.g. `sudo tee /build/x` on a file of dev fails); use a subdirectory for files that both write.
+`/workspace` is a folder shared with the host (virtiofs), which is very slow for builds that handle many small files, such as bitbake (Yocto / Isar). When `claude_incus_sandbox_work_data_size` is set, the playbook creates a block volume for work-vm (`<work-vm>-data`), formats it with ext4, and mounts it at `/build` (`claude_incus_sandbox_work_data_path`). `/build` belongs to root with mode `1777` (like `/tmp`): dev creates its files and directories there, but cannot rename or delete those owned by root (`lost+found`, and the Incus storage pool described below). As in `/tmp`, root cannot open a file owned by dev directly in `/build` for writing (`fs.protected_regular`; e.g. `sudo tee /build/x` fails on a file of dev); use a subdirectory for files that both root and dev write.
 
 - **Not safe against power loss**: the defaults (`noatime,data=writeback,barrier=0,commit=60`, Incus `io.cache=unsafe`) trade safety for speed. Keep only data that can be regenerated there. For the usual crash-safe behavior, set `claude_incus_sandbox_work_data_mount_options: "defaults"` and `claude_incus_sandbox_work_data_io_cache: "none"`.
 - **Size**: it can only grow. Restart work-vm if it does not see a new or grown disk, and run the playbook again.
@@ -351,12 +351,12 @@ claude_incus_sandbox_work_data_size: "300GiB"           # holds the containers a
 claude_incus_sandbox_work_incus_pool_path: "/build/incus"
 ```
 
-- The directory must be directly in `/build` (`claude_incus_sandbox_work_data_path`), and needs the build data disk. The playbook creates it as root (it must be empty or not exist, must not be a symbolic link, and an existing directory must belong to root), creates the pool there, and makes Incus in work-vm start only after the file system is mounted. If the build data disk is missing, Incus in work-vm does not start.
+- The directory must be directly in `/build` (`claude_incus_sandbox_work_data_path`), and the build data disk is required. The playbook creates it as root (it must be empty or not exist, must not be a symbolic link, and an existing directory must belong to root), creates the pool there, and makes Incus in work-vm start only after the file system is mounted. If the build data disk is missing, Incus in work-vm does not start.
 - Size `claude_incus_sandbox_work_data_size` for the containers and VMs as well. Disk images in a `dir` pool are sparse, so the host uses only what is written; space freed inside work-vm returns to the host only after `fstrim` (`sudo fstrim -v /build` in work-vm).
 - `scripts/restore-baseline.sh` keeps the disks on `/build`, but the database of Incus is on the root disk: instances created after the snapshot disappear from `incus list`, and their files remain in the pool directory. Delete them there, or import them again with `incus admin recover` (as root in work-vm).
 - If the build data disk is replaced or emptied (e.g. the volume was deleted to start over), the pool `default` remains in the database of Incus but its directory is gone, and the playbook stops. Delete the pool as described below and run the playbook again.
 - Changing the mount options of `/build` stops Incus in work-vm for the remount; the playbook stops if one of its instances is running.
-- The pool cannot move, also not back to `/var/lib/incus` by emptying the variable. If work-vm already has the pool `default` elsewhere, the playbook stops. To move it, as root in work-vm (`./scripts/work-vm-shell.sh root`): delete all instances (`incus list --all-projects`), the images and custom volumes on the pool (`incus storage volume list default --all-projects`), the per-user projects (`incus project list`; they are created again on first use) and the root device of the default profile (`incus profile device remove default root`), then `incus storage delete default`, and run the playbook again.
+- The pool cannot be moved, not even back to `/var/lib/incus` by emptying the variable. If work-vm already has the pool `default` elsewhere, the playbook stops. To move it, as root in work-vm (`./scripts/work-vm-shell.sh root`): delete all instances (`incus list --all-projects`), the images and custom volumes on the pool (`incus storage volume list default --all-projects`), the per-user projects (`incus project list`; they are created again on first use) and the root device of the default profile (`incus profile device remove default root`), then `incus storage delete default`, and run the playbook again.
 
 Teardown runs only when both `--tags teardown` and `-e claude_incus_sandbox_state=absent` are given (to prevent accidents).
 
@@ -372,7 +372,7 @@ Shared by all environments: `group_vars/all.yml`, the Incus daemon proxy setting
 2. Run the playbook: `ansible-playbook -i inventory.yml site.yml -K -e @envs/<name>.yml`.
 3. Start Claude Code: `INCUS_PROJECT=<Incus project> ./scripts/claude.sh`.
 
-The playbook prevents mixing up environments: it records the owning environment on the bridges and ACLs and stops if one belongs to another environment, if an address range overlaps another Incus network, or if the `/workspace` mount source of an existing work-vm differs from the setting (`claude_incus_sandbox_allow_workspace_switch`).
+The playbook prevents mixing up environments: it records the owning environment on the bridges and ACLs and stops if one belongs to another environment, if an address range overlaps another Incus network, or if the `/workspace` mount source of an existing work-vm differs from the setting (set `claude_incus_sandbox_allow_workspace_switch` to allow it).
 
 ## Tests
 
@@ -405,7 +405,7 @@ Notes:
 - The integration test changes the machine it runs on (Incus, tinyproxy, sshd, firewall, users), so `make integration` runs only in a build VM made for it (marker `/etc/claude-sandbox-integration-vm`), never in work-vm or on the host. The build VMs need nested virtualization (`/dev/kvm` in work-vm; the environment inside them nests one level deeper) and about 12GiB of memory and 80GiB of disk each.
 - **Reusing a build VM** (to save time while you iterate): `IT_VM_SAVE_BASE=1 make integration-vm` keeps the build VM of a passed run, stopped, as the base VM `build-ansible-it-base-<release>` (replacing the previous one; `IT_VM_BASE` sets the name). `IT_VM_FROM_BASE=1 make integration-vm` then starts from a copy of it: the environment is already built, so converge only applies what changed in the sources. Such a run does not test a fresh install, and the dependencies (apt, pip, collections, Node.js, Claude Code) are those of the base. Run a full test (with `IT_VM_SAVE_BASE=1`) after changing them, and before merging. The base takes disk space under `/build/incus` until you delete it (`incus delete --force build-ansible-it-base-2404`).
 - On Ubuntu 26.04, `sudo` is sudo-rs, which ignores `-E`; `tests/integration_vm.sh` runs `make integration` there with `SUDO="sudo.ws -n"` (the classic sudo).
-- It never runs on the host. It uses dedicated values (`tests/integration_vars.yml`: Incus project `claude-sandbox-it`, storage pool `ansible-it`, workspace and state directory under `/var/tmp/ansible-test`); `group_vars/` is not used.
+- The integration test never runs on the host. It uses dedicated values (`tests/integration_vars.yml`: Incus project `claude-sandbox-it`, storage pool `ansible-it`, workspace and state directory under `/var/tmp/ansible-test`); `group_vars/` is not used.
 - Inside the build VM, the source is copied to `/var/tmp/ansible-test/src`; logs are in `/var/tmp/ansible-test/logs` (with task durations), and `make integration-vm` copies them to work-vm.
 - Molecule only runs the steps; it does not create or delete the instances (the playbook creates them, `make integration-teardown` deletes them). Its scenarios select the variable files (`IT_VARS_FILES` in `molecule/*/molecule.yml`) and load them with `include_vars`: they take precedence over the role defaults and `group_vars/`, but not over `-e`, role params or include params. `make integration-teardown` passes them with `-e`.
 - Real USB passthrough is not tested (the test allows a device that does not exist).
@@ -428,7 +428,7 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_test_image_alias` | `claude_incus_sandbox_image_alias` (`ubuntu/24.04`) | Image of test-vm |
 | `claude_incus_sandbox_test_usb_devices` | `[]` | USB devices work-vm may pass to test-vm: `{vid: "1234", pid: "abcd", name: "..."}` |
 | `claude_incus_sandbox_test_default_hours` / `_max_hours` | `4` / `72` | Automatic stop of test-vm after start / reset, and the longest `extend` |
-| `claude_incus_sandbox_allowed_domains` | Anthropic, Claude, GitHub, npm, NodeSource, Ubuntu, Debian, linuxcontainers images | FQDN regular expressions work-vm and its containers may connect to. Every allowed domain can receive data: keep it short |
+| `claude_incus_sandbox_allowed_domains` | Anthropic, Claude, GitHub, npm, NodeSource, Ubuntu, Debian, linuxcontainers images | Regular expressions for the FQDNs that work-vm and its containers may connect to. Every allowed domain can receive data: keep the list short |
 | `claude_incus_sandbox_connect_ports` | `[443]` | Ports reachable with HTTP CONNECT (HTTPS, SSH ports of `claude_incus_sandbox_ssh_via_proxy_hosts`) |
 | `claude_incus_sandbox_ssh_via_proxy_hosts` | `[]` | ssh_config Host patterns reached through tinyproxy (`nc -X connect`), e.g. internal git servers |
 | `claude_incus_sandbox_upstream_proxy` / `_upstream_bypass_domains` / `claude_incus_sandbox_custom_ca_cert_src` | `""` / `[]` / `""` | Corporate proxy (see below) |
@@ -443,7 +443,7 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_claude_language` | `""` | Response language of Claude Code (managed settings), e.g. `japanese` |
 | `claude_incus_sandbox_claude_code_version` / `_update` | `latest` / `false` | Claude Code version (a fixed version is applied when it differs from the installed one); with `latest`, `true` updates it to the newest version |
 | `claude_incus_sandbox_work_snapshot` / `_work_refresh_snapshot` | `true` / `false` | `clean-baseline` snapshot of work-vm |
-| `claude_incus_sandbox_manage_host_firewall` | `true` | Coexistence with UFW / Docker |
+| `claude_incus_sandbox_manage_host_firewall` | `true` | Add firewall rules for coexistence with UFW / Docker |
 | `claude_incus_sandbox_incus_project` | `claude-sandbox` | Incus project (lowercase letters, digits, `-`) |
 | `claude_tickets_forgejo_mode` | `none` | Tickets: `host` (Forgejo in a container), `server` (Forgejo on a server over SSH), or as an option `external` (an existing Forgejo); see [docs/tickets.md](docs/tickets.md). The settings are in the defaults of `claude_tickets` and `claude_tickets_forgejo`, the network ones (`_bridge`, `_cidr`, `_ip`, `_port`) in those of `claude_incus_sandbox` |
 
@@ -451,7 +451,7 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 
 Set `claude_incus_sandbox_upstream_proxy` (and `claude_incus_sandbox_custom_ca_cert_src` for a TLS-intercepting proxy). tinyproxy forwards the allowed requests to the upstream proxy; work-vm never talks to it directly. The tinyproxy configuration (which holds the upstream proxy URL, including credentials if any) is readable only by root and tinyproxy.
 
-Internal servers that the corporate proxy does not reach, over HTTP(S) or `git clone` over SSH:
+For internal servers that the corporate proxy cannot reach (over HTTP(S), or `git clone` over SSH), set:
 
 ```yaml
 claude_incus_sandbox_upstream_bypass_domains:
@@ -464,12 +464,12 @@ claude_incus_sandbox_ssh_via_proxy_hosts:
   - "*.corp.example"                   # SSH goes through tinyproxy (nc -X connect)
 ```
 
-The host resolves and reaches the internal servers; work-vm does not resolve them. Give work-vm only read-only keys for them. `ConnectPort` applies to every allowed domain.
+The host resolves and reaches the internal servers; work-vm does not resolve them. Give work-vm only read-only keys for them. The CONNECT ports (`claude_incus_sandbox_connect_ports`) apply to every allowed domain, not only to these servers.
 
 ## Security model and limitations
 
 - **Egress**: an Incus Network ACL rejects everything from work-vm except tinyproxy, the dedicated sshd and SSH to test-vm; tinyproxy allows only `claude_incus_sandbox_allowed_domains`. The bridges have no NAT, and their dnsmasq answers local names only, so DNS cannot carry data out. Build containers in work-vm go through work-vm and get the same restrictions. test-vm has no egress at all.
-- **sudo in work-vm**: Claude Code asks the user before every command that uses sudo or runs outside its own sandbox. Whatever root does in work-vm stays in work-vm and is undone by `scripts/restore-baseline.sh`; the VM boundary, the ACL and the read-only mounts do not depend on it.
+- **sudo in work-vm**: Claude Code asks the user before every command that uses sudo or runs outside its own sandbox. Whatever root does in work-vm stays in work-vm and is undone by `scripts/restore-baseline.sh`; the VM boundary, the ACL and the read-only mounts do not depend on these approvals.
 - **Claude's own rules**: `/etc/claude-code` (managed settings, CLAUDE.md) and the skills are mounted read-only from the host, so neither Claude nor root in work-vm can change them. Memory (`~/.claude/projects`) is writable and can be poisoned; review it on the host (`<state dir>/claude-home`).
 - **Paths to the host**: only the forced commands of the dedicated sshd (`claude-testctl`, `claude-hostdiag`), with strictly checked arguments. hostdiag reads diagnostics only (no arbitrary files, user journal, home directories, `/etc`, process memory or command lines). testctl attaches only the USB devices in `claude_incus_sandbox_test_usb_devices`; PCI passthrough is not offered. Extending test-vm's deadline needs the user's approval.
 - **No push credentials**: do not put credentials that can write to external services into work-vm. CLAUDE.md tells Claude never to `git push`; review the commits and push them from the host.

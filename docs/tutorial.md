@@ -49,7 +49,7 @@ Who does what:
 | Build containers and VMs | creates and deletes them | nothing |
 | test-vm | starts, resets, tests, stops it | approve `extend`; allow USB devices |
 | Environment | proposes a variable and value | edit the variables, run the playbook |
-| Skills | reviews a skill and reports when you ask | get it, decide, add it |
+| Skills | reviews a skill and reports when you ask | get the skill, decide whether to add it, add it |
 
 ## 1. The first session
 
@@ -162,7 +162,8 @@ in a script in the project, so that the container can be created again the same 
 ## 4. Example: heavy builds in a build VM and on `/build`
 
 Some builds do not run in an unprivileged container (they need `mknod`, mounts or binfmt, as
-Isar or sbuild do) or handle many small files (bitbake).
+Isar or sbuild do) or handle many small files (bitbake). The first kind needs a build VM, the
+second the fast disk `/build`.
 
 **Your part, before you ask**: give work-vm a fast build disk. On the host, set in
 `group_vars/all.yml`:
@@ -205,16 +206,16 @@ is missing. **Your part**: enable nested virtualization on the host.
 
 - `io.cache=unsafe` and `io.bus=virtio-blk` speed up the disk of the nested VM (in a test,
   fsync-heavy work such as dpkg got about 30% faster). The cost: a crash can corrupt the build
-  VM's disk, so it holds only data that can be regenerated. Even so, a nested VM stays well
-  behind a build that runs directly in work-vm.
+  VM's disk, so keep only data that can be regenerated there. Even with these options, a build in
+  a nested VM is much slower than one that runs directly in work-vm.
 - `/build` is for builds that run directly in work-vm (e.g. bitbake, which needs no root). Ask
   for it explicitly, e.g. "build in work-vm with the build directory on /build".
 - By default, the Incus inside work-vm keeps its containers and VMs in a `dir` storage pool on
   work-vm's root disk, not on `/build`. The disk of a build VM therefore takes space from
   `claude_incus_sandbox_work_disk_size`: with a 40GiB root disk, a VM with `size=100GiB` fills
-  it up as soon as the build writes that much. A build inside the build VM writes to work-vm's
+  it up once the build writes about 40GiB. A build inside the build VM writes to work-vm's
   root disk as well. Choose the size within the free space of work-vm, or enlarge
-  `claude_incus_sandbox_work_disk_size` first (section 7). To keep them on `/build` instead, set
+  `claude_incus_sandbox_work_disk_size` first (section 7). To keep the containers and VMs on `/build` instead, set
   `claude_incus_sandbox_work_incus_pool_path: "/build/incus"` before creating the first ones
   (README, "Build containers and VMs on `/build`").
 - `scripts/restore-baseline.sh` restores work-vm's root disk. By default, it deletes the build
@@ -224,7 +225,7 @@ is missing. **Your part**: enable nested virtualization on the host.
 
 ## 5. Example: test a kernel module in test-vm
 
-test-vm is a VM that can be broken freely: a kernel panic, a bad module or a wrong `rm -rf` only
+test-vm is a VM you are free to break: a kernel panic, a bad module or a wrong `rm -rf` only
 affects it, and `ssh testctl reset` brings back its clean state. It has no network except SSH from
 work-vm, so nothing in it can reach the Internet or your LAN.
 
@@ -323,8 +324,8 @@ ssh testctl detach-usb 1234:abcd
 </details>
 
 **Notes**: while the device is attached, the host cannot use it. USB passthrough adds some
-latency, so timing-sensitive results (e.g. audio dropouts of a few ms) may differ from the real
-host.
+latency, so timing-sensitive results (e.g. audio dropouts of a few ms) may differ from a device connected directly to
+the host.
 
 ### 5.2 Long tests
 
@@ -335,7 +336,7 @@ test-vm stops automatically `claude_incus_sandbox_test_default_hours` (4) hours 
 
 > Run the aging test of mydrv in test-vm for 24 hours.
 
-**Claude tells you** why the test needs longer, and asks to run `ssh testctl extend 24`.
+**Claude tells you** why the test needs more time, and asks to run `ssh testctl extend 24`.
 **Your part**: approve or refuse it (at most `claude_incus_sandbox_test_max_hours`, 72).
 
 **Claude does**: runs the test detached inside test-vm and writes its results to test-vm's disk,
@@ -356,7 +357,7 @@ ssh testctl stop
 
 </details>
 
-## 6. Example: diagnose a problem of the host
+## 6. Example: diagnose a problem on the host
 
 When a device misbehaves on the host itself (not in test-vm), Claude can read host diagnostics
 without any access to the rest of the host.
@@ -385,7 +386,7 @@ ssh hostdiag iommu
 **Your part**: decide whether to run it, and what to paste back. hostdiag shows only read-only,
 hardware-related information (no files, no user journal, no serial numbers).
 
-## 7. When the work needs a change of the environment
+## 7. When the work needs a change to the environment
 
 Claude cannot change the environment itself. When a connection is refused, or a VM is too small,
 it stops and asks you.
@@ -416,7 +417,7 @@ A skill is a set of files that adds a procedure or knowledge to Claude Code (one
 `SKILL.md` per skill). When the work matches a skill's description, Claude loads the skill and
 follows its instructions. You can also invoke it explicitly with `/<skill name>`.
 
-In this environment you add the skills. `~/.claude/skills` in work-vm is a host directory
+In this environment, only you can add skills. `~/.claude/skills` in work-vm is a host directory
 (`claude_incus_sandbox_skills_src`) mounted read-only, and Claude cannot write to it. Claude treats
 the instructions in a skill like your own, so read a skill before you add it: look for malicious
 instructions and for instructions that contradict the rules of this environment ("go on without
@@ -540,7 +541,7 @@ Claude can write these files, so text it read (a web page, an issue, a log) can 
 and steer later sessions.
 
 Ask Claude to review its memory from time to time. But if something that reads like an instruction
-gets into the memory, Claude may behave unexpectedly, so check it with your own eyes as well:
+gets into the memory, Claude may behave unexpectedly, so also read it yourself:
 read `MEMORY.md` and the notes, especially after work with untrusted input. When you find a wrong
 note, ask Claude to delete it.
 
@@ -553,7 +554,7 @@ note, ask Claude to delete it.
 | `apt-get` in test-vm fails | test-vm has no network: packages are downloaded in work-vm and copied over (section 5) |
 | `incus launch --vm` fails | No `/dev/kvm` in work-vm: nested virtualization is off on the host |
 | A package Claude installed is gone | `restore-baseline.sh` reverted it: have Claude put it in the project's setup script |
-| Build containers or VMs are gone | `restore-baseline.sh` restored work-vm's root disk, which holds the containers and VMs by default, and only the list of them (the database of Incus) with the pool on `/build` (section 4): have Claude create them again from the project's script |
+| Build containers or VMs are gone | `restore-baseline.sh` restored work-vm's root disk. By default the containers and VMs are on it; with the pool on `/build`, only the Incus database that lists them is on it, so they disappear from the list (section 4). Have Claude create them again from the project's script |
 | A skill you added is not used | Claude Code was not started again, `claude_incus_sandbox_skills_src` is not set, or the skill's directory has no `SKILL.md` (section 8) |
 | "Always allow" does not stick | On purpose: only the managed permission rules apply |
 | test-vm stopped in the middle of a test | Automatic stop: `ssh testctl status` shows the reason; `start` keeps the state, `extend` for long tests (section 5.2) |

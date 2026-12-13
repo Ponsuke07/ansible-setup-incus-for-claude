@@ -6,11 +6,10 @@ tutorial assumes a working environment and uses the same conventions (**You ask 
 
 [日本語](tutorial-tickets.ja.md)
 
-
 Instead of typing each task into Claude Code, you can write it as an issue ("ticket") on a
 Forgejo server: a runner in work-vm starts a Claude Code session for each ticket you set to
 `status/ready`, and the session reports on the ticket. You review and merge on the host, as
-with the interactive session. This tutorial starts with the simplest setup: Forgejo in an Incus
+with work from the interactive session. This tutorial starts with the simplest setup: Forgejo in an Incus
 container of the environment (`claude_tickets_forgejo_mode: host`). The other modes and all the
 variables are in [tickets.md](tickets.md).
 
@@ -32,7 +31,7 @@ claude_tickets_projects:
     base: main                     # ticket branches start from it
 claude_tickets_commit_author: "Your Name <you@example.com>"
 
-# the mirror: your Forgejo account pushes the host repositories there (section 2)
+# the mirror: pushes the host repositories to Forgejo with your account (section 2)
 claude_tickets_mirror_enabled: true
 claude_tickets_mirror_url: "http://127.0.0.1:3000"
 claude_tickets_mirror_forgejo_user: "yourname"
@@ -44,9 +43,10 @@ and run the playbook:
 ansible-playbook -i inventory.yml site.yml -K
 ```
 
-The host downloads the binary, creates the container `forgejo`, the administrator, the
+The playbook downloads the binary on the host, creates the container `forgejo`, the administrator, the
 organization `claude`, the labels, the bot `claude-bot` and its token, and installs the runner in
-work-vm. The mirror's timer stays off for now (no token yet); the playbook says so.
+work-vm. The mirror's timer stays off for now because there is no token yet; the playbook prints a
+message about it.
 
 ## 2. Your account and the mirror
 
@@ -58,7 +58,7 @@ work-vm. The mirror's timer stays off for now (no token yet); the playbook says 
    as yourself.
 3. Add `claude_tickets_forgejo_owners: ["yourname"]` to `group_vars/all.yml`: the playbook makes
    you an owner of the organization `claude`.
-4. Create a token of your account (Settings, Applications; repository and organization: read and
+4. Create a token for your account (Settings, Applications; repository and organization: read and
    write) and put it where the playbook said:
 
    ```bash
@@ -67,12 +67,12 @@ work-vm. The mirror's timer stays off for now (no token yet); the playbook says 
    ```
 
 5. Run the playbook again. The timer pushes `myproject` to `claude/myproject` within 5 minutes
-   (it creates the repository). Check with `journalctl -u claude-forgejo-mirror-claude-sandbox`.
+   (creating the repository if it does not exist). Check with `journalctl -u claude-forgejo-mirror-claude-sandbox`.
 
 ## 3. The first ticket
 
 **Your part**: in Forgejo, open `claude/myproject`, create an issue, and set the label
-`status/ready` on it. Write it as for a colleague: the goal, how to check that it is done, what
+`status/ready` on it. Write it as you would for a colleague: the goal, how to check that it is done, what
 must not change. An example of an issue template is in the
 [README](../README.md#tickets-optional).
 
@@ -82,7 +82,7 @@ The session commits there, writes a summary on the ticket, and sets `status/revi
 an answer, it asks on the ticket and sets `status/blocked`: answer with a comment and set
 `status/ready` again; the same session goes on.
 
-**Your part**: review and merge on the host, as with any branch of Claude:
+**Your part**: review and merge on the host, as with any other branch from Claude:
 
 ```bash
 cd <your workspace>/myproject      # claude_incus_sandbox_project_src/myproject
@@ -92,14 +92,14 @@ git merge t/1
 ```
 
 Then close the ticket. Once it is closed and `t/1` is merged into `main`, the runner removes the
-worktree `/workspace/myproject-t1` (it keeps it, and says so on the ticket, if not).
+worktree `/workspace/myproject-t1`. Otherwise it keeps the worktree and says so on the ticket.
 
 ## 4. Tickets that need the interactive session
 
 Ticket sessions cannot use `/build`, Incus, `ssh testctl` / test-vm or real hardware (nobody
 watches them, so they get no such rights). A session that needs them sets the label
 `interactive` and `status/blocked` and writes what is left. You can also set `interactive`
-yourself on a ticket that should not run alone.
+yourself on a ticket that should not run unattended.
 
 **You ask Claude** (in the interactive session):
 
@@ -122,5 +122,6 @@ cd /workspace/myproject-t1 && git log --oneline main..t/1
 
 </details>
 
-- The board issue (`claude_tickets_board_repo`) lists the open tickets by status, if you set it.
+- If you set `claude_tickets_board_repo`, an issue in that repository (the board) lists the open
+  tickets by status.
 - The runner's log, in work-vm: `journalctl --user -u claude-tix`.

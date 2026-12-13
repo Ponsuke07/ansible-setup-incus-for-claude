@@ -171,8 +171,8 @@ testctl は代わりに決まった操作だけを提供します。clean スナ
   - `/etc/claude-code/managed-settings.json` と `/etc/claude-code/CLAUDE.md` です。playbook が `<state dir>/claude-code` に生成し、読み取り専用でマウントします。
   - ユーザーの設定より優先されます。`allowManagedPermissionRulesOnly` で、ほかの場所の許可ルールは無視します。
   - VM にはファイル単体ではなくディレクトリしかマウントできないので、この形にしています。
-- `~/.claude/skills` には、確認済みのスキルのディレクトリ（`claude_incus_sandbox_skills_src`。任意）を読み取り専用でマウントします。
-  - このディレクトリと状態用のディレクトリは、ワークスペースの外に置く必要があります。中に置くと、Claude が `/workspace` 経由で書き換えられてしまいます（playbook で確認します）。
+- `~/.claude/skills` には、確認済みのスキルのディレクトリ（`claude_incus_sandbox_skills_src`、任意）を読み取り専用でマウントします。
+  - このディレクトリと状態用のディレクトリは、ワークスペースの外に置く必要があります。中に置くと、Claude が `/workspace` 経由で書き換えられてしまいます。playbook は、外に置かれていることを確認します。
 
   読み取り専用はホスト側（virtiofs）で強制されるので、work-vm の root でも変更できません。メモリ
   （`~/.claude/projects`）は書き込めるままにします（「解決しないこと」を参照してください）。
@@ -293,11 +293,16 @@ test-vm は、テストに必要な間だけ動かします。理由は次のと
 - プロセスのメモリとコマンドライン
 - 状態を変える操作
 
-このため `journal` は、カーネル、ハードウェアを扱うシステムサービス（udev、logind、サスペンド、
-ネットワーク、Bluetooth、firmware、電源、ALSA）の許可リスト、それらのサービスについての PID 1 の
-メッセージだけを返します。システムの journal の残りはホストから出しません。たとえば sudo のログ
-（ユーザーが実行したコマンドライン）や、ほかのユニットについての PID 1 のメッセージです（`systemd-run` で
-作った一時ユニットの説明はコマンドラインそのものです）。`udev` は DMI のデバイスを拒否し、ほかのデバイスの
+このため `journal` は、次のメッセージだけを返します。
+
+- カーネルのメッセージ
+- ハードウェアを扱うシステムサービスのうち、許可リストにあるもの（udev、logind、サスペンド、
+  ネットワーク、Bluetooth、firmware、電源、ALSA）のメッセージ
+- それらのサービスについての PID 1 のメッセージ
+
+システムの journal の残りはホストから出しません。たとえば sudo のログ
+（ユーザーが実行したコマンドライン）や、ほかのユニットについての PID 1 のメッセージです。`systemd-run` で
+作った一時ユニットの説明は、コマンドラインそのものです。`udev` は DMI のデバイスを拒否し、ほかのデバイスの
 プロパティからもシリアル番号、UUID、WWN、資産タグと、それらから作られるデバイスリンク（`by-id`、`by-uuid`、
 `by-partuuid`）を除きます。
 
@@ -305,7 +310,7 @@ test-vm は、テストに必要な間だけ動かします。理由は次のと
 
 Claude が work-vm の中で Incus を使って作り（`incus launch images:<os> build-<os>`）、中で apt のプロキシを
 設定します。決まりごとは CLAUDE.md に書きます。playbook ではビルドコンテナを作りません。
-dev の制限付きプロジェクトの中の特権のないコンテナなので、それ以上が必要なビルド（たとえば `mknod` や
+ビルドコンテナは、dev の制限付きプロジェクトにある特権のないコンテナです。そのため、それ以上が必要なビルド（たとえば `mknod` や
 binfmt の登録）は、同じ方法で作る VM（`--vm`）で行います。これには、ホストで入れ子の仮想化が有効になっている
 必要があります。既存の work-vm では、QEMU を入れたあとに VM のドライバを認識させるため、playbook が Incus を
 一度だけ再起動します。
@@ -335,9 +340,9 @@ Claude に環境を説明し、次のことを書きます。
 - `make lint` / `make syntax`：yamllint、ansible-lint、テンプレートの構文、playbook の構文を確認します。
 - `make integration-vm`（work-vm で実行、sudo は不要）は、Ubuntu のリリースごと（既定は 24.04 と 26.04）に
   使い捨てのビルド VM を作り、その中で `make integration` を root で実行します。テストは実行したマシンの
-  設定（tinyproxy、sshd、ファイアウォール、Incus）を変えるので、work-vm でもホストでも実行しません
-  （`make integration` はそのような VM の外では動きません。入れ子の仮想化が必要です）。
-  Molecule のシナリオ（`molecule/`、delegated ドライバ。インスタンスは playbook が作ります）で次を行います。
+  設定（tinyproxy、sshd、ファイアウォール、Incus）を変えるので、work-vm でもホストでも実行しません。
+  `make integration` は、そのような VM の外では動きません。入れ子の仮想化が必要です。
+  Molecule のシナリオ（`molecule/`、delegated ドライバ）を使い、インスタンスは playbook が作ります。シナリオでは次を行います。
   - 環境を 1 つ作り（converge）、playbook をもう一度実行して何も変わらないことを確認します（idempotence）。
   - 隔離を確認します（verify、`tests/check_sandbox.sh`）。work-vm とビルドコンテナの外部への通信、Claude の設定が
     読み取り専用であること、testctl（reset、extend、USB の許可リスト、自動停止）、hostdiag、専用の sshd です。

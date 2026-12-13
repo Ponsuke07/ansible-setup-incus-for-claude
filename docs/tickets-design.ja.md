@@ -39,8 +39,8 @@ env/home ブランチの設定) で動いている。これを変数で有効に
 
 ## 構成図
 
-`claude_tickets_forgejo_mode: host` のとき (`+` の付いたものが、チケットで
-[3 層構成](three-tier-design.ja.md) に加わるもの。ほかは無効のときと同じ。図の中の文字は英語版と同じ):
+`claude_tickets_forgejo_mode: host` のときの構成です。`+` の付いたものが、チケットで
+[3 層構成](three-tier-design.ja.md) に加わるもので、ほかは無効のときと同じです。図の中の文字は英語版と同じです。
 
 ```
 Host                                                    (+ = added by the tickets)
@@ -87,8 +87,8 @@ Server (the host of the inventory group claude_tickets_forgejo; Debian / Ubuntu)
 └── + /var/lib/forgejo (SQLite, repositories)
 ```
 
-`external` は SSH の経路と playbook の API 呼び出しがないだけで同じ形です。Forgejo は利用者のもので (`tix.py setup` は
-利用者が一度実行します)、playbook はそのホストを
+`external` は SSH の経路と playbook の API 呼び出しがないだけで同じ形です。Forgejo は利用者のもので、`tix.py setup` は
+利用者が一度実行します。playbook はそのホストを
 許可リストに足し、ランナーとミラーを入れるだけです。
 
 チケットの流れ: 利用者が issue を書く (ブラウザ → Forgejo)。work-vm のランナーが Forgejo を見て
@@ -105,8 +105,8 @@ push する。work-vm の中から Forgejo へ push するものはない。
 
 - `host`: tinyproxy を通らない経路が 1 つ増えます。work-vm の Network ACL とホストのファイアウォールが、work-vm
   から Forgejo のコンテナへの tcp 3000 だけを通します。コンテナから外へは出られません。
-- `server` (と `external`): `claude_tickets_forgejo_url` のホストを tinyproxy の許可リストに足します (443 以外の
-  ポートの `https` なら、そのポートを CONNECT のポートにも)。上流のプロキシがあるときは、tinyproxy は `server` に
+- `server` (と `external`): `claude_tickets_forgejo_url` のホストを tinyproxy の許可リストに足します。443 以外の
+  ポートで `https` を使うなら、そのポートを CONNECT のポートにも足します。上流のプロキシがあるときは、tinyproxy は `server` に
   直接つなぎます。
 
 **work-vm から出ていくもの、入ってくるもの**
@@ -116,9 +116,9 @@ push する。work-vm の中から Forgejo へ push するものはない。
   ランナーだけで、managed settings が Claude Code にその読み取りとランナーの変更を禁じます。許可したドメインと
   同じく、セッションがコメントに書いたものは work-vm の外に出ます。CLAUDE.md は、認証情報、環境変数、ログ全体を
   含まないまとめを書くよう求めますが、技術的な制限ではありません。
-- issue が指示の入口になります。CLAUDE.md は、ボット以外のアカウントの issue とコメントをユーザーの指示として
+- issue に書いたことが Claude への指示になります。CLAUDE.md は、ボット以外のアカウントの issue とコメントをユーザーの指示として
   扱うよう定めます。そこに issue を書ける人は Claude に指示できるので、Forgejo のアカウントが信頼の境界に
-  なります (`host` と `server` では playbook が登録を無効にします。`external` では利用者が決めます)。ボットが書いた文と、チケットが指すファイルやログは、データのままです。
+  なります。`host` と `server` では playbook が登録を無効にし、`external` では利用者が決めます。ボットが書いた文と、チケットが指すファイルやログは、データのままです。
 
 **Claude のルール** (今までどおりホストから読み取り専用)
 
@@ -143,10 +143,10 @@ push する。work-vm の中から Forgejo へ push するものはない。
   ボリューム `forgejo-data` (teardown でも残す)、人が使う `127.0.0.1:3000` のプロキシデバイス、
   `<state dir>/forgejo` (管理者のパスワード、秘密情報) と `<state dir>/forgejo-bin`。
 - `server`: 同じ秘密情報とバイナリを状態ディレクトリに置きます。Forgejo そのものはサーバ (ユーザー `git`、
-  `/var/lib/forgejo`、`/etc/forgejo`、サービス `forgejo`) にあり、SSH で入ります。
-- ミラー (`claude_tickets_mirror_enabled`): スクリプトと、ワークスペースの所有者として動き、ユーザーの
-  アカウントのトークンで Forgejo へ push する systemd のタイマー、`<state dir>/forgejo-mirror` のリポジトリごとの
-  bare のコピー。push はそのコピーから行うので、`/workspace` のフックや git の設定 (work-vm から変えられる) は
+  `/var/lib/forgejo`、`/etc/forgejo`、サービス `forgejo`) にあり、playbook が SSH で入れます。
+- ミラー (`claude_tickets_mirror_enabled`): スクリプト、systemd のタイマー、`<state dir>/forgejo-mirror` の
+  リポジトリごとの bare のコピー。タイマーはワークスペースの所有者として動き、ユーザーのアカウントのトークンで
+  Forgejo へ push します。push はそのコピーから行うので、`/workspace` のフックや git の設定 (work-vm から変えられる) は
   ホストで何も実行しません。
 
 ## 何を入れるか
@@ -188,7 +188,7 @@ push する。work-vm の中から Forgejo へ push するものはない。
 
 - 新しいブリッジ `incusbr-sbx-tix` (変数) にコンテナを置く。ACL は次のとおり。
   - 入り: work-vm の IP から tcp 3000 だけ
-  - 出: なし (Forgejo は外へ通信しない。`OFFLINE_MODE`)
+  - 出: なし。Forgejo は外へ通信しない (`OFFLINE_MODE`)
 - 人 (ブラウザ、ミラー) からは、Incus の proxy デバイスでホストのアドレスに 3000 を出す。
   - 待ち受けるアドレスは変数で指定する。既定は `127.0.0.1` (ホストからだけ)。
   - LAN に出す場合は、ホストの IP を指定する。
@@ -243,7 +243,7 @@ push する。work-vm の中から Forgejo へ push するものはない。
 - claude-tickets の `tix/` (tix.py、tix-op、tix-note) とテストを、`roles/claude_tickets/files/tix/` と
   `tests/` に移す。以後の開発はこのリポジトリの next で行う。
 - work-vm には `/opt/claude-tix` (root の所有、読み取り専用) として入れる。Claude が自分のランナーを
-  書き換えられないようにするため (今は /workspace にあるので書き換えられる)。
+  書き換えられないようにするため。今は /workspace にあるので書き換えられる。
 
 ### ボットのトークンをセッションから読めないようにする (案 A に決定)
 
@@ -252,8 +252,8 @@ push する。work-vm の中から Forgejo へ push するものはない。
 | A. 今と同じ (採用) | ランナーを dev の user サービスで動かす。トークンを managed settings で読み取り禁止にする | dev がサンドボックスの外で読めば読める (許可の確認が要る) |
 | B. 専用ユーザー (不採用) | ランナーを system サービスとして専用ユーザー `tix` で動かす。トークンは `tix` だけが読める (0600)。セッション (claude) は `tix` が dev として起動する (sudoers で、その起動だけを許す) | dev は読めない。sudo (人の承認が要る) を使わない限り読めない |
 
-2026-12-11 に A に決定した (今の運用を変えない)。B は、セッションの側を変えずに後から移れる
-(セッションは今でも Forgejo に直接書かず、outbox と ops を通してランナーに頼んでいるため)。
+2026-12-11 に A に決定した (今の運用を変えない)。B には、セッションの側を変えずに後から移れる。セッションは今でも Forgejo に直接書かず、outbox と ops を通して
+ランナーに頼んでいるため。
 
 ### 置き場所
 
