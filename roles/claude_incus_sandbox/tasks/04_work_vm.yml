@@ -29,6 +29,13 @@
     exit 1
   changed_when: false
 
+- name: Read the time zone of the host
+  when: claude_incus_sandbox_work_timezone | length == 0
+  ansible.builtin.command: timedatectl show --property=Timezone --value
+  register: _claude_incus_sandbox_host_timezone
+  changed_when: false
+  check_mode: false   # read only; the next task needs it in --check too
+
 - name: Configure work-vm
   delegate_to: "{{ claude_incus_sandbox_work_vm }}"
   vars:
@@ -263,6 +270,14 @@
       loop:
         - ssh
         - scp
+      notify: Mark the work-vm snapshot as outdated
+
+    - name: Set the time zone of work-vm
+      community.general.timezone:
+        name: >-
+          {{ claude_incus_sandbox_work_timezone
+             if claude_incus_sandbox_work_timezone | length > 0
+             else _claude_incus_sandbox_host_timezone.stdout }}
       notify: Mark the work-vm snapshot as outdated
 
     - name: Ensure dev user exists

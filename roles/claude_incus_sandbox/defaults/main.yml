@@ -71,6 +71,10 @@ claude_incus_sandbox_work_data_io_cache: "unsafe"
 # else (see README).
 claude_incus_sandbox_work_incus_pool_path: ""
 
+# Time zone of work-vm (e.g. "Asia/Tokyo"). Empty: the time zone of the host. The clock itself
+# follows the host (kvm-clock); NTP servers are not reachable through the proxy.
+claude_incus_sandbox_work_timezone: ""
+
 # Take the clean-baseline snapshot of work-vm (scripts/restore-baseline.sh uses it)
 claude_incus_sandbox_work_snapshot: true
 # If true, recreate the clean-baseline snapshot of work-vm (use after changing work-vm)

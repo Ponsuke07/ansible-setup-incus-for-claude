@@ -420,6 +420,7 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_state_dir` | `/var/lib/claude-incus-sandbox/<project>` | Host directory of the environment (Claude's state, managed configuration, test-vm state). Outside the workspace |
 | `claude_incus_sandbox_skills_src` | `""` | Reviewed skills, mounted read-only at `~/.claude/skills`. Outside the workspace |
 | `claude_incus_sandbox_work_cpu` / `_memory` / `_disk_size` | none (**required**) | Resources of work-vm (e.g. `8` / `16GiB` / `100GiB`). The disk can only grow |
+| `claude_incus_sandbox_work_timezone` | `""` (the host's) | Time zone of work-vm, e.g. `Asia/Tokyo`. The clock follows the host |
 | `claude_incus_sandbox_work_data_size` | `""` (none) | Build data disk at `/build` (see above); `_data_path`, `_data_pool`, `_data_volume`, `_data_mount_options`, `_data_io_cache` |
 | `claude_incus_sandbox_work_incus_pool_path` | `""` (`/var/lib/incus`) | Directory of the storage pool of Incus in work-vm, directly in `/build`, e.g. `/build/incus` (see above) |
 | `claude_incus_sandbox_work_extra_config` / `claude_incus_sandbox_test_extra_config` | `{}` | Extra Incus config keys of work-vm / test-vm |
