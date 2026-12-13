@@ -72,7 +72,7 @@ claude_tickets_board_repo: my-project   # an issue there lists all open tickets 
 | `claude_tickets_org` / `claude_tickets_bot` | `claude` / `claude-bot` | Organization and bot user |
 | `claude_tickets_bot_token_file` | `""` | `external` only: file on the host with the token of the bot (`host` and `server` make it) |
 | `claude_tickets_projects` | `[]` | Projects: `name`, `path` (under `/workspace`), `base` or `kind: repo` |
-| `claude_tickets_default_model` / `claude_tickets_model_names` | `sonnet` / `{}` | Model of the sessions (labels `model/opus`, `model/sonnet` override it); names for `{model_name}` |
+| `claude_tickets_default_model` / `claude_tickets_model_names` | `sonnet` / `{}` | Model of the sessions (labels `model/opus`, `model/sonnet`, `model/haiku` override it); names for `{model_name}` |
 | `claude_tickets_commit_author` / `claude_tickets_commit_trailer` | `""` / `Co-Authored-By: {model_name} <noreply@anthropic.com>` | Author and trailer (last line) of the commits made by the sessions |
 | `claude_tickets_language` | `English` | Language of the notes |
 | `claude_tickets_board_repo` | `""` | Repository of the board issue |

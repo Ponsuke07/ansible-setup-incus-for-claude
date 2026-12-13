@@ -36,10 +36,10 @@ claude_tickets_bot_token_file: ""
 #     path: /workspace/my-workspace # the directory that has .repo/
 claude_tickets_projects: []
 
-# Model of the sessions; the labels model/opus and model/sonnet override it
+# Model of the sessions; the labels model/opus, model/sonnet and model/haiku override it
 claude_tickets_default_model: sonnet
 # --model alias -> name written in {model_name} of claude_tickets_commit_trailer
-# (the runner knows sonnet and opus; add aliases you use)
+# (the runner knows sonnet, opus and haiku; add aliases you use)
 claude_tickets_model_names: {}
 # Author of the commits of the sessions, "Your Name <you@example.com>" (empty: git's default)
 claude_tickets_commit_author: ""

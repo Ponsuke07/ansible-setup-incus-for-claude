@@ -38,6 +38,7 @@ LABELS = [
     ("interactive", "006b75", False, "Needs /build, Incus, test-vm or a real device: an interactive session takes it", False),
     ("model/opus", "c5def5", True, "Run with Opus", False),
     ("model/sonnet", "c5def5", True, "Run with Sonnet", False),
+    ("model/haiku", "c5def5", True, "Run with Haiku (small, routine checks)", False),
 ]
 TEAM = "claude"
 

@@ -108,13 +108,13 @@ def events():
 # --- setup
 r = subprocess.run(tix + ["setup", "--admin-token-file", "secrets/admin", "--bot", "claude-bot"],
                    capture_output=True, text=True)
-check(r.returncode == 0 and len(st.labels) == 11, "setup creates 11 org labels (with interactive)")
+check(r.returncode == 0 and len(st.labels) == 12, "setup creates 12 org labels (with interactive)")
 check(st.teams and st.teams[0]["units_map"] == {"repo.code": "read", "repo.issues": "write"}
       and st.teams[0]["members"] == ["claude-bot"], "setup: team claude (code read, issues write) with the bot")
 check(len([l for l in st.labels if l.get("is_archived")]) == 5,
       "setup archives the Claude-only labels at once (Forgejo ignores is_archived on create)")
 subprocess.run(tix + ["setup", "--admin-token-file", "secrets/admin", "--bot", "claude-bot"], capture_output=True)
-check(len(st.labels) == 11 and len(st.teams) == 1, "setup is idempotent")
+check(len(st.labels) == 12 and len(st.teams) == 1, "setup is idempotent")
 check({l["name"] for l in st.labels if l.get("is_archived")}
       == {"status/proposed", "status/in-progress", "status/blocked", "status/review",
           "status/failed"}, "setup archives the Claude-only labels")
@@ -124,6 +124,14 @@ subprocess.run(tix + ["setup", "--admin-token-file", "secrets/admin", "--bot", "
 check({l["name"] for l in st.labels if l.get("is_archived")}
       == {"status/proposed", "status/in-progress", "status/blocked", "status/review",
           "status/failed"}, "setup repairs the archived flag of existing labels")
+
+# A Forgejo set up before the newer labels: the runner still starts (warning only)
+newer = [l for l in st.labels if l["name"] in ("interactive", "model/haiku")]
+st.labels[:] = [l for l in st.labels if l not in newer]
+r = run_once()
+check(r.returncode == 0 and "label 'model/haiku' is missing" in r.stderr + r.stdout,
+      "runner starts without the newer labels interactive and model/haiku (warns)")
+st.labels.extend(newer)
 
 # --- round 1: #1 asks a question and splits; #4/#5 heavy; #6 crashes; #7 bad status
 api("POST", f"/repos/{ORG}/demo/issues", {"title": "big task", "body": "do it", "labels": [lid("status/ready"), lid("model/opus")]})
@@ -171,7 +179,7 @@ check(not any(st.comments[("demo", 1)][i]["user"]["login"] != "claude-bot" for i
 # --- round 2: human answers #1 and starts child #9
 api("POST", f"/repos/{ORG}/demo/issues/1/comments", {"body": "answer: yes"})
 api("PUT", f"/repos/{ORG}/demo/issues/1/labels", {"labels": [lid("status/ready"), lid("model/sonnet")]})
-api("PUT", f"/repos/{ORG}/demo/issues/9/labels", {"labels": [lid("status/ready")]})
+api("PUT", f"/repos/{ORG}/demo/issues/9/labels", {"labels": [lid("status/ready"), lid("model/haiku")]})
 t1_before = sh("git", "-C", str(src), "rev-parse", "t/1")
 r = run_once()
 check(r.returncode == 0, "runner round 2 exits 0")
@@ -187,6 +195,9 @@ check(status(1) == ["status/review"], "#1 review after resume (set by the runner
 check(sh("git", "-C", str(src), "log", "--format=%s", "next..t/1").split() == ["final1", "wip1"], "commits on t/1")
 check(subprocess.run(["git", "-C", str(src), "merge-base", "--is-ancestor", t1_before, "t/9"]).returncode == 0,
       "child #9 branched from t/1")
+s9 = [e for e in ev if e.get("n") == 9 and "start" in e]
+check(s9 and s9[0]["model"] == "haiku" and '"Co-Authored-By: Claude Haiku 5.5 <n@x>"' in s9[0]["prompt"],
+      "#9 runs with model/haiku and names Claude Haiku 5.5")
 check(subprocess.run(["git", "-C", str(src), "merge-base", "--is-ancestor", t1_before, "t/4"]).returncode != 0,
       "#4 branched from next (not from t/1)")
 check(status(8) == ["status/proposed"] and not any(e.get("n") == 8 for e in ev), "proposed #8 did not run")
@@ -560,8 +571,10 @@ for variant, body in (("mid-session", "restart-test"), ("ended while down", "res
                        and "pid" in state(rn))
     if "early" in body:
         wait_for(lambda: status(rn) == ["status/review"])
+    t_term = time.time()
     rp1.send_signal(signal.SIGTERM)
     rp1.wait(timeout=30)
+    check(time.time() - t_term < 5, f"restart ({variant}): the runner stops within 5 s of SIGTERM")
     check(started and rp1.returncode == 0, f"restart ({variant}): runner stopped while the session runs")
     if variant == "status before the restart":
         check(status(rn) == ["status/review"], f"restart ({variant}): the first runner set review")
@@ -592,6 +605,30 @@ for variant, body in (("mid-session", "restart-test"), ("ended while down", "res
     if variant == "status before the restart":
         check(not any("without setting a status" in c["body"] for c in st.comments[("demo", rn)]),
               "restart (status before the restart): the status of the session is kept")
+
+# --- SIGTERM while the runner waits for start_gap_seconds before the next start
+gap_cfg = work / "config-gap.toml"
+gap_cfg.write_text(cfg.read_text().replace("start_gap_seconds = 1", "start_gap_seconds = 60"))
+release.unlink(missing_ok=True)
+gap = []
+for i in range(2):
+    api("POST", f"/repos/{ORG}/demo/issues", {"title": f"gap {i}", "body": "restart-test silent", "labels": [lid("status/ready")]})
+    gap.append(max(k[1] for k in st.issues if k[0] == "demo"))
+n_before = len(events())
+rp = subprocess.Popen([sys.executable, str(ROOT / "tix" / "tix.py"), "-c", str(gap_cfg), "run", "--once"],
+                      env=env, stdout=subprocess.PIPE, text=True)
+first = wait_for(lambda: any(e.get("n") in gap and "start" in e for e in events()[n_before:]))
+time.sleep(1)   # the runner is now in the 60 s gap before the second start
+t_term = time.time()
+rp.send_signal(signal.SIGTERM)
+rp.wait(timeout=90)
+check(first and time.time() - t_term < 5, "SIGTERM during the start gap: the runner stops within 5 s")
+check(len([e for e in events()[n_before:] if e.get("n") in gap and "start" in e]) == 1,
+      "SIGTERM during the start gap: the second ticket is not started")
+release.touch()
+wait_for(lambda: any(e.get("n") in gap and "end" in e for e in events()[n_before:]))
+for g in gap:
+    st.issues[("demo", g)]["state"] = "closed"   # keep them out of later rounds
 
 srv.shutdown()
 print(f"\n{len(fails)} failed" if fails else "\nall passed")

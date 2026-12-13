@@ -234,7 +234,7 @@ The names stay as they are in claude-tickets today (not variables). `interactive
 | `status/failed` | Claude | the session ended with an error |
 | `heavy` | human | uses VMs or large builds (limited concurrency) |
 | `interactive` (new) | human / Claude | needs `/build`, Incus, test-vm or real hardware: the runner does not start it; the interactive session takes it over with tix-op |
-| `model/opus`, `model/sonnet` | human | the model to use |
+| `model/opus`, `model/sonnet`, `model/haiku` | human | the model to use |
 
 `status/*` and `model/*` are exclusive labels in Forgejo (one per scope).
 

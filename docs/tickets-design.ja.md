@@ -224,7 +224,7 @@ push する。work-vm の中から Forgejo へ push するものはない。
 | `status/failed` | Claude | セッションがエラーで終わった |
 | `heavy` | 人 | VM や大きなビルドを使う (同時に動かす数を制限する) |
 | `interactive` (新規) | 人 / Claude | `/build`、Incus、test-vm、実機が要る作業。ランナーは始めず、対話セッションが tix-op で引き継ぐ |
-| `model/opus`・`model/sonnet` | 人 | 使うモデルを指定する |
+| `model/opus`・`model/sonnet`・`model/haiku` | 人 | 使うモデルを指定する |
 
 `status/*` と `model/*` は Forgejo の排他ラベル (同じ区分は 1 つだけ)。
 

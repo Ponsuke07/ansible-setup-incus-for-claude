@@ -264,7 +264,7 @@ claude_tickets_commit_author: "Your Name <you@example.com>"
   | `status/proposed` | Claude | a ticket Claude wrote (e.g. split off); you set `ready` if you agree |
   | `status/done` | you | reviewed and merged |
   | `heavy` | you | big builds or VMs: the runner runs fewer of them at once |
-  | `model/opus`, `model/sonnet` | you | the model of the session |
+  | `model/opus`, `model/sonnet`, `model/haiku` | you | the model of the session |
   | `interactive` | you / Claude | the runner does not start it: it needs the interactive session |
 
 - **`interactive` and tix-op**: ticket sessions run in the sandbox in auto mode and cannot use

@@ -58,7 +58,11 @@ LABELS = [  # name, color, exclusive, description
      "start it; the interactive session takes it over"),
     ("model/opus", "c5def5", True, "Run with Opus"),
     ("model/sonnet", "c5def5", True, "Run with Sonnet"),
+    ("model/haiku", "c5def5", True, "Run with Haiku (small, routine checks)"),
 ]
+MODELS = ("opus", "sonnet", "haiku")   # labels model/<name> pick the --model alias
+# Labels added after the first release: the runner starts without them (with a warning)
+OPTIONAL_LABELS = {"interactive", "model/haiku"}
 
 
 SYSTEM_CONFIG = "/etc/claude-tix/config.toml"
@@ -91,7 +95,7 @@ class Forgejo:
         req.add_header("Authorization", "token " + self.token)
         req.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=10) as r:
                 raw = r.read()
         except urllib.error.HTTPError as e:
             raise RuntimeError(f"{method} {path}: {e.code} {e.read()[:300]!r}") from None
@@ -243,6 +247,7 @@ class Runner:
         self.poll = rc.get("poll_seconds", 60)
         self.max_sessions = rc.get("max_sessions", 4)
         self.max_heavy = rc.get("max_heavy", 1)
+        self.stop = []   # set by SIGTERM; tick() looks at it between its stages
         # sessions started at the same moment race on ~/.claude.json: space them out
         self.start_gap = rc.get("start_gap_seconds", 10)
         self.claude = rc.get("claude", "claude")
@@ -253,7 +258,7 @@ class Runner:
         self.trailer = rc.get("commit_trailer", "")
         # --model alias -> name written in {model_name} of commit_trailer
         self.model_names = {"sonnet": "Claude Sonnet 5.5", "opus": "Claude Opus 5.5",
-                            **rc.get("model_names", {})}
+                            "haiku": "Claude Haiku 5.5", **rc.get("model_names", {})}
         self.state_dir = rel(cfg, rc.get("state_dir", "state"))
         self.projects = cfg.get("projects", {})
         self.board_repo = rc.get("board_repo")   # issue in this repo lists all tickets by status
@@ -280,11 +285,11 @@ class Runner:
         self.bot = self.fj.call("GET", "/user")["login"]
         labels = self.fj.call("GET", f"/orgs/{self.org}/labels", limit=100)
         self.label_id = {l["name"]: l["id"] for l in labels}
-        # "interactive" is newer than the others: a Forgejo set up before it keeps working
-        # (run 'tix.py setup' once to create it)
-        if "interactive" not in self.label_id:
-            log("warning: label 'interactive' is missing in the org; run 'tix.py setup'")
-        missing = [n for n, *_ in LABELS if n not in self.label_id and n != "interactive"]
+        # Labels newer than the others: a Forgejo set up before them keeps working
+        # (run 'tix.py setup' once to create them)
+        for name in sorted(OPTIONAL_LABELS - self.label_id.keys()):
+            log(f"warning: label '{name}' is missing in the org; run 'tix.py setup'")
+        missing = [n for n, *_ in LABELS if n not in self.label_id and n not in OPTIONAL_LABELS]
         if missing:
             sys.exit(f"labels missing in org {self.org}: {missing}; run 'tix.py setup' first")
         self.running = {}  # (repo, n) -> dict(proc, heavy, wt, ...)
@@ -382,6 +387,10 @@ class Runner:
   and delete them when done unless the ticket says otherwise.
 - Notes are visible to everyone with access to the ticket: summaries only, no secrets,
   no full logs. Write the notes in {self.language}.
+- Write for a human skimming the ticket: lead with the result, keep each sentence short and
+  about one point (split a sentence rather than chaining clauses), put a long aside in its own
+  sentence or list item rather than in parentheses, and put several items, steps or options in
+  a bullet list.
 """
 
     def prompt_resume(self, repo, n, st, model):
@@ -523,7 +532,7 @@ class Runner:
             self.fj.comment(self.full(repo), n, f"Runner: cannot create the worktree:\n```\n{e.stderr}\n```")
             self.set_status(repo, n, "failed")
             return
-        model = "opus" if "model/opus" in names else "sonnet" if "model/sonnet" in names else self.default_model
+        model = next((m for m in MODELS if f"model/{m}" in names), self.default_model)
         resume = st.get("session_id")
         prompt = self.prompt_resume(repo, n, st, model) if resume else self.prompt_new(repo, issue, wt, branch, base, model)
         cmd = [self.claude, "-p", prompt, "--output-format", "json", "--model", model, *self.claude_args]
@@ -1030,6 +1039,8 @@ class Runner:
         self.process_ops()
         self.cleanup_closed()
         for (repo, n), s in list(self.running.items()):
+            if self.stop:
+                return
             try:
                 self.flush(repo, n, s)
                 if s["proc"].poll() is not None:
@@ -1039,20 +1050,28 @@ class Runner:
                 log(f"error {repo}#{n}: {e}")
         listed = {}
         for repo in self.projects:
+            if self.stop:
+                return
             try:
                 listed[repo] = self.open_issues(repo)
             except Exception as e:
                 log(f"error listing {repo}: {e}")
+        if self.stop:
+            return
         try:
             self.update_board(listed)
         except Exception as e:
             log(f"error updating the board: {e}")
+        if self.stop:
+            return
         board = self.board_number()
         for repo, issues in listed.items():
             if len(self.running) >= self.max_sessions:
                 break
             issues = [i for i in issues if (repo, i["number"]) != (self.board_repo, board)]
             for issue in sorted(issues, key=lambda i: i["number"]):
+                if self.stop:
+                    return
                 key = (repo, issue["number"])
                 # Forgejo ignores the labels filter for org labels: check here
                 names = {l["name"] for l in issue["labels"]}
@@ -1075,7 +1094,11 @@ class Runner:
                 if heavy and sum(s["heavy"] for s in self.running.values()) >= self.max_heavy:
                     continue
                 if self.running and time.time() - self.last_start < self.start_gap:
-                    time.sleep(self.start_gap - (time.time() - self.last_start))
+                    until = self.last_start + self.start_gap
+                    while not self.stop and time.time() < until:
+                        time.sleep(min(1, max(0, until - time.time())))
+                    if self.stop:
+                        return
                 try:
                     self.start(repo, issue)
                 except Exception as e:
@@ -1084,11 +1107,10 @@ class Runner:
 
     def run(self, once=False):
         log(f"runner as {self.bot}, org {self.org}, projects {list(self.projects)}")
-        stop = []
-        signal.signal(signal.SIGTERM, lambda *a: stop.append(1))
+        signal.signal(signal.SIGTERM, lambda *a: self.stop.append(1))
         self.adopt()
         try:
-            while not stop:
+            while not self.stop:
                 self.tick()
                 if once and not self.running:
                     try:   # show the final state
@@ -1098,7 +1120,7 @@ class Runner:
                     break
                 # answer tix-op within a second, check the tickets every poll_seconds
                 until = time.time() + (1 if once else self.poll)
-                while not stop and time.time() < until:
+                while not self.stop and time.time() < until:
                     time.sleep(1)
                     try:
                         self.process_ops()
