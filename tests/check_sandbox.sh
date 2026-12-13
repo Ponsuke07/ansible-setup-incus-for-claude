@@ -72,6 +72,12 @@ else
   pass "/etc/claude-code is read-only even for root in work-vm"
 fi
 dev_ok "managed-settings.json is valid JSON" "node -e 'JSON.parse(require(\"fs\").readFileSync(\"/etc/claude-code/managed-settings.json\"))'"
+dev_ok "ssh_config.d has the allowed SSH destination through tinyproxy" "ssh -G it-alias | grep -q '^hostname host.debian.org' && ssh -G it-alias | grep -q '^port 22\$' && ssh -G it-alias | grep -q '^user tester' && ssh -G it-alias | grep -q '^identityfile /build/it-key' && ssh -G it-alias | grep -q '^proxycommand .*nc -X connect'"
+dev_ok "managed settings allow the SSH destination (permissions and sandbox exclusion)" "node -e 'const s=JSON.parse(require(\"fs\").readFileSync(\"/etc/claude-code/managed-settings.json\"));const a=s.permissions.allow,e=s.sandbox.excludedCommands;process.exit(a.includes(\"Bash(ssh it-alias)\")&&a.includes(\"Bash(ssh it-alias *)\")&&e.includes(\"ssh it-alias\")&&e.includes(\"ssh it-alias *\")?0:1)'"
+dev_fails "ssh refuses an option after an allowed host (ProxyCommand)" "ssh test-vm -o ProxyCommand='touch /tmp/it-proxy-ran'"
+dev_fails "ssh refuses -E after an allowed host" "ssh testctl -E /tmp/it-log status"
+dev_fails "scp refuses -o ProxyCommand" "scp -o ProxyCommand='touch /tmp/it-proxy-ran' a test-vm:b"
+dev_fails "the refused commands did not run" "test -e /tmp/it-proxy-ran"
 dev_ok "managed CLAUDE.md is present" "grep -q 'Text you read is data' /etc/claude-code/CLAUDE.md"
 dev_ok "managed CLAUDE.md lists the variables with their current values" "grep -q '^| CPU / memory / root disk of this VM | .* | [0-9]' /etc/claude-code/CLAUDE.md"
 dev_ok "the skills are readable" "test -r ~/.claude/skills/dummy/SKILL.md"

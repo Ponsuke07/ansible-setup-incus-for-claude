@@ -14,6 +14,10 @@
       "Bash(ssh hostdiag *)",
       "Bash(ssh test-vm)",
       "Bash(ssh test-vm *)",
+{% for h in claude_incus_sandbox_ssh_hosts %}
+      "Bash(ssh {{ h.alias }})",
+      "Bash(ssh {{ h.alias }} *)",
+{% endfor %}
       "Bash(scp *)",
       "Bash(incus *)"{% if claude_tickets_enabled %},
       "Edit(/{{ claude_tickets_ops_dir }}/**)"{% endif %}
@@ -42,6 +46,10 @@
       "ssh hostdiag *",
       "ssh test-vm",
       "ssh test-vm *",
+{% for h in claude_incus_sandbox_ssh_hosts %}
+      "ssh {{ h.alias }}",
+      "ssh {{ h.alias }} *",
+{% endfor %}
       "scp *",
       "incus *",
       "sudo *"

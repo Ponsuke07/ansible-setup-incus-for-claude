@@ -57,6 +57,8 @@ claude_incus_sandbox_test_usb_devices:
 claude_incus_sandbox_connect_ports: [443, 22]
 claude_incus_sandbox_ssh_via_proxy_hosts:
   - "*.example.invalid"
+claude_incus_sandbox_ssh_hosts:
+  - {alias: it-alias, hostname: host.debian.org, port: 22, user: tester, identity_file: /build/it-key}
 claude_incus_sandbox_upstream_bypass_domains:
   - ".example.invalid"
 

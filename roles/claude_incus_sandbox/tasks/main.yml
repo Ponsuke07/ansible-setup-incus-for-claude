@@ -408,6 +408,27 @@
         tasks_from: check.yml
         public: true
 
+    # After the ticket check: it adds the Forgejo host to the allowed domains
+    - name: Check the allowed SSH destinations
+      ansible.builtin.assert:
+        that:
+          - item.alias is defined and item.alias is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+          - item.hostname is defined and item.hostname is match('^[A-Za-z0-9.-]+$')
+          - item.port | default(22) | string is match('^[0-9]+$')
+          - item.port | default(22) | int >= 1 and item.port | default(22) | int <= 65535
+          - item.port | default(22) | int in claude_incus_sandbox_connect_ports | map('int') | list
+          - item.user | default('dev') is match('^[A-Za-z0-9._-]+$')
+          - item.identity_file | default('/') is match('^/[A-Za-z0-9._/-]+$')
+          - item.hostname is search('(?:' ~ ((claude_incus_sandbox_allowed_domains + claude_tickets_allowed_domains) | join(')|(?:')) ~ ')')
+        fail_msg: >-
+          claude_incus_sandbox_ssh_hosts item {{ item }} is invalid: alias, hostname, port, user and
+          identity_file (absolute path) must use plain characters, the port must be in
+          claude_incus_sandbox_connect_ports, and the hostname must match claude_incus_sandbox_allowed_domains.
+        quiet: true
+      loop: "{{ claude_incus_sandbox_ssh_hosts }}"
+      loop_control:
+        label: "{{ item.alias | default('?') }}"
+
     - name: 00. Initialize dedicated Incus project and profile
       ansible.builtin.import_tasks: 00_project.yml
 

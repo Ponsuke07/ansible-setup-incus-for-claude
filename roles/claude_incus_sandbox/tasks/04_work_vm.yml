@@ -223,6 +223,48 @@
       register: _claude_incus_sandbox_work_ssh_proxy_absent
       notify: Mark the work-vm snapshot as outdated
 
+    # Allowed SSH destinations (claude_incus_sandbox_ssh_hosts): the settings allow them
+    - name: Write the allowed SSH destinations
+      ansible.builtin.copy:
+        dest: /etc/ssh/ssh_config.d/61-claude-sandbox-hosts.conf
+        mode: "0644"
+        content: |
+          # Managed by Ansible: SSH destinations Claude may use without a confirmation
+          {% for h in claude_incus_sandbox_ssh_hosts %}
+          Host {{ h.alias }}
+            HostName {{ h.hostname }}
+            Port {{ h.port | default(22) }}
+          {% if h.user is defined %}
+            User {{ h.user }}
+          {% endif %}
+          {% if h.identity_file is defined %}
+            IdentityFile {{ h.identity_file }}
+            IdentitiesOnly yes
+          {% endif %}
+            ProxyCommand /usr/bin/nc -X connect -x {{ _claude_incus_sandbox_work_gw }}:{{ claude_incus_sandbox_proxy_port }} %h %p
+          {% endfor %}
+      when: claude_incus_sandbox_ssh_hosts | length > 0
+      notify: Mark the work-vm snapshot as outdated
+
+    - name: Remove the allowed SSH destinations (none)
+      ansible.builtin.file:
+        path: /etc/ssh/ssh_config.d/61-claude-sandbox-hosts.conf
+        state: absent
+      when: claude_incus_sandbox_ssh_hosts | length == 0
+      notify: Mark the work-vm snapshot as outdated
+
+    # The settings allow "ssh <alias> *" and "scp *" outside the Claude Code sandbox, but OpenSSH
+    # also reads options after the host (-o ProxyCommand=...). The guards refuse them.
+    - name: Install the guards of ssh and scp (no options that run local commands)
+      ansible.builtin.copy:
+        src: claude-ssh-guard
+        dest: "/usr/local/bin/{{ item }}"
+        mode: "0755"
+      loop:
+        - ssh
+        - scp
+      notify: Mark the work-vm snapshot as outdated
+
     - name: Ensure dev user exists
       ansible.builtin.import_tasks: _ensure_user.yml
       vars:

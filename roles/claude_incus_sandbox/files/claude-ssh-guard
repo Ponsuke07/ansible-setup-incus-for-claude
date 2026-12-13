@@ -1,0 +1,52 @@
+#!/bin/bash
+# Managed by Ansible. Installed as /usr/local/bin/ssh and /usr/local/bin/scp in work-vm.
+#
+# The managed settings allow "ssh <alias> *" and "scp *" and run them outside the Claude Code
+# sandbox. OpenSSH also reads options after the host (ssh test-vm -o ProxyCommand=...), and
+# scp takes -o, -F, -S and similar, so a local command could run outside the sandbox.
+# This guard refuses those before the real command runs.
+set -u
+name=${0##*/}
+die() { echo "$name: $*" >&2; exit 2; }
+
+case $name in
+ssh)
+  # A call that starts with an option is not matched by the allow rules (it asks the user),
+  # so it passes unchanged. Otherwise the first word is the host; after it, options end at
+  # the first word that is not an option, or at "--".
+  if [ $# -gt 1 ] && [ "${1#-}" = "$1" ]; then
+    for a in "${@:2}"; do
+      case $a in
+      --) break ;;
+      -*) die "option '$a' after the host is refused (put the remote command first, or use '--')" ;;
+      *) break ;;
+      esac
+    done
+  fi
+  exec /usr/bin/ssh "$@"
+  ;;
+scp)
+  # Only options that cannot run a local command or write a file: -r -q -p -C -v -3 -4 -6 -B -T -O
+  # and -P <port> / -l <kbit/s>. Everything else (-o -F -S -J -i -D ...) needs the user.
+  skip=0
+  for a in "$@"; do
+    if [ "$skip" = 1 ]; then
+      skip=0
+      continue
+    fi
+    case $a in
+    --) break ;;
+    -P | -l) skip=1 ;;
+    -[Pl]*) ;;
+    -[rqpCv346BTO]*)
+      case ${a#-} in
+      *[!rqpCv346BTO]*) die "option '$a' is refused" ;;
+      esac
+      ;;
+    -*) die "option '$a' is refused" ;;
+    esac
+  done
+  exec /usr/bin/scp "$@"
+  ;;
+*) die "unexpected name" ;;
+esac

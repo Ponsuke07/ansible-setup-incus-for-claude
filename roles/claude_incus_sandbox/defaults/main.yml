@@ -152,6 +152,15 @@ claude_incus_sandbox_connect_ports: [443]
 # tinyproxy (ProxyCommand nc -X connect). The host names must also match
 # claude_incus_sandbox_allowed_domains, and the ports must be in claude_incus_sandbox_connect_ports.
 claude_incus_sandbox_ssh_via_proxy_hosts: []
+# SSH destinations Claude may use without a confirmation. Each item: alias, hostname, port,
+# user, identity_file (optional). The playbook writes a "Host <alias>" block (through
+# tinyproxy) to /etc/ssh/ssh_config.d/ in work-vm and allows "ssh <alias>" and
+# "ssh <alias> *" in the managed settings, also outside the sandbox. Any command can then be
+# sent to the alias: limit it by the rights of the user on the server. The hostname must match
+# claude_incus_sandbox_allowed_domains and the port must be in claude_incus_sandbox_connect_ports.
+# The playbook does not create the key: put it where identity_file says (e.g. under /build).
+# Example: {alias: myserver, hostname: server.example.lan, port: 22, user: claude, identity_file: /build/myserver-ssh/id_ed25519}
+claude_incus_sandbox_ssh_hosts: []
 
 # If the workspace mount source of an existing work-vm differs from claude_incus_sandbox_project_src,
 # the playbook stops with an error by default. Set to true only when intentionally switching it
