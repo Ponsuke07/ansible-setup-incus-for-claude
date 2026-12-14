@@ -160,7 +160,7 @@ check([x for x in off["tinyproxy.conf"].splitlines() if x.startswith("ConnectPor
 
 # --- external, plain HTTP on a LAN address, with the build data disk
 on = scenario("external over http", {
-    "claude_tickets_forgejo_mode": "external", "claude_tickets_forgejo_url": "http://192.168.3.200:3000/",
+    "claude_tickets_forgejo_mode": "external", "claude_tickets_forgejo_url": "http://192.0.2.10:3000/",
     "claude_tickets_bot_token_file": "/etc/claude-tix-host/bot-token",
     "claude_tickets_projects": [{"name": "demo", "path": "/workspace/demo", "base": "next"},
                                 {"name": "demo-manifest", "kind": "repo", "path": "/workspace/demo-repo"},
@@ -173,16 +173,16 @@ s = json.loads(on["claude_settings.json"])
 check("Read(//etc/claude-tix/bot-token)" in s["permissions"]["deny"]
       and "Edit(//opt/claude-tix/**)" in s["permissions"]["deny"], "external: managed settings deny the token and the runner")
 check("Edit(//run/user/1000/claude-tix/ops/**)" in s["permissions"]["allow"], "external: the ops directory is writable")
-check(on["allowed_domains"].splitlines()[-1] == r"^192\.168\.3\.200$", "external: the Forgejo host is in the allowlist")
+check(on["allowed_domains"].splitlines()[-1] == r"^192\.0\.2\.10$", "external: the Forgejo host is in the allowlist")
 check([x for x in on["tinyproxy.conf"].splitlines() if x.startswith("ConnectPort")] == ["ConnectPort 443"],
       "external over http: no extra CONNECT port")
 md = on["CLAUDE.md"]
-check("## Tickets on Forgejo" in md and "`http://192.168.3.200:3000`" in md and "`claude-bot`" in md
+check("## Tickets on Forgejo" in md and "`http://192.0.2.10:3000`" in md and "`claude-bot`" in md
       and "/opt/claude-tix/tix/tix-op" in md and "tix-note --label interactive" in md and "do not use `tix-op`" in md
       and "`/etc/claude-tix/bot-token`" in md and "user service `claude-tix`" in md, "external: CLAUDE.md section")
 check(md.endswith("not from this VM.\n"), "external: CLAUDE.md ends with the section")
 c = tix_load_config(on["config.toml"])
-check(c["forgejo"] == {"url": "http://192.168.3.200:3000", "org": "claude", "token_file": "/etc/claude-tix/bot-token"},
+check(c["forgejo"] == {"url": "http://192.0.2.10:3000", "org": "claude", "token_file": "/etc/claude-tix/bot-token"},
       "config: forgejo")
 r = c["runner"]
 check(r["git_author"] == 'git -c user.name="Test User" -c user.email=test@example.invalid commit'

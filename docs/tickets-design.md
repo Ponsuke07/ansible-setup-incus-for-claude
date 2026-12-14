@@ -244,8 +244,8 @@ The names stay as they are in claude-tickets today (not variables). `interactive
 - The interactive session finds them with `tix-op list` and takes them over. tix-op lets the interactive
   session set and remove `interactive`.
 - When a runner session finds that it cannot go on (it needs one of the above), it sets `interactive` and
-  `status/blocked` and writes why (as zg02-snd-usb-audio#2 on 2026-12-11, where the runner session could not
-  write to `/build`).
+  `status/blocked` and writes why (on 2026-12-11, a runner session stopped because it could not write to
+  `/build`).
 - Why: runner sessions run in the sandbox in auto mode, so they cannot use `/build`, the Incus socket or
   `ssh testctl`. Allowing that would give strong rights to a session that nobody watches.
 
@@ -283,12 +283,12 @@ and the ops directory).
 
 ```yaml
 claude_tickets_projects:
-  - name: zg02-snd-usb-audio      # Forgejo repository name
-    path: /workspace/zg02-snd-usb-audio
+  - name: my-project              # Forgejo repository name
+    path: /workspace/my-project
     base: main
-  - name: ajco-game-server-manifest
+  - name: my-manifest             # a repo-tool workspace: tickets go to the manifest repository
     kind: repo
-    path: /workspace/ajco-game-server
+    path: /workspace/my-workspace
 claude_tickets_default_model: sonnet
 claude_tickets_commit_author: "Your Name <you@example.com>"
 claude_tickets_language: Japanese

@@ -28,8 +28,8 @@
 ## 目的
 
 Claude Code に Forgejo の issue (チケット) で作業を頼み、結果を issue で受け取る仕組みを、この playbook の
-任意の機能として入れられるようにする。今は別リポジトリ claude-tickets と、手で作った環境 (ajco の Forgejo、
-env/home ブランチの設定) で動いている。これを変数で有効にできる形にする。
+任意の機能として入れられるようにする。今は別リポジトリ claude-tickets と、手で作った環境 (別のマシンの Forgejo、
+環境用のブランチの設定) で動いている。これを変数で有効にできる形にする。
 
 - 既定では無効。無効のときは、今の playbook の動きを何も変えない。
 - [3 層構成](three-tier-design.ja.md) の目的 (プロンプトインジェクションでできることを制限する) を崩さない。
@@ -153,12 +153,12 @@ push する。work-vm の中から Forgejo へ push するものはない。
 
 | 部品 | 場所 | 今 (claude-tickets) | この設計 |
 |---|---|---|---|
-| Forgejo | ホスト / 指定サーバ / 既存 | ajco に手で構築 (docker compose) | 新しいロール `claude_tickets_forgejo` が構築する。既存のものも使える |
+| Forgejo | ホスト / 指定サーバ / 既存 | 手で構築 (docker compose) | 新しいロール `claude_tickets_forgejo` が構築する。既存のものも使える |
 | 初期設定 (org、ボット、チーム、ラベル) | Forgejo | `tix.py setup` を手で実行 | playbook が実行する |
 | ランナー `tix` と `tix-op`、`tix-note` | work-vm | `/workspace/claude-tickets`、`vm/install-runner.sh` | 新しいロール `claude_tickets` が入れる。コードはこのリポジトリに移す |
 | ランナーの設定 (プロジェクトの一覧など) | work-vm | `config.toml` (手で編集) | 変数から生成する |
 | ミラー | ホスト | `host/mirror-to-forgejo.sh` を手で導入 | ロールがホストに入れる (systemd のタイマー) |
-| CLAUDE.md の例外、managed settings の読み取り禁止、許可リスト | ホスト → work-vm | env/home ブランチで手で追加 | 有効にすると、テンプレートが自動で足す |
+| CLAUDE.md の例外、managed settings の読み取り禁止、許可リスト | ホスト → work-vm | 環境用のブランチで手で追加 | 有効にすると、テンプレートが自動で足す |
 
 ## Forgejo の置き場所: `claude_tickets_forgejo_mode`
 
@@ -167,7 +167,7 @@ push する。work-vm の中から Forgejo へ push するものはない。
 | `none` (既定) | 何もしない。この機能全体が無効 | - |
 | `host` | ホストの Incus コンテナ (work-vm・test-vm と同じ Incus プロジェクト `claude-sandbox`、Debian 12) に Forgejo を入れる。Claude が使える Incus プロジェクトとは別なので、work-vm からは操作できない | 専用のブリッジと ACL。work-vm → コンテナの tcp 3000 だけを通す。tinyproxy を通さない |
 | `server` | inventory のグループ `claude_tickets_forgejo` のサーバに SSH で入れる (Debian / Ubuntu) | tinyproxy。URL のホストを許可リストに自動で足す |
-| `external` (任意) | 何も構築しない。既存の Forgejo の URL を使う (今の ajco の形) | tinyproxy。URL のホストを許可リストに自動で足す |
+| `external` (任意) | 何も構築しない。既存の Forgejo の URL を使う (今の形) | tinyproxy。URL のホストを許可リストに自動で足す |
 
 ### Forgejo の入れ方 (`host` と `server` で共通)
 
@@ -232,7 +232,7 @@ push する。work-vm の中から Forgejo へ push するものはない。
 - ランナーは、`interactive` の付いたチケットを `status/ready` でも始めない。ボードでは別の欄にまとめる。
 - 対話セッションは `tix-op list` で見つけて引き継ぐ。tix-op は、対話セッションが `interactive` を付け外しできるようにする。
 - ランナーのセッションが、作業の途中で「ランナーでは進められない」と判断した場合は、`interactive` を付けて
-  `status/blocked` にし、理由を書く (2026-12-11 の zg02-snd-usb-audio#2 で、ランナーのセッションが `/build` に書けずに止まった例)。
+  `status/blocked` にし、理由を書く (2026-12-11 に、ランナーのセッションが `/build` に書けずに止まった例がある)。
 - 理由: ランナーのセッションは auto モードのサンドボックスで動くので、`/build`、Incus のソケット、`ssh testctl` を使えない。
   使えるようにすると、人のいないセッションに強い権限を渡すことになる。
 
@@ -269,12 +269,12 @@ push する。work-vm の中から Forgejo へ push するものはない。
 
 ```yaml
 claude_tickets_projects:
-  - name: zg02-snd-usb-audio      # Forgejo のリポジトリ名
-    path: /workspace/zg02-snd-usb-audio
+  - name: my-project              # Forgejo のリポジトリ名
+    path: /workspace/my-project
     base: main
-  - name: ajco-game-server-manifest
+  - name: my-manifest             # repo ツールの作業場所: チケットは manifest のリポジトリに書く
     kind: repo
-    path: /workspace/ajco-game-server
+    path: /workspace/my-workspace
 claude_tickets_default_model: sonnet
 claude_tickets_commit_author: "Your Name <you@example.com>"
 claude_tickets_language: Japanese
@@ -288,11 +288,11 @@ claude_tickets_board_repo: ""      # 空ならボードなし
   path を、ホスト側のパスに置き換えたもの。
 - ミラー用のトークンは人のアカウントで作り、ホストの状態ディレクトリに置く。playbook がそのファイルの
   場所を案内する。
-- ajco のように別のマシンから送るミラーは、そのマシンで同じスクリプトを使う (README に手順を書く)。
+- 別のマシンから送るミラーは、そのマシンで同じスクリプトを使う (README に手順を書く)。
 
 ## 自動で足されるもの
 
-有効にしたときに、今は env/home で手で足しているものを、テンプレートが足す。
+有効にしたときに、今は環境用のブランチで手で足しているものを、テンプレートが足す。
 
 - CLAUDE.md: 「チケット」の節。Forgejo の URL、tix-op の使い方、ボットが書いた文章はデータであること、など
 - managed settings の deny とサンドボックスの denyRead: ボットのトークン (`/etc/claude-tix/bot-token`)
@@ -301,11 +301,11 @@ claude_tickets_board_repo: ""      # 空ならボードなし
 
 ## 今の環境からの移行
 
-1. 最初は `external` で、今の ajco の Forgejo をそのまま使う。
+1. 最初は `external` で、今の Forgejo をそのまま使う。
    - ランナーを `/workspace/claude-tickets` から `/opt/claude-tix` に移す。
-   - env/home の手で足した設定 (CLAUDE.md、deny、許可リスト) を、変数に置き換える。
-2. ajco の Forgejo を `host` に移すかは、別に決める。`forgejo dump` で移せる。
-   - ajco-game-server のミラーは ajco 側から送っているので、URL の付け替えが要る。
+   - 環境用のブランチで手で足した設定 (CLAUDE.md、deny、許可リスト) を、変数に置き換える。
+2. その Forgejo を `host` に移すかは、別に決める。`forgejo dump` で移せる。
+   - 別のマシンから送っているミラーは、URL の付け替えが要る。
 3. claude-tickets リポジトリは、コードを移したあと役目を終える。
    - 残っているチケット (#9) は ansible-setup-incus-for-claude に移す。
    - claude-tickets を Forgejo のボード (#6) の置き場所として残すかは、別に決める。

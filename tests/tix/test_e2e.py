@@ -385,7 +385,7 @@ k1 = [c for c in ags_comments(1) if "I keep its worktree" in c]
 check(len(k1) == 1 and "games/a" in k1[0] and ws1.exists(), "repo #1 closed, not merged: kept, one comment")
 k3 = [c for c in ags_comments(3) if "I keep its worktree" in c]
 check(len(k3) == 1 and "uncommitted" in k3[0] and Path(f"{ags}-t3").exists(), "repo #3 closed with uncommitted changes: kept")
-# a human merges t/1 on ajco and syncs: the checkout's HEAD now contains it
+# a human merges t/1 upstream and syncs: the checkout's HEAD now contains it
 sh("git", "-C", str(ags / "games" / "a"), "fetch", "-q", str(ws1 / "games" / "a"), "t/1")
 sh("git", "-C", str(ags / "games" / "a"), "checkout", "-q", "--detach", "FETCH_HEAD")
 run_once()

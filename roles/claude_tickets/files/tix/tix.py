@@ -15,7 +15,7 @@ worktree (written by tix-note), which the runner posts as comments / label chang
 
 A project is one git repository (kind "git": one worktree per ticket) or a repo-tool
 workspace (kind "repo": per ticket, a directory with a clone of every repository of the
-manifest; see docs/ajco-game-server.md).
+manifest; see docs/tickets.md).
 """
 import argparse
 import hashlib
@@ -453,7 +453,7 @@ class Runner:
                 # avoids hard links, which /workspace (a shared folder) does not have
                 git("clone", "-q", "--no-local", "--no-checkout", str(origin), str(dst))
                 remotes = git("-C", str(origin), "remote").split()
-                if remotes:   # the URL the human syncs from (Forgejo); pushInsteadOf on the host sends pushes to ajco
+                if remotes:   # the URL the human syncs from (Forgejo); a pushInsteadOf on the host may send pushes elsewhere
                     git("-C", str(dst), "remote", "set-url", "origin", git("-C", str(origin), "remote", "get-url", remotes[0]))
                 start = git("-C", str(origin), "rev-parse", "HEAD")
                 if parent and subprocess.run(["git", "-C", str(parent / path), "rev-parse", "--verify", "-q",
@@ -755,7 +755,7 @@ class Runner:
 
     def cleanup_workspace(self, repo, n, st):
         """kind "repo": remove <path>-t<n>/ if each clone is clean and its branch has no
-        commits or they are in the human's checkout (merged on ajco, then repo sync)."""
+        commits or they are in the human's checkout (merged upstream, then repo sync)."""
         src = Path(self.projects[repo]["path"])
         ws, branch = Path(st["worktree"]), st.get("branch", f"t/{n}")
         if not ws.exists():
@@ -769,7 +769,7 @@ class Runner:
             origin = src / ".repo" / "manifests" if path == "manifest" else src / path
             if self.git("-C", str(origin), "merge-base", "--is-ancestor", tip, "HEAD").returncode != 0:
                 return (f"`{path}`: `{branch}` has commits that are not in `{origin}` "
-                        "(merge them on ajco, then repo sync on the host)")
+                        "(merge them upstream, then repo sync on the host)")
         shutil.rmtree(ws)
         return None
 

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent / "roles" / "claude_tickets
 work = Path(os.environ.get("TIX_TEST_TMP", "/var/tmp/tix-test")) / f"mirror-{int(time.time())}"
 srvroot = work / "forgejo"
 srvroot.mkdir(parents=True)
-TOKEN, USER, ORG = "tok123", "yamaned", "claude"
+TOKEN, USER, ORG = "tok123", "alice", "claude"
 seen_auth = []
 
 
@@ -105,7 +105,7 @@ def remote_refs(name):
     return sorted(out)
 
 
-# local repositories: a normal one, a bare one (as on ajco), a directory that is not git
+# local repositories: a normal one, a bare one (as on a git server), a directory that is not git
 a = work / "ws" / "proj-a"
 a.mkdir(parents=True)
 g(a, "init", "-q", "-b", "main")
@@ -115,7 +115,7 @@ g(a, "commit", "-qm", "one")
 g(a, "branch", "next")
 g(a, "branch", "t/12")
 g(a, "tag", "v1")
-bare = work / "git-local" / "ajco-game-server-tools.git"
+bare = work / "git-local" / "myapp-tools.git"
 sh("git", "clone", "-q", "--bare", str(a), str(bare))
 notgit = work / "ws" / "plain"
 notgit.mkdir()
@@ -151,21 +151,21 @@ r = mirror()
 check(r.returncode == 1 and "does not exist" in r.stderr and not (srvroot / ORG).exists(),
       "missing repo is reported, nothing created (AUTO_CREATE=0)")
 
-# 2. AUTO_CREATE=1 with the ajco-style glob block and a non-git entry
+# 2. AUTO_CREATE=1 with a glob block of bare repositories and a non-git entry
 write_conf(1, f'''REPOS+=("proj-a {a}")
 REPOS+=("plain {notgit}")
-for p in {work}/git-local/ajco-game-server-*.git; do REPOS+=("$(basename "$p" .git) $p"); done''')
+for p in {work}/git-local/myapp-*.git; do REPOS+=("$(basename "$p" .git) $p"); done''')
 r = mirror("-n")
 check(r.returncode == 1 and "plain" in r.stderr and not (srvroot / ORG).exists(), "dry run creates and pushes nothing")
 r = mirror()
 print(r.stdout + r.stderr)
-check("created claude/proj-a" in r.stdout and "created claude/ajco-game-server-tools" in r.stdout,
+check("created claude/proj-a" in r.stdout and "created claude/myapp-tools" in r.stdout,
       "repositories created, including the one from the glob")
 check(r.returncode == 1 and "skip plain: " in r.stderr and "created claude/plain" not in r.stdout,
       "directory that is not a repository (here: inside one) is skipped (exit 1)")
 want = ["refs/heads/main", "refs/heads/next", "refs/heads/t/12", "refs/tags/v1"]
 check(remote_refs("proj-a") == want, "proj-a: all branches and tags mirrored")
-check(remote_refs("ajco-game-server-tools") == want, "bare repo mirrored the same way")
+check(remote_refs("myapp-tools") == want, "bare repo mirrored the same way")
 check(sh("git", "-C", str(srvroot / ORG / "proj-a.git"), "rev-parse", "main") == g(a, "rev-parse", "main"), "same commit")
 
 # 3. changes: new commit, rewritten branch, deleted branch
@@ -185,7 +185,7 @@ check(sh("git", "-C", str(srvroot / ORG / "proj-a.git"), "rev-parse", "next") ==
 r = mirror()
 check(r.returncode == 0 and "(0 refs changed)" in r.stdout, "third run: nothing to push")
 
-# 3b. a pushInsteadOf in ~/.gitconfig for the Forgejo URL (as the host has for ajco) is ignored
+# 3b. a pushInsteadOf in ~/.gitconfig for the Forgejo URL (as a host may have for a git server) is ignored
 home = work / "home"
 home.mkdir()
 (home / ".gitconfig").write_text(f'[url "{work}/nowhere/"]\n\tpushInsteadOf = {url}/{ORG}/\n')
