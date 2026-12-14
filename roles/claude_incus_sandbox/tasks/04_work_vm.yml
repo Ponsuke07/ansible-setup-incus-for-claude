@@ -39,7 +39,10 @@
 - name: Configure work-vm
   delegate_to: "{{ claude_incus_sandbox_work_vm }}"
   vars:
-    _claude_incus_sandbox_no_proxy: "localhost,127.0.0.1,.incus,{{ claude_incus_sandbox_test_vm_ip }}"
+    # The Forgejo container of the tickets (host) is reached directly, not through tinyproxy
+    _claude_incus_sandbox_no_proxy: >-
+      {{ (['localhost', '127.0.0.1', '.incus', claude_incus_sandbox_test_vm_ip]
+          + ([claude_tickets_forgejo_ip] if claude_tickets_forgejo_mode == 'host' else [])) | join(',') }}
   block:
     - name: Bootstrap work-vm (apt proxy, python3) and wait for Ansible
       ansible.builtin.import_tasks: _bootstrap_instance.yml

@@ -6,6 +6,9 @@ ConditionPathExists={{ claude_tickets_mirror_token_file }}
 [Service]
 Type=oneshot
 User={{ _claude_tickets_mirror_user }}
+{% if claude_tickets_mirror_no_proxy %}
+Environment="no_proxy={{ claude_tickets_mirror_no_proxy }}" "NO_PROXY={{ claude_tickets_mirror_no_proxy }}"
+{% endif %}
 ExecStart={{ claude_tickets_mirror_lib_dir }}/mirror-to-forgejo.sh -c {{ claude_tickets_mirror_state_dir }}/mirror.conf
 # a stalled push ends anyway (git stops after a minute without progress, curl after one)
 TimeoutStartSec=30min

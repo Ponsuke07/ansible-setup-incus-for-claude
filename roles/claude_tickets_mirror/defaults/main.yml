@@ -9,6 +9,14 @@ claude_tickets_mirror_enabled: false
 claude_tickets_mirror_url: "{{ claude_tickets_forgejo_url | default('') }}"
 claude_tickets_mirror_org: "{{ claude_tickets_org | default('claude') }}"
 
+# no_proxy of the mirror service (a proxy may also come from ~/.curlrc). Default: the no_proxy
+# of the shell that runs the playbook, plus the Forgejo the playbook builds (host, server).
+claude_tickets_mirror_no_proxy: >-
+  {{ ((lookup('ansible.builtin.env', 'no_proxy') or lookup('ansible.builtin.env', 'NO_PROXY')).split(',')
+      + ([claude_tickets_mirror_url | urlsplit('hostname')]
+         if claude_tickets_forgejo_mode | default('none') in ['host', 'server'] else []))
+     | select | map('trim') | select | unique | join(',') }}
+
 # The Forgejo account that owns the token (a human account; the token needs
 # "repository: Read and write", and "organization: Read and write" for auto_create).
 # No default.

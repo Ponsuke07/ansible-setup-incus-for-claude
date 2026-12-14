@@ -148,6 +148,10 @@ claude_tickets_forgejo_sha256: "<forgejo-12.0.0-linux-amd64 の sha256>"
 - サービスはホストのワークスペースの所有者として動きます (`claude_tickets_mirror_user` で変更可)。
   こうすると、git が dubious ownership で止まらず、ログインしていなくても動き (linger 不要)、トークンはその
   ユーザーだけが読めます。
+- サービスの `no_proxy` は `claude_tickets_mirror_no_proxy` です。既定は playbook を実行したシェルの
+  `no_proxy` に、playbook が作る Forgejo のホスト (`host`、`server`) を足したものです。環境変数や
+  `~/.curlrc` のプロキシをその Forgejo に使わないためです。`external` では Forgejo のホストを足しません。
+  その Forgejo にプロキシを使わないなら、`claude_tickets_mirror_no_proxy` に自分で足してください。
 - スクリプトは `~/.gitconfig` と `/etc/gitconfig` を読まないので、`url.*.pushInsteadOf` で push 先が
   変わることはありません。`/workspace` のリポジトリは work-vm から変えられるので、そこからは push
   しません。`<state dir>/forgejo-mirror/cache/` の bare のコピーに fetch し、そこからフックなしで

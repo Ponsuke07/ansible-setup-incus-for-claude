@@ -174,6 +174,11 @@ claude_tickets_mirror_forgejo_user: "alice"   # the human account that owns the 
 - The service runs as the owner of the host workspace (`claude_tickets_mirror_user` overrides
   it): this way git does not stop with "dubious ownership", the service runs without a login session
   (no linger needed), and only that user can read the token.
+- The service gets `no_proxy` from `claude_tickets_mirror_no_proxy`: by default the `no_proxy` of
+  the shell that runs the playbook, plus the host of the Forgejo the playbook builds (`host`,
+  `server`), so that a proxy of the environment or of `~/.curlrc` is not used for it. With
+  `external`, the host of your Forgejo is not added: if a proxy must not be used for it, add it to
+  `claude_tickets_mirror_no_proxy` yourself.
 - The script ignores `~/.gitconfig` and `/etc/gitconfig`, so a `url.*.pushInsteadOf` there cannot
   redirect the push. work-vm can change the repositories in `/workspace`, so the script does not
   push from them: it fetches them into a bare copy in `<state dir>/forgejo-mirror/cache/` and

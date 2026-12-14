@@ -53,6 +53,11 @@ check_not "no temporary apt proxy device is left" bash -c "$SUDO incus --project
 
 section "2. network"
 check "work-vm reaches Forgejo on $IP:$PORT" as_dev "curl -sS -m 10 --noproxy '*' -o /dev/null $IP:$PORT/api/healthz"
+check "work-vm reaches Forgejo with its proxy settings (NO_PROXY)" as_dev "set -a; . /etc/environment; set +a; curl -sSf -m 10 -o /dev/null $IP:$PORT/api/healthz"
+# The mirror URL defaults to claude_tickets_forgejo_url (of the vars file)
+MIRROR_HOST=$(get_var claude_tickets_forgejo_url "$1" | sed 's|^[a-z]*://||; s|[:/].*||')
+check "the mirror service does not use a proxy for Forgejo (no_proxy has $MIRROR_HOST)" \
+  grep -Eq "no_proxy=([^\"]*,)?${MIRROR_HOST//./\\.}(,|\")" "/etc/systemd/system/claude-forgejo-mirror-$PROJECT.service"
 check_not "work-vm cannot reach another port of the container (22)" as_dev "curl -sS -m 5 --noproxy '*' -o /dev/null $IP:22"
 check_not "the container has no egress (the work bridge gateway)" inc exec "$C" -- bash -c "exec 3<>/dev/tcp/$(get_var claude_incus_sandbox_work_cidr "$1" | cut -d/ -f1)/8888"
 check_not "the container has no egress (an address of the Internet)" inc exec "$C" -- bash -c "timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'"

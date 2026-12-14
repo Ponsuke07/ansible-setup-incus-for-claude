@@ -283,6 +283,18 @@ if [ "${TIX_MODE:-none}" != none ]; then
   else
     fail "mirror: wrong repositories in $conf"
   fi
+  # external: the playbook adds neither the host of the Forgejo nor the container address
+  if [ "$TIX_MODE" = external ]; then
+    if [ -f "/etc/systemd/system/$MIRROR.service" ] \
+        && ! grep -q 'no_proxy=.*forgejo\.example\.invalid' "/etc/systemd/system/$MIRROR.service"; then
+      pass "mirror: no_proxy of the service leaves out the external Forgejo"
+    else
+      fail "mirror: $MIRROR.service is missing, or its no_proxy has the external Forgejo"
+    fi
+    TIX_IP=$(get_var claude_tickets_forgejo_ip)
+    dev_fails "NO_PROXY of work-vm leaves out the Forgejo container address" \
+      "grep -F '${TIX_IP:-10.10.150.10}' /etc/environment"
+  fi
 fi
 
 echo
