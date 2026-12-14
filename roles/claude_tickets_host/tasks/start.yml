@@ -1,0 +1,48 @@
+---
+# Start the relay and the runner of the host. Included after the Forgejo of the tickets (04c),
+# which puts the token of the bot in claude_tickets_host_config_dir.
+# The token of `claude setup-token` is made by a human (docs/tickets-host.md); without it,
+# the runner and the relay stay stopped
+- name: Look for the tokens
+  become: true
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ claude_tickets_host_anthropic_token_file }}"
+    - "{{ claude_tickets_host_config_dir }}/bot-token"
+  register: _claude_tickets_host_tokens
+
+- name: Decide whether the runner can start
+  ansible.builtin.set_fact:
+    _claude_tickets_host_can_run: "{{ _claude_tickets_host_tokens.results | rejectattr('stat.exists') | list | length == 0 }}"
+
+- name: Report the missing token
+  ansible.builtin.debug:
+    msg: >-
+      The host ticket runner and the relay stay stopped, because this is missing:
+      {{ _claude_tickets_host_tokens.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}.
+      The Anthropic token is yours to make: put the token of `claude setup-token` in
+      {{ claude_tickets_host_anthropic_token_file }} (root, 0600; see docs/tickets-host.md).
+      The bot token is made by the setup of the tickets Forgejo.
+      Then run the playbook again.
+  when: not _claude_tickets_host_can_run
+
+- name: Start the relay and the runner
+  when: _claude_tickets_host_can_run
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+    daemon_reload: true
+  loop: "{{ ([claude_tickets_host_relay_unit] if claude_tickets_host_anthropic_auth == 'relay' else [])
+            + [claude_tickets_host_unit] }}"
+
+- name: Stop the relay when the token goes into the VMs (auth env)
+  when: claude_tickets_host_anthropic_auth == 'env'
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ claude_tickets_host_relay_unit }}"
+    state: stopped
+    enabled: false
+  failed_when: false

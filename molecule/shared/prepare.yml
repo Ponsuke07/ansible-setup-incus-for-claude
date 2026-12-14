@@ -109,3 +109,26 @@
         dest: "{{ claude_tickets_bot_token_file }}"
         content: "dummy-token-of-the-integration-test\n"
         mode: "0600"
+
+    # The runner user of the host runner (scenario tickets_host) must reach its state directory
+    # under claude_incus_sandbox_state_dir, and make creates the work directory
+    # (/var/tmp/ansible-test) with the umask of the user, maybe 0750. The playbook stops with a
+    # message then (as on a host whose parent directory is closed): let other users through.
+    - name: Let other users through the parents of the state directory (host runner)
+      when: claude_tickets_runner | default('work-vm') == 'host'
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import os, stat, sys
+            p = os.path.dirname(sys.argv[1].rstrip("/"))
+            while p not in ("", "/"):
+                m = os.stat(p).st_mode if os.path.isdir(p) else stat.S_IXOTH
+                if not m & stat.S_IXOTH:
+                    os.chmod(p, stat.S_IMODE(m) | stat.S_IXOTH)
+                    print("CHANGED", p)
+                p = os.path.dirname(p)
+          - "{{ claude_incus_sandbox_state_dir }}"
+      register: _it_traverse
+      changed_when: "'CHANGED' in _it_traverse.stdout"

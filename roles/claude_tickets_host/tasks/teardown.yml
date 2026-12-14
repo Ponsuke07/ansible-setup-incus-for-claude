@@ -1,0 +1,108 @@
+---
+# Teardown of the host runner (included by the teardown of the claude_incus_sandbox role,
+# whatever claude_tickets_runner is: it removes only what exists). The results repositories,
+# the state of the tickets and the tokens are kept.
+- name: Stop the host runner, the relay and the tinyproxy of the ticket VMs
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  failed_when: false
+  loop:
+    - "{{ claude_tickets_host_unit }}"
+    - "{{ claude_tickets_host_relay_unit }}"
+    - "claude-sandbox-tinyproxy@{{ claude_incus_sandbox_incus_project }}-tix"
+
+- name: Remove the units and the configuration of the host runner
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/systemd/system/{{ claude_tickets_host_unit }}.service"
+    - "/etc/systemd/system/{{ claude_tickets_host_relay_unit }}.service"
+    - "{{ claude_tickets_host_config_dir }}/config.toml"
+    - "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}-tix.conf"
+    - "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}-tix.filter"
+
+- name: Reload systemd
+  become: true
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: Delete the Incus project of the ticket VMs, the certificate of the runner, the bridge and the ACL
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_tickets_host_incus_project }}"
+    OWNER_KEY=user.claude-incus-sandbox.project
+    OWNER="{{ claude_incus_sandbox_incus_project }}"
+    if incus project show "$P" >/dev/null 2>&1 && [ "$(incus project get "$P" "$OWNER_KEY")" = "$OWNER" ]; then
+      for inst in $(incus --project "$P" list -c n -f csv); do
+        incus --project "$P" delete "$inst" --force
+      done
+      for img in $(incus --project "$P" image list -c f -f csv); do
+        incus --project "$P" image delete "$img" || true
+      done
+      # the cache volumes of the preparation (custom volumes of the project)
+      POOL="{{ claude_tickets_host_cache_pool }}"
+      for vol in $(incus storage volume list "$POOL" --project "$P" --format json | python3 -c '
+    import json, sys
+    print(" ".join(v["name"] for v in json.load(sys.stdin) if v.get("type") == "custom"))'); do
+        incus storage volume delete "$POOL" "$vol" --project "$P"
+      done
+      printf 'description: ""\nconfig: {}\ndevices: {}\n' | incus profile edit default --project "$P"
+      incus project delete "$P"
+    fi
+    for fp in $(incus config trust list --format json | python3 -c '
+    import json, sys
+    print(" ".join(c["fingerprint"] for c in json.load(sys.stdin) if c.get("name") == sys.argv[1]))' \
+      "{{ claude_tickets_host_user }}"); do
+      incus config trust remove "$fp"
+    done
+    NET="{{ claude_tickets_host_bridge }}"
+    if incus network show "$NET" >/dev/null 2>&1 && [ "$(incus network get "$NET" "$OWNER_KEY")" = "$OWNER" ]; then
+      incus network unset "$NET" security.acls || true
+      incus network delete "$NET"
+    fi
+    ACL="{{ claude_tickets_host_acl_name }}"
+    if incus network acl show "$ACL" >/dev/null 2>&1 && [ "$(incus network acl get "$ACL" "$OWNER_KEY")" = "$OWNER" ]; then
+      incus network acl delete "$ACL"
+    fi
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+# The rules that main.yml adds for the bridge. The teardown of the whole environment removes
+# them by their comment too, but going back to claude_tickets_runner work-vm uses this file only.
+- name: Remove the UFW rules of the bridge of the ticket VMs
+  become: true
+  ansible.builtin.shell: |
+    set -eo pipefail
+    if command -v ufw >/dev/null 2>&1; then
+      nums=$(ufw status numbered | grep -E " on {{ claude_tickets_host_bridge }}( |$)" \
+        | sed -E 's/^\[ *([0-9]+)\].*/\1/' | sort -rn || true)
+      for n in $nums; do
+        ufw --force delete "$n" >/dev/null
+        echo CHANGED
+      done
+    fi
+  args:
+    executable: /bin/bash
+  register: _claude_tickets_host_ufw_left
+  changed_when: "'CHANGED' in _claude_tickets_host_ufw_left.stdout"
+
+# Only when the playbook set the address (the marker) and it is still the same
+- name: Unset the HTTPS address of Incus that the playbook set
+  become: true
+  ansible.builtin.shell: |
+    set -e
+    M="{{ claude_tickets_host_https_marker }}"
+    [ -f "$M" ] || exit 0
+    if [ "$(incus config get core.https_address)" = "$(cat "$M")" ]; then
+      incus config unset core.https_address
+      echo CHANGED
+    fi
+    rm -f "$M"
+  register: _claude_tickets_host_https_left
+  changed_when: "'CHANGED' in _claude_tickets_host_https_left.stdout"

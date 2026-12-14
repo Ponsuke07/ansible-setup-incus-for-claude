@@ -1,0 +1,27 @@
+# Managed by Ansible
+[Unit]
+Description=Anthropic relay of the ticket VMs ({{ claude_incus_sandbox_incus_project }})
+After=network-online.target incus.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=true
+LoadCredential=anthropic-token:{{ claude_tickets_host_anthropic_token_file }}
+ExecStart=/usr/bin/python3 -I {{ claude_tickets_host_lib_dir }}/anthropic_relay.py \
+  --listen {{ _claude_tickets_host_gw }}:{{ claude_tickets_host_relay_port }} \
+  --allow {{ _claude_tickets_host_subnet }} \
+  --token-credential anthropic-token
+{% if claude_incus_sandbox_upstream_proxy | length > 0 %}
+Environment="RELAY_PROXY={{ claude_incus_sandbox_upstream_proxy }}"
+{% endif %}
+# The listen address (bridge gateway) appears only after Incus has started
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

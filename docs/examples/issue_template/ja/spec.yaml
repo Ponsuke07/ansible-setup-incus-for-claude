@@ -1,0 +1,13 @@
+---
+# 粗いメモから本文案と質問を作らせる（ホストのランナー、kind/spec）
+name: 下書き（本文案と質問）
+about: 粗いメモから Claude にチケットの本文案と質問を作らせる
+labels: ["kind/spec"]
+body:
+  - type: textarea
+    id: memo
+    attributes:
+      label: メモ
+      description: やりたいこと、気になっていること。箇条書きで構いません
+    validations:
+      required: true

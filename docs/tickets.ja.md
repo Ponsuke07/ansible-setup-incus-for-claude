@@ -12,6 +12,10 @@ work-vm のランナー (tix) が issue を見て、`status/ready` にしたチ�
 有効にしたときにサンドボックスの何が変わるかは、設計と理由とともに
 [tickets-design.ja.md](tickets-design.ja.md#有効にしたときに変わること) にあります。このページは設定の手順です。
 
+このページで説明するのは、work-vm で動く既定のランナーです (`claude_tickets_runner: work-vm`)。
+`claude_tickets_runner: host` にすると、ランナーがホストで動き、チケットごとに使い捨ての VM を作ります。
+こちらはまだ実機で試していません。説明は [tickets-host.ja.md](tickets-host.ja.md) にあります。
+
 チケットの Forgejo は playbook が作ります。`claude_tickets_forgejo_mode: host` では環境の Incus コンテナに作ります
 (「コンテナの Forgejo」)。これがいちばん簡単です。`server` では手元のサーバに SSH でインストールします (「サーバの Forgejo」)。
 また、`external` を選ぶと、すでに動いている Forgejo を使うこともできます (「既存の Forgejo」)。
@@ -209,7 +213,10 @@ Forgejo を一度だけ準備します:
    ```
 
    何度実行しても同じ結果になります。新しい版でラベル (例: `interactive`) が増えたら、もう一度
-   実行します。それまでもランナーは動き、ラベルがないことを警告します。
+   実行します。それまでもランナーは動き、ラベルがないことを警告します。ホストのランナーで
+   `claude_tickets_host_open_pr: true` にするときは、`--pulls yes` を付けます。ボットのチームが
+   プルリクエストを書けるようになります ([tickets-host.ja.md](tickets-host.ja.md#プルリクエスト))。
+   付けずに実行すると、その権限はまた外れます。
 
 ## claude-tickets からの移行
 

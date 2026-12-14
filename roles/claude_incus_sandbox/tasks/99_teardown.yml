@@ -21,6 +21,12 @@
     - "{{ claude_incus_sandbox_sshd_service }}"
     - "{{ claude_incus_sandbox_tinyproxy_service }}"
 
+# Before the bridges and the shared tinyproxy parts: the runner, its VMs and its network
+- name: 1b. Remove the ticket runner on the host and its Incus project (claude_tickets_runner host)
+  ansible.builtin.include_role:
+    name: claude_tickets_host
+    tasks_from: teardown.yml
+
 - name: 2. Stop and delete all instances inside {{ claude_incus_sandbox_incus_project }}
   ansible.builtin.shell: |
     set -e

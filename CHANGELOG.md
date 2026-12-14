@@ -37,6 +37,50 @@ in `claude-home`, the secrets of Forgejo in `forgejo`).
    test a fresh install.
 4. Tag the commit that passed both, on the host: `git tag -a v0.x.y -m "..."`, and push it.
 
+## Unreleased
+
+Upgrade: **in place**. Nothing changes unless you set `claude_tickets_runner: host`.
+
+- Added: `claude_tickets_runner` (`work-vm`, the default, or `host`). With `host`, a runner on
+  the host runs each ticket in its own disposable VM from a template, in a restricted Incus
+  project, and takes the commits back as a git bundle; the VMs hold no Forgejo, GitHub or
+  Anthropic token (the Anthropic token is added by a relay on the host). The results are fetched
+  on the host from a results repository. The VMs
+  of a ticket with the label `heavy` get 8 CPUs, 16GiB and 150GiB, the others 2 CPUs, 4GiB and
+  50GiB; up to 3 tickets at a time, 1 of them heavy. Not yet tested on a real host. See
+  [docs/tickets-host.md](docs/tickets-host.md).
+- Added: the role `claude_tickets_host` and its variables `claude_tickets_host_*`.
+- Added: the integration test scenario `tickets_host` (`make integration IT_TICKETS_HOST=1`):
+  the host runner without any token, up to a VM driven with its restricted certificate.
+- Added (host runner): the label `status/running` while a session works; a comment with the
+  commit it starts from; the session's notes posted while it runs; a handoff note before
+  `blocked`; a failed ticket started again gets a fresh try with the humans' comments only;
+  tickets in `status/review` are closed when their commits reach the base branch; branches of
+  closed tickets are deleted after `claude_tickets_host_retention_days` (30);
+  `tix_host.py migrate` moves the labels of the work-vm runner.
+- Added (host runner): an entry check at every start (the required fields of the issue template,
+  `claude_tickets_host_required_fields`, default Goal and Done when; English or Japanese names),
+  the roles `kind/spec` (a draft of the description and questions) and `kind/proposal` (options
+  and a recommendation, then child tickets after you pick one), and examples of Forgejo issue
+  forms in `docs/examples/issue_template/`. The setup of Forgejo creates the labels `kind/spec`
+  and `kind/proposal`.
+- Added (host runner): machine checks (the ticket's Checks field, run in the session's VM), a
+  review session in a new VM (the ticket, the diff and the checks; `tix-note --verdict
+  ok|changes`) and one more try on `changes` (`claude_tickets_host_review`, `_redo_max`,
+  `_review_model`, `_checks_timeout`). With `claude_tickets_host_open_pr` (off by default) the
+  runner opens a pull request on Forgejo by an AGit push, and the team of the bot gets "pull
+  requests: write"; the runner closes it with the ticket.
+- Added (host runner): dependencies. A preparation script per repository, kept on the host
+  (`claude_tickets_host_prepare`, never in the repository), runs first in a VM of its own (the
+  network of the sessions, no credential) on the code of the base branch only; it fills a cache
+  volume that the session's VM gets read-only at `/cache` (`$TIX_CACHE`). A session cannot change
+  what is prepared. The volume is reused while the script and the base (or the paths of its
+  `# tix-key:` lines) stay the same, and a new one starts from a copy of the newest.
+  `claude_tickets_host_cache_pool`, `_cache_size_gib` (100), `_cache_keep` (2),
+  `_prepare_timeout` (120). The teardown deletes the volumes.
+- Docs (host runner): the two VM sizes and what the host needs for them (at most 12 CPUs and
+  24GiB by default), the storage pool (TMPDIR on the VM's ext4, OpenZFS 2.2.2 or later), an order to try it on a real host, and what is not done yet.
+
 ## v0.2.0 (2026-12-12)
 
 Upgrade: **in place**. If you ran the ticket runner of claude-tickets by hand, see "Moving from

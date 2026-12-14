@@ -6,6 +6,7 @@
 #   tix-note --status done     a human asked to close the ticket: the runner closes it
 #   tix-note --label interactive  needs /build, Incus, test-vm or hardware: the runner will not start it
 #   tix-note --split < file    propose child tickets (format: see the session prompt)
+#   tix-note --verdict ok|changes  the verdict of a review session (runner on the host)
 set -eu
 box=${TIX_OUTBOX:?TIX_OUTBOX is not set: tix-note works only in a session started by tix.py}
 mkdir -p "$box/outbox"
@@ -16,6 +17,9 @@ case "${1:-}" in
   --label)
     [ "${2:-}" = interactive ] || { echo "usage: tix-note --label interactive" >&2; exit 2; }
     printf '%s\n' "$2" > "$box/label.tmp" && mv "$box/label.tmp" "$box/label" ;;
+  --verdict)
+    case "${2:-}" in ok|changes) printf '%s\n' "$2" > "$box/verdict.tmp" && mv "$box/verdict.tmp" "$box/verdict" ;;
+      *) echo "usage: tix-note --verdict ok|changes" >&2; exit 2 ;; esac ;;
   --split)
     cat > "$box/split.tmp"; grep -q '^# ' "$box/split.tmp" || { echo "no '# title' line" >&2; rm "$box/split.tmp"; exit 2; }
     mv "$box/split.tmp" "$box/split.md" ;;

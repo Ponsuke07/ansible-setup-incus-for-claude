@@ -30,6 +30,7 @@ LABELS = [
     ("status/proposed", "bfd4f2", True, "Split off by Claude: review, then set status/ready", True),
     ("status/ready", "0e8a16", True, "Claude may pick it up", False),
     ("status/in-progress", "1d76db", True, "A Claude session works on it", True),
+    ("status/running", "1d76db", True, "Claude's turn: a session in a VM works on it (host runner)", True),
     ("status/blocked", "d93f0b", True, "Waiting for a human: answer, then set status/ready", True),
     ("status/review", "5319e7", True, "Done by Claude: review the branch", True),
     ("status/done", "cccccc", True, "Reviewed and merged", False),
@@ -39,6 +40,8 @@ LABELS = [
     ("model/opus", "c5def5", True, "Run with Opus", False),
     ("model/sonnet", "c5def5", True, "Run with Sonnet", False),
     ("model/haiku", "c5def5", True, "Run with Haiku (small, routine checks)", False),
+    ("kind/spec", "d4c5f9", True, "Host runner: turn a rough memo into a description and questions", False),
+    ("kind/proposal", "d4c5f9", True, "Host runner: options, a recommendation and its reasons", False),
 ]
 TEAM = "claude"
 
@@ -114,14 +117,22 @@ def setup(a):
 
     teams = {t["name"]: t for t in fj.call("GET", f"/orgs/{a.org}/teams")}
     team = teams.get(TEAM)
+    # issues: write (comments, labels); code: read only, so the bot cannot push to a branch.
+    # --pulls (the runner on the host opens pull requests): pull requests: write too
+    units = {"repo.code": "read", "repo.issues": "write"}
+    if a.pulls == "yes":
+        units["repo.pulls"] = "write"
     if not team:
-        # issues: write (comments, labels); code: read only, so the bot cannot push
         team = fj.call("POST", f"/orgs/{a.org}/teams", {
             "name": TEAM, "description": "Claude Code runner (issues only)",
             "includes_all_repositories": True, "permission": "read",
-            "units": ["repo.code", "repo.issues"],
-            "units_map": {"repo.code": "read", "repo.issues": "write"}})
+            "units": list(units), "units_map": units})
         changed("team", TEAM)
+    elif (team.get("units_map") or {}).get("repo.pulls", "none") != units.get("repo.pulls", "none"):
+        team = fj.call("PATCH", f"/teams/{team['id']}", {
+            "name": TEAM, "includes_all_repositories": True, "permission": "read",
+            "units": list(units), "units_map": units})
+        changed("team", TEAM, "pull requests: " + units.get("repo.pulls", "none"))
     members = {m["login"] for m in fj.call("GET", f"/teams/{team['id']}/members") or []}
     if a.bot not in members:
         fj.call("PUT", f"/teams/{team['id']}/members/{a.bot}")
@@ -164,6 +175,8 @@ def main():
     s.add_argument("--org", required=True)
     s.add_argument("--bot", required=True)
     s.add_argument("--owners", default="")
+    s.add_argument("--pulls", choices=("yes", "no"), default="no",
+                   help="the team may write pull requests (the runner on the host opens them)")
     s.set_defaults(fn=setup)
     c = sub.add_parser("check-token")
     c.add_argument("--url", required=True)

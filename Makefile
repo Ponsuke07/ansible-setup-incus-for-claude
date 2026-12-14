@@ -137,6 +137,8 @@ test-tix:
 	python3 tests/tix/test_e2e.py
 	python3 tests/tix/test_mirror.py
 	python3 -I tests/test_forgejo_setup.py
+	python3 tests/tix/test_host_runner.py
+	python3 tests/tix/test_relay.py
 
 # ---- Dependencies -------------------------------------------------------------
 
@@ -260,6 +262,13 @@ IT_TICKETS ?= 0
 # variables tests/integration_tickets_server.yml on top of tests/integration_tickets.yml) and
 # checks it (tests/check_tickets_server.sh). After IT_TICKETS=1 when both are set.
 IT_TICKETS_SERVER ?= 0
+# IT_TICKETS_HOST=1 also sets up the ticket runner on the host in environment 1
+# (claude_tickets_runner host; scenario molecule/tickets_host, variables
+# tests/integration_tickets_host.yml on top of tests/integration_vars.yml: the Forgejo there
+# does not exist and no token is given) and checks it (tests/check_tickets_host.sh: Incus
+# project, bridge, ACL, template VM, a VM driven with the restricted certificate of the
+# runner). Before IT_TICKETS=1 when both are set, which moves the runner back to work-vm.
+IT_TICKETS_HOST ?= 0
 
 # Molecule scenarios: default (environment 1) and env2 (environment 2). prepare
 # (molecule/shared/prepare.yml: Incus, storage pool, dummy skill) runs on every run.
@@ -281,6 +290,12 @@ ifeq ($(IT_ENVS),2)
 endif
 	@echo "=== Integration test: isolation checks (environment 1: $(IT_PROJECT)) ($$(date +%T)) ==="
 	$(call it_molecule,verify,default,integration-verify)
+ifeq ($(IT_TICKETS_HOST),1)
+	@echo "=== Integration test: ticket runner on the host (environment 1: $(IT_PROJECT)) ($$(date +%T)) ==="
+	$(call it_molecule,converge,tickets_host,integration-tickets-host-converge)
+	$(call it_molecule,idempotence,tickets_host,integration-tickets-host-idempotence)
+	$(call it_molecule,verify,tickets_host,integration-tickets-host-verify)
+endif
 ifeq ($(IT_TICKETS),1)
 	@echo "=== Integration test: Forgejo of the tickets (environment 1: $(IT_PROJECT)) ($$(date +%T)) ==="
 	$(call it_molecule,converge,tickets,integration-tickets-converge)

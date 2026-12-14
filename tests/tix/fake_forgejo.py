@@ -5,7 +5,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-TOKENS = {"admin-token": "admin", "bot-token": "claude-bot", "human-token": "alice"}
+TOKENS = {"admin-token": "admin", "bot-token": "claude-bot", "human-token": "alice",
+          "other-token": "mallory"}
 
 
 class State:
@@ -15,6 +16,8 @@ class State:
         self.teams = []
         self.issues = {}          # (repo, n) -> issue
         self.comments = {}        # (repo, n) -> [comment]
+        self.timeline = {}        # (repo, n) -> [event] (label changes and comments, as Forgejo)
+        self.pulls = {}           # (repo, n) -> pull request (made by the test; GET and PATCH)
         self.next_id = 1
         self.lock = threading.Lock()
         self.faults = []          # [method, path regex, calls to let through, calls to fail]
@@ -56,6 +59,18 @@ def make_handler(st):
                             return self.reply(500, {"message": "injected fault"})
                 return self.route(method, p, q, body, user)
 
+        def label_event(self, label, added, user):
+            # as Forgejo: a label change is a timeline entry of type "label", body "1" when added
+            return {"id": st.nid(), "type": "label", "label": label, "body": "1" if added else "",
+                    "user": {"login": user}}
+
+        @staticmethod
+        def page(items, q):
+            if "page" not in q:
+                return items
+            lim, page = int(q.get("limit", 50)), int(q["page"])
+            return items[(page - 1) * lim:page * lim]
+
         def label_objs(self, ids):
             return [l for l in st.labels if l["id"] in ids]
 
@@ -87,11 +102,24 @@ def make_handler(st):
                 t = dict(body, id=st.nid(), members=[])
                 st.teams.append(t)
                 return self.reply(201, t)
+            mt = re.fullmatch(r"/teams/(\d+)", p)
+            if mt and m == "PATCH":
+                t = next(t for t in st.teams if t["id"] == int(mt[1]))
+                t.update(body)
+                return self.reply(200, t)
             mt = re.fullmatch(r"/teams/(\d+)/members/([\w-]+)", p)
             if mt and m == "PUT":
                 next(t for t in st.teams if t["id"] == int(mt[1]))["members"].append(mt[2])
                 return self.reply(204)
-            mr = re.fullmatch(f"/repos/{org}/([\\w.-]+)/issues(?:/(\\d+))?(/labels|/comments)?", p)
+            mp = re.fullmatch(f"/repos/{org}/([\\w.-]+)/pulls/(\\d+)", p)
+            if mp:
+                pr = st.pulls.get((mp[1], int(mp[2])))
+                if pr is None:
+                    return self.reply(404, {"message": "no pull request"})
+                if m == "PATCH":
+                    pr.update(body)
+                return self.reply(200, pr)
+            mr = re.fullmatch(f"/repos/{org}/([\\w.-]+)/issues(?:/(\\d+))?(/labels|/comments|/timeline)?", p)
             if not mr:
                 return self.reply(404, {"message": p})
             repo, num, sub = mr[1], mr[2] and int(mr[2]), mr[3]
@@ -108,6 +136,7 @@ def make_handler(st):
                        "html_url": f"http://forgejo/{st.org}/{repo}/issues/{n}"}
                 st.issues[(repo, n)] = iss
                 st.comments[(repo, n)] = []
+                st.timeline[(repo, n)] = [self.label_event(l, True, user) for l in iss["labels"]]
                 return self.reply(201, iss)
             iss = st.issues.get((repo, num))
             if not iss:
@@ -127,13 +156,21 @@ def make_handler(st):
                         seen[sc] = l
                     else:
                         keep.append(l)
+                old = {l["name"] for l in iss["labels"]}
                 iss["labels"] = keep + list(seen.values())
+                new = {l["name"] for l in iss["labels"]}
+                for l in st.labels:
+                    if (l["name"] in new) != (l["name"] in old):
+                        st.timeline[(repo, num)].append(self.label_event(l, l["name"] in new, user))
                 return self.reply(200, iss["labels"])
+            if sub == "/timeline" and m == "GET":
+                return self.reply(200, self.page(st.timeline[(repo, num)], q))
             if sub == "/comments":
                 if m == "GET":
-                    return self.reply(200, st.comments[(repo, num)])
+                    return self.reply(200, self.page(st.comments[(repo, num)], q))
                 c = {"id": st.nid(), "body": body["body"], "user": {"login": user}}
                 st.comments[(repo, num)].append(c)
+                st.timeline[(repo, num)].append(dict(c, type="comment"))
                 return self.reply(201, c)
             return self.reply(405)
 

@@ -69,6 +69,9 @@
       - "{{ claude_tickets_bot }}"
       - --owners
       - "{{ claude_tickets_forgejo_owners | join(',') }}"
+      # pull requests: write only for the runner on the host with claude_tickets_host_open_pr
+      - --pulls
+      - "{{ 'yes' if (claude_tickets_runner == 'host' and claude_tickets_host_open_pr | default(false) | bool) else 'no' }}"
   register: _claude_tickets_forgejo_setup
   changed_when: "'CHANGED' in _claude_tickets_forgejo_setup.stdout"
 
@@ -77,8 +80,9 @@
     msg: "{{ _claude_tickets_forgejo_setup.stdout_lines | select('match', '^SKIPPED:') | list }}"
   when: _claude_tickets_forgejo_setup.stdout is search('SKIPPED:')
 
-# ---- The token of the bot goes to work-vm ----
+# ---- The token of the bot goes to work-vm (runner work-vm) or to the host (runner host) ----
 - name: Read the token of the bot in work-vm
+  when: claude_tickets_runner == 'work-vm'
   ansible.builtin.command:
     argv:
       - incus
@@ -94,7 +98,18 @@
   failed_when: false
   no_log: true
 
-- name: Check that the token of the bot in work-vm still works
+# The runner on the host gets it through systemd LoadCredential: root only, 0600
+- name: Read the token of the bot on the host
+  when: claude_tickets_runner == 'host'
+  become: true
+  ansible.builtin.command:
+    argv: [cat, "{{ claude_tickets_host_config_dir }}/bot-token"]
+  register: _claude_tickets_forgejo_token_host
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Check that the token of the bot still works
   ansible.builtin.command:
     argv:
       - python3
@@ -105,7 +120,7 @@
       - "{{ _claude_tickets_forgejo_api_url }}"
       - --bot
       - "{{ claude_tickets_bot }}"
-    stdin: "{{ _claude_tickets_forgejo_token_cur.stdout | default('') }}"
+    stdin: "{{ (_claude_tickets_forgejo_token_host if claude_tickets_runner == 'host' else _claude_tickets_forgejo_token_cur).stdout | default('') }}"
   register: _claude_tickets_forgejo_token_check
   changed_when: false
   failed_when: false
@@ -129,7 +144,7 @@
   no_log: true
 
 - name: Put the new token of the bot in work-vm
-  when: _claude_tickets_forgejo_token_check.rc != 0
+  when: _claude_tickets_forgejo_token_check.rc != 0 and claude_tickets_runner == 'work-vm'
   ansible.builtin.shell: |
     set -eo pipefail
     DEST="{{ claude_tickets_token_path }}"
@@ -149,3 +164,15 @@
   notify:
     - Mark the work-vm snapshot as outdated
     - Restart the ticket runner
+
+- name: Put the new token of the bot on the host
+  when: _claude_tickets_forgejo_token_check.rc != 0 and claude_tickets_runner == 'host'
+  become: true
+  ansible.builtin.copy:
+    content: "{{ _claude_tickets_forgejo_new_token.stdout | trim }}\n"
+    dest: "{{ claude_tickets_host_config_dir }}/bot-token"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart the host ticket runner

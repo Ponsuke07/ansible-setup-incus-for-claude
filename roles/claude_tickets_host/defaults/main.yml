@@ -1,0 +1,106 @@
+---
+# The ticket runner on the host (claude_tickets_runner: host): one disposable VM per ticket.
+# See docs/tickets-host.md.
+
+# Incus project of the VMs of the tickets: restricted, reachable only with the certificate
+# of the runner
+claude_tickets_host_incus_project: "{{ claude_incus_sandbox_incus_project }}-tix"
+# Bridge of the VMs: no NAT; they reach only the proxy and the relay on its gateway
+# Linux allows at most 15 characters; a second environment on the host needs its own
+claude_tickets_host_bridge: incusbr-sbx-run
+claude_tickets_host_cidr: "10.10.160.1/24"
+claude_tickets_host_acl_name: "{{ claude_incus_sandbox_acl_name }}-run"
+# The second tinyproxy (same allowlist as work-vm, own configuration) and the relay listen on
+# the gateway of the bridge
+claude_tickets_host_proxy_port: 8888
+claude_tickets_host_relay_port: 8889
+
+# Anthropic authentication of the sessions:
+#   relay: the relay on the host adds the token; the VMs hold none (default)
+#   env:   the token goes into the VM as CLAUDE_CODE_OAUTH_TOKEN (fallback when the relay does
+#          not work with your subscription)
+claude_tickets_host_anthropic_auth: relay
+# File on the host (root, 0600) with the token of `claude setup-token` (one year). You create it;
+# the playbook only checks that it is there.
+claude_tickets_host_anthropic_token_file: "/etc/claude-tix-host/{{ claude_incus_sandbox_incus_project }}/anthropic-token"
+
+# Accounts whose status/ready (or "/run" comment) starts a session; only their comments are
+# instructions to the sessions. Required.
+claude_tickets_host_humans: []
+
+# Host user of the runner (it owns the state and the results repositories)
+claude_tickets_host_user: "tix-{{ claude_incus_sandbox_incus_project | truncate(27, true, '') }}"
+claude_tickets_host_state_dir: "{{ claude_incus_sandbox_state_dir }}/tix"
+claude_tickets_host_config_dir: "/etc/claude-tix-host/{{ claude_incus_sandbox_incus_project }}"
+claude_tickets_host_lib_dir: /usr/local/lib/claude-tix-host
+# HTTPS address of Incus for the restricted certificate; an address already set is kept
+claude_tickets_host_incus_https_address: "127.0.0.1:8443"
+
+# Template VM (copied for each ticket). Rebuilt when its provisioning changes, or with
+# claude_tickets_host_rebuild_template: true
+claude_tickets_host_template: tix-template
+claude_tickets_host_rebuild_template: false
+claude_tickets_host_image_alias: "{{ claude_incus_sandbox_image_alias }}"
+# Size of the ticket VMs. A ticket runs one VM at a time, and its session, review and
+# preparation VMs all get the same size: the heavy size for a ticket with the label heavy,
+# the normal size otherwise. The build directory, e.g. bitbake TMPDIR, is on the root disk. On a
+# thin pool (ZFS, LVM thin, btrfs) only what is written takes space.
+# Normal size. The root disk is the template's (a change rebuilds the template). Building a
+# Linux kernel takes about 12 GB for the sources and the build, by the kernel's own guide.
+claude_tickets_host_vm_cpu: "2"
+claude_tickets_host_vm_memory: "4GiB"
+claude_tickets_host_vm_disk_size: "50GiB"
+# Heavy size (label heavy, at most claude_tickets_max_heavy at a time). The root disk is grown
+# from the template's when the VM is made, so it must not be smaller. The Yocto Project asks
+# for 140 GB free to build core-image-sato.
+claude_tickets_host_heavy_vm_cpu: "8"
+claude_tickets_host_heavy_vm_memory: "16GiB"
+claude_tickets_host_heavy_vm_disk_size: "150GiB"
+# Extra apt packages of the template
+claude_tickets_host_packages: [build-essential, python3, python3-venv, make, jq, ripgrep]
+
+# Tickets at the same time (of which at most claude_tickets_max_heavy heavy), and minutes
+# before a session is stopped (failed). By default the ticket VMs use at most 8 + 2 x 2 = 12
+# CPUs and 16 + 4 x 2 = 24GiB of memory.
+claude_tickets_host_max_sessions: 3
+claude_tickets_host_session_timeout: 240
+# Days the branches of a closed ticket stay in the results repository
+claude_tickets_host_retention_days: 30
+# The entry check of an implementation ticket: these fields of the issue template must not be
+# empty (goal, done, scope, checks, depends, access; [] turns it off). A field is a heading
+# ("## Goal") or a line "Goal: ..."; the names of each field are in tix_host.py (English and
+# Japanese, e.g. "Done when" or "完了条件"); add your own here, e.g. {done: ["Acceptance"]}.
+claude_tickets_host_required_fields: [goal, done]
+claude_tickets_host_field_names: {}
+# After an implementation session: run the ticket's Checks field in its VM (at most this many
+# minutes in all), then a review session in a new VM (the ticket, the diff, the checks); on
+# "changes", up to claude_tickets_host_redo_max more tries. "" for the model: the ticket's.
+claude_tickets_host_checks_timeout: 30
+claude_tickets_host_review: true
+claude_tickets_host_review_model: ""
+claude_tickets_host_review_timeout: 60
+claude_tickets_host_redo_max: 1
+# Open a pull request on Forgejo for a ticket in review (an AGit push as the bot, to
+# refs/for/<base>/t-<n>). Gives the team of the bot "pull requests: write"; off by default.
+claude_tickets_host_open_pr: false
+# Dependencies: a preparation script per repository (name of the project: script). The runner
+# runs it first in a VM of its own (same network, no credential) on the code of the base branch,
+# and it fills a custom storage volume (/cache) that the session's VM gets read-only. The scripts
+# stay on the host: nothing goes into the repositories, and a session cannot change what is
+# prepared. A repository without a script gets no /cache. Example:
+#   claude_tickets_host_prepare:
+#     my-yocto: "{{ lookup('ansible.builtin.file', 'prepare/my-yocto.sh') }}"
+claude_tickets_host_prepare: {}
+# Volumes of this size, in this pool; the newest ready ones are kept (per repository), older ones
+# deleted.
+claude_tickets_host_cache_pool: "{{ claude_incus_sandbox_storage_pool }}"
+claude_tickets_host_cache_size_gib: 100
+claude_tickets_host_cache_keep: 2
+claude_tickets_host_prepare_timeout: 120
+# Arguments of `claude -p` in the VM (the VM is disposable and holds no credential)
+claude_tickets_host_claude_args: ["--dangerously-skip-permissions"]
+
+claude_tickets_host_unit: "claude-tix-host-{{ claude_incus_sandbox_incus_project }}"
+claude_tickets_host_relay_unit: "claude-tix-relay-{{ claude_incus_sandbox_incus_project }}"
+# Written when the playbook sets core.https_address of Incus (the teardown unsets it only then)
+claude_tickets_host_https_marker: "{{ claude_incus_sandbox_state_dir }}/tix-https-address"

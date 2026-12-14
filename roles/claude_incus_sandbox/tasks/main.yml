@@ -466,11 +466,39 @@
         name: claude_tickets
         tasks_from: work_vm.yml
 
+    # The runner on the host (claude_tickets_runner: host): network, Incus project, template VM.
+    # Before 04c, which puts the token of the bot in its configuration directory.
+    # public: the Forgejo role uses its variables
+    - name: 04b2. Set up the ticket runner on the host (one disposable VM per ticket)
+      when: claude_tickets_host_enabled | bool
+      ansible.builtin.include_role:
+        name: claude_tickets_host
+        public: true
+
     # After the runner (it puts the token of the bot where the runner reads it) and before 05
     - name: 04c. Build the Forgejo of the tickets (mode host or server)
       when: claude_tickets_forgejo_mode in ['host', 'server']
       ansible.builtin.include_role:
         name: claude_tickets_forgejo
+
+    - name: 04d. Start the ticket runner on the host
+      when: claude_tickets_host_enabled | bool
+      ansible.builtin.include_role:
+        name: claude_tickets_host
+        tasks_from: start.yml
+
+    # Back to claude_tickets_runner: work-vm (or tickets off): the two runners must not both run
+    - name: 04e. Look for a host runner left from claude_tickets_runner host
+      when: not (claude_tickets_host_enabled | bool)
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/claude-tix-host-{{ claude_incus_sandbox_incus_project }}.service"
+      register: _claude_incus_sandbox_tickets_host_left
+
+    - name: 04f. Remove the host runner, its VMs and its network (results, state and tokens are kept)
+      when: not (claude_tickets_host_enabled | bool) and _claude_incus_sandbox_tickets_host_left.stat.exists
+      ansible.builtin.include_role:
+        name: claude_tickets_host
+        tasks_from: teardown.yml
 
     - name: 05. Provision test-vm and connect the tiers (SSH keys, snapshots)
       ansible.builtin.import_tasks: 05_test_vm.yml

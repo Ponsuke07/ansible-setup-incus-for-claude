@@ -1,0 +1,23 @@
+---
+# The ticket runner on the host in the integration test (make integration IT_TICKETS_HOST=1,
+# scenario molecule/tickets_host), used together with tests/integration_vars.yml, which it
+# extends: the Forgejo there is external and does not exist, and the bot token is a dummy.
+# No token of claude setup-token is given, so the runner and the relay stay stopped; the test
+# checks what the playbook builds (Incus project, bridge, ACL, template VM, restricted
+# certificate) and runs a VM from the template with the certificate of the runner.
+
+claude_tickets_runner: "host"
+# The host runner takes projects of kind git only
+claude_tickets_projects:
+  - {name: demo, path: /workspace/demo, base: main}
+# A person's account that does not exist (the runner only needs a name here)
+claude_tickets_host_humans: ["it-person"]
+
+# Values that do not overlap with the outer networks
+claude_tickets_host_bridge: "incusbr-it-run"
+claude_tickets_host_cidr: "10.20.160.1/24"
+
+# Small VMs for the build VM (the template and the VM of the check)
+claude_tickets_host_vm_cpu: "1"
+claude_tickets_host_vm_memory: "2GiB"
+claude_tickets_host_vm_disk_size: "12GiB"

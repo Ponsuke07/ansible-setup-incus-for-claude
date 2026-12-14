@@ -29,6 +29,8 @@ document stays as the record of the design; where the implementation differs:
   is not done by the playbook: the dump holds the administrator and the bot, which would no longer
   match the secrets the playbook keeps. Keep the old Forgejo with `external`, or start fresh.
 
+A second runner, on the host, was added later: see "The runner on the host" below.
+
 ## Goal
 
 Let the user hand work to Claude Code as Forgejo issues ("tickets") and get the results back on the issues,
@@ -294,6 +296,36 @@ claude_tickets_commit_author: "Your Name <you@example.com>"
 claude_tickets_language: Japanese
 claude_tickets_board_repo: ""      # empty: no board
 ```
+
+## The runner on the host (`claude_tickets_runner: host`)
+
+Added after the six steps of "Splitting the work", as a second runner. The runner on work-vm above
+stays the default. How to set it up, a ticket's life and what has been verified are in
+[tickets-host.md](tickets-host.md); this section keeps the design. None of it has run on a real
+host yet.
+
+- **Credentials.** The runner runs on the host as its own user (`tix-<project>`). It alone holds
+  the bot token and an Incus client certificate restricted to the project `<project>-tix`. The
+  ticket VMs hold no Forgejo, GitHub or Anthropic token: a relay on the host adds the Anthropic
+  token to their requests (`claude_tickets_host_anthropic_auth: relay`, the default; with `env`
+  the token goes into the VM). This goes further than plan B above: the sessions do not run on
+  the machine that holds the bot token.
+- **One disposable VM per ticket**, copied from a template VM. The VMs are on a bridge of their
+  own without NAT; its ACL lets them reach only the proxy and the relay on the gateway, not
+  Forgejo, work-vm or test-vm. The proxy has the allowlist of work-vm without Forgejo.
+- **Code in and out.** The runner takes the code from the bare copies of the mirror (so the
+  mirror is required) and hands it in as a git bundle. From a bundle of the session's new commits
+  it takes only `refs/heads/t/<n>` into a results repository on the host, from which you fetch
+  it. Nothing that comes out of a VM is run on the host: the notes are read as files with size
+  limits, and the commits are fetched with hooks and the user's git configuration turned off.
+- **Dependencies.** A preparation script per repository, kept on the host and run on the base
+  branch only, fills a cache volume that the sessions get read-only. A session cannot change what
+  is prepared, and nothing goes into the repository.
+- **More steps per ticket**: an entry check of the issue template, the roles `kind/spec` and
+  `kind/proposal`, machine checks, a review session in a new VM, and optionally a pull request by
+  AGit.
+- **Not in it**: projects of `kind: repo`, and interactive sessions (the label `interactive` only
+  keeps the runner away).
 
 ## Mirror on the host
 

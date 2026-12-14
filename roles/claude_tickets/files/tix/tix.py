@@ -44,11 +44,12 @@ STATUS = ["ready", "in-progress", "blocked", "review", "done", "failed"]
 # not offered in the label picker of the web UI, but stay visible on tickets and
 # can still be set through the API. Humans pick status/ready, status/done (they may close), heavy, model/*.
 CLAUDE_ONLY = {"status/proposed", "status/in-progress", "status/blocked",
-               "status/review", "status/failed"}
+               "status/review", "status/failed", "status/running"}
 LABELS = [  # name, color, exclusive, description
     ("status/proposed", "bfd4f2", True, "Split off by Claude: review, then set status/ready"),
     ("status/ready", "0e8a16", True, "Claude may pick it up"),
     ("status/in-progress", "1d76db", True, "A Claude session works on it"),
+    ("status/running", "1d76db", True, "Claude's turn: a session in a VM works on it (host runner)"),
     ("status/blocked", "d93f0b", True, "Waiting for a human: answer, then set status/ready"),
     ("status/review", "5319e7", True, "Done by Claude: review the branch"),
     ("status/done", "cccccc", True, "Reviewed and merged"),
@@ -59,10 +60,14 @@ LABELS = [  # name, color, exclusive, description
     ("model/opus", "c5def5", True, "Run with Opus"),
     ("model/sonnet", "c5def5", True, "Run with Sonnet"),
     ("model/haiku", "c5def5", True, "Run with Haiku (small, routine checks)"),
+    ("kind/spec", "d4c5f9", True, "Host runner: turn a rough memo into a description and questions"),
+    ("kind/proposal", "d4c5f9", True, "Host runner: options, a recommendation and its reasons"),
 ]
 MODELS = ("opus", "sonnet", "haiku")   # labels model/<name> pick the --model alias
 # Labels added after the first release: the runner starts without them (with a warning)
 OPTIONAL_LABELS = {"interactive", "model/haiku"}
+# the labels of the runner on the host (claude_tickets_host): made by setup, not used here
+HOST_LABELS = {"status/running", "kind/spec", "kind/proposal"}
 
 
 SYSTEM_CONFIG = "/etc/claude-tix/config.toml"
@@ -159,14 +164,22 @@ def cmd_setup(cfg, args):
             log("label", name, "archived" if archived else "unarchived")
     teams = {t["name"]: t for t in fj.call("GET", f"/orgs/{org}/teams")}
     team = teams.get("claude")
+    # issues: write (comments, labels); code: read only, so the bot cannot push to a branch.
+    # --pulls yes (the runner on the host opens pull requests): pull requests: write too
+    units = {"repo.code": "read", "repo.issues": "write"}
+    if args.pulls == "yes":
+        units["repo.pulls"] = "write"
     if not team:
-        # issues: write (comments, labels); code: read only, so the bot cannot push
         team = fj.call("POST", f"/orgs/{org}/teams", {
             "name": "claude", "description": "Claude Code runner (issues only)",
             "includes_all_repositories": True, "permission": "read",
-            "units": ["repo.code", "repo.issues"],
-            "units_map": {"repo.code": "read", "repo.issues": "write"}})
+            "units": list(units), "units_map": units})
         log("team claude")
+    elif (team.get("units_map") or {}).get("repo.pulls", "none") != units.get("repo.pulls", "none"):
+        team = fj.call("PATCH", f"/teams/{team['id']}", {
+            "name": "claude", "includes_all_repositories": True, "permission": "read",
+            "units": list(units), "units_map": units})
+        log("team claude: pull requests", units.get("repo.pulls", "none"))
     fj.call("PUT", f"/teams/{team['id']}/members/{args.bot}")
     log("bot", args.bot, "is in team claude")
 
@@ -289,7 +302,7 @@ class Runner:
         # (run 'tix.py setup' once to create them)
         for name in sorted(OPTIONAL_LABELS - self.label_id.keys()):
             log(f"warning: label '{name}' is missing in the org; run 'tix.py setup'")
-        missing = [n for n, *_ in LABELS if n not in self.label_id and n not in OPTIONAL_LABELS]
+        missing = [n for n, *_ in LABELS if n not in self.label_id and n not in OPTIONAL_LABELS | HOST_LABELS]
         if missing:
             sys.exit(f"labels missing in org {self.org}: {missing}; run 'tix.py setup' first")
         self.running = {}  # (repo, n) -> dict(proc, heavy, wt, ...)
@@ -1139,6 +1152,8 @@ def main():
     s = sub.add_parser("setup")
     s.add_argument("--admin-token-file", required=True)
     s.add_argument("--bot", required=True)
+    s.add_argument("--pulls", choices=("yes", "no"), default="no",
+                   help="the team may write pull requests (the runner on the host with open_pr opens them)")
     r = sub.add_parser("run")
     r.add_argument("--once", action="store_true", help="start ready tickets, wait for them, exit")
     args = ap.parse_args()

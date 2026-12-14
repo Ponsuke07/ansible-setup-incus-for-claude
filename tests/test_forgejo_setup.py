@@ -77,6 +77,10 @@ class Fake(BaseHTTPRequestHandler):
             self.teams[ORG][t["name"]] = t
             self.members[10] = set()
             return self.reply(201, t)
+        if p[0] == "teams" and len(p) == 2 and self.command == "PATCH":
+            t = next(t for t in self.teams[ORG].values() if t["id"] == int(p[1]))
+            t.update(units_map=body["units_map"], permission=body["permission"])
+            return self.reply(200, t)
         if p[0] == "teams":
             tid = int(p[1])
             if p[2] == "members" and len(p) == 3:
@@ -120,6 +124,13 @@ def main():
         r = run(*setup)
         assert r.returncode == 0, r.stderr
         assert "CHANGED" not in r.stdout, "second run is not idempotent: " + r.stdout
+        # --pulls: the team may write pull requests (runner on the host); without it, not any more
+        r = run(*setup, "--pulls", "yes")
+        assert r.returncode == 0 and "CHANGED: team claude" in r.stdout, r.stdout + r.stderr
+        assert Fake.teams[ORG]["claude"]["units_map"]["repo.pulls"] == "write"
+        assert "CHANGED" not in run(*setup, "--pulls", "yes").stdout
+        r = run(*setup)
+        assert "CHANGED: team claude" in r.stdout and "repo.pulls" not in Fake.teams[ORG]["claude"]["units_map"]
         # a wrong password fails
         pw.write_text("wrong")
         assert run(*setup).returncode != 0

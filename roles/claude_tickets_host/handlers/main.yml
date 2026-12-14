@@ -1,0 +1,23 @@
+---
+- name: Restart the host ticket runner
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ claude_tickets_host_unit }}"
+    state: restarted
+    daemon_reload: true
+  when: _claude_tickets_host_can_run | default(false)
+
+- name: Restart the Anthropic relay
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ claude_tickets_host_relay_unit }}"
+    state: restarted
+    daemon_reload: true
+  when: _claude_tickets_host_can_run | default(false) and claude_tickets_host_anthropic_auth == 'relay'
+
+- name: Restart the tinyproxy of the ticket VMs
+  become: true
+  ansible.builtin.systemd_service:
+    name: "claude-sandbox-tinyproxy@{{ _claude_tickets_host_proxy_name }}"
+    state: restarted
+    daemon_reload: true

@@ -65,13 +65,20 @@
         group: root
         mode: "0755"
 
+    # With the runner on the host (claude_tickets_runner: host), its user reads the bare copies
+    # in cache/ (the code of the tickets) through the group; the token stays 0600
     - name: Create the state directory of the mirror
       become: true
       ansible.builtin.file:
         path: "{{ claude_tickets_mirror_state_dir }}"
         state: directory
         owner: "{{ _claude_tickets_mirror_user }}"
-        mode: "0700"
+        group: "{{ claude_tickets_host_user if _claude_tickets_mirror_for_host else omit }}"
+        mode: "{{ '0750' if _claude_tickets_mirror_for_host else '0700' }}"
+      vars:
+        _claude_tickets_mirror_for_host: >-
+          {{ claude_tickets_runner | default('work-vm') == 'host'
+             and claude_tickets_forgejo_mode | default('none') != 'none' }}
 
     # root-owned: the config is sourced by the script, so the mirror user must not change it
     - name: Generate mirror.conf

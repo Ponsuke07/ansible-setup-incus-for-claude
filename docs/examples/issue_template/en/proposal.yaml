@@ -1,0 +1,19 @@
+---
+# Options, a recommendation and its reasons (runner on the host, kind/proposal). After you pick one
+# and set ready again, the next session splits it into child tickets
+name: Proposal (options and a recommendation)
+about: Have Claude answer a question with options, a recommendation and its reasons
+labels: ["kind/proposal"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What you want to decide
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints
+      description: What must hold, what matters most (speed, safety, effort)

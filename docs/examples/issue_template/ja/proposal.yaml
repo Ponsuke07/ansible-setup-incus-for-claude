@@ -1,0 +1,18 @@
+---
+# 選択肢・推奨・根拠を出させる（ホストのランナー、kind/proposal）。案を選んで ready を付け直すと子チケットに分ける
+name: 提案（選択肢と推奨）
+about: 問いと制約から Claude に選択肢・推奨・根拠を出させる
+labels: ["kind/proposal"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: 問い
+      description: 決めたいこと
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: 制約
+      description: 守ること、優先すること（速さ、安全、手間など）

@@ -1,0 +1,70 @@
+#!/bin/bash
+# Managed by Ansible: provisioning of the template VM of the tickets ({{ claude_tickets_host_template }}).
+# Run once in the VM as root; the VM is then stopped and copied for each ticket.
+set -euo pipefail
+PROXY="http://{{ _claude_tickets_host_gw }}:{{ claude_tickets_host_proxy_port }}"
+NO_PROXY_LIST="localhost,127.0.0.1,{{ _claude_tickets_host_gw }}"
+
+# DHCP of the bridge (no NAT: only the proxy and the relay on the gateway are reachable)
+for _ in $(seq 90); do hostname -I | grep -q . && break; sleep 2; done
+
+# Root file system to the full disk: the image is smaller than the root disk, and the runner
+# grows the disk of a heavy ticket's VM and runs this again in it
+cat > /usr/local/bin/tix-growroot <<'GROW'
+#!/bin/bash
+SRC=$(findmnt -no SOURCE /)
+NAME=$(basename "$SRC")
+if [ -e "/sys/class/block/$NAME/partition" ]; then
+  growpart "/dev/$(lsblk -no PKNAME "$SRC")" "$(cat "/sys/class/block/$NAME/partition")" || true
+  case "$(findmnt -no FSTYPE /)" in
+    ext2|ext3|ext4) resize2fs "$SRC" >/dev/null 2>&1 || true ;;
+    xfs) xfs_growfs / >/dev/null || true ;;
+    btrfs) btrfs filesystem resize max / >/dev/null || true ;;
+  esac
+fi
+GROW
+chmod 0755 /usr/local/bin/tix-growroot
+/usr/local/bin/tix-growroot
+
+printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' "$PROXY" "$PROXY" > /etc/apt/apt.conf.d/90claude-proxy
+sed -i '/^# BEGIN claude-tix/,/^# END claude-tix/d' /etc/environment
+cat >> /etc/environment <<ENV
+# BEGIN claude-tix (managed by Ansible)
+http_proxy=$PROXY
+https_proxy=$PROXY
+HTTP_PROXY=$PROXY
+HTTPS_PROXY=$PROXY
+no_proxy=$NO_PROXY_LIST
+NO_PROXY=$NO_PROXY_LIST
+# END claude-tix
+ENV
+export http_proxy=$PROXY https_proxy=$PROXY no_proxy=$NO_PROXY_LIST DEBIAN_FRONTEND=noninteractive
+
+retry() { for i in 1 2 3; do "$@" && return 0; sleep 10; done; "$@"; }
+retry apt-get update -q
+retry apt-get install -y -q ca-certificates curl gnupg git sudo tar
+if [ -f /usr/local/share/ca-certificates/custom-proxy-ca.crt ]; then update-ca-certificates; fi
+
+# Node.js {{ claude_incus_sandbox_nodejs_major }} from NodeSource (key and packages through the proxy)
+install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
+echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_{{ claude_incus_sandbox_nodejs_major }}.x nodistro main" \
+  > /etc/apt/sources.list.d/nodesource.list
+retry apt-get update -q
+retry apt-get install -y -q nodejs {{ claude_tickets_host_packages | map('quote') | join(' ') }}
+
+# dev (UID 1000) runs the sessions; the VM is disposable, so dev may use sudo in it
+EXISTING=$(getent passwd 1000 | cut -d: -f1 || true)
+if [ -n "$EXISTING" ] && [ "$EXISTING" != dev ]; then userdel -r "$EXISTING" || true; fi
+id -u dev >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash dev
+echo 'dev ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-dev
+chmod 0440 /etc/sudoers.d/90-dev
+
+# Claude Code for dev (npm prefix in the home directory)
+runuser -u dev -- bash -c 'set -e
+  npm config set prefix "$HOME/.local"
+  npm install -g --no-fund --no-audit @anthropic-ai/claude-code'
+ln -sf /home/dev/.local/bin/claude /usr/local/bin/claude
+runuser -u dev -- claude --version
+
+apt-get clean

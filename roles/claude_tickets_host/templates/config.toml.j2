@@ -1,0 +1,82 @@
+# Managed by Ansible: the ticket runner on the host (tix_host.py)
+[forgejo]
+url = {{ _claude_tickets_host_forgejo_url | to_json }}
+org = {{ claude_tickets_org | to_json }}
+token = "credential:bot-token"
+
+[runner]
+humans = {{ claude_tickets_host_humans | to_json }}
+poll_seconds = {{ claude_tickets_poll_seconds | int }}
+max_sessions = {{ claude_tickets_host_max_sessions | int }}
+max_heavy = {{ claude_tickets_max_heavy | int }}
+vm_disk_size = {{ claude_tickets_host_vm_disk_size | to_json }}
+heavy_vm_cpu = {{ claude_tickets_host_heavy_vm_cpu | string | to_json }}
+heavy_vm_memory = {{ claude_tickets_host_heavy_vm_memory | to_json }}
+heavy_vm_disk_size = {{ claude_tickets_host_heavy_vm_disk_size | to_json }}
+session_timeout_minutes = {{ claude_tickets_host_session_timeout | int }}
+default_model = {{ claude_tickets_default_model | to_json }}
+language = {{ claude_tickets_language | to_json }}
+git_author = {{ claude_tickets_commit_author | to_json }}
+commit_trailer = {{ claude_tickets_commit_trailer | to_json }}
+claude_args = {{ claude_tickets_host_claude_args | to_json }}
+retention_days = {{ claude_tickets_host_retention_days | int }}
+checks_timeout_minutes = {{ claude_tickets_host_checks_timeout | int }}
+review = {{ claude_tickets_host_review | bool | to_json }}
+review_model = {{ claude_tickets_host_review_model | to_json }}
+review_timeout_minutes = {{ claude_tickets_host_review_timeout | int }}
+redo_max = {{ claude_tickets_host_redo_max | int }}
+open_pr = {{ claude_tickets_host_open_pr | bool | to_json }}
+cache_pool = {{ claude_tickets_host_cache_pool | to_json }}
+cache_size_gib = {{ claude_tickets_host_cache_size_gib | int }}
+cache_keep = {{ claude_tickets_host_cache_keep | int }}
+prepare_timeout_minutes = {{ claude_tickets_host_prepare_timeout | int }}
+state_dir = {{ (claude_tickets_host_state_dir ~ '/state') | to_json }}
+results_dir = {{ (claude_tickets_host_state_dir ~ '/results') | to_json }}
+mirror_cache_dir = {{ (claude_tickets_mirror_state_dir | default(claude_incus_sandbox_state_dir ~ '/forgejo-mirror') ~ '/cache') | to_json }}
+template = {{ claude_tickets_host_template | to_json }}
+anthropic_auth = {{ claude_tickets_host_anthropic_auth | to_json }}
+relay_url = {{ ('http://' ~ _claude_tickets_host_gw ~ ':' ~ claude_tickets_host_relay_port) | to_json }}
+anthropic_token = "credential:anthropic-token"
+
+[runner.model_names]
+{% for alias, name in claude_tickets_model_names.items() %}
+{{ alias | to_json }} = {{ name | to_json }}
+{% endfor %}
+
+# Environment of the sessions in the VMs (the proxy; the relay is not behind it)
+[runner.session_env]
+{% set _proxy = 'http://' ~ _claude_tickets_host_gw ~ ':' ~ claude_tickets_host_proxy_port %}
+{% set _no_proxy = 'localhost,127.0.0.1,' ~ _claude_tickets_host_gw %}
+http_proxy = {{ _proxy | to_json }}
+https_proxy = {{ _proxy | to_json }}
+HTTP_PROXY = {{ _proxy | to_json }}
+HTTPS_PROXY = {{ _proxy | to_json }}
+no_proxy = {{ _no_proxy | to_json }}
+NO_PROXY = {{ _no_proxy | to_json }}
+
+# Preparation scripts of the repositories (claude_tickets_host_prepare): kept here, never in
+# the repositories, and run on the code of the base branch only
+[runner.prepare]
+{% for repo, script in claude_tickets_host_prepare.items() %}
+{{ repo | to_json }} = {{ script | to_json }}
+{% endfor %}
+
+# The entry check: the fields of the issue template that must not be empty (implementation
+# tickets), and more names for the fields (headings or "Name:" lines)
+[entry]
+required = {{ claude_tickets_host_required_fields | to_json }}
+
+[entry.fields]
+{% for key, names in claude_tickets_host_field_names.items() %}
+{{ key | to_json }} = {{ names | to_json }}
+{% endfor %}
+
+[incus]
+command = ["incus", "--project", {{ claude_tickets_host_incus_project | to_json }}]
+remote = "tix"
+conf_dir = {{ (claude_tickets_host_state_dir ~ '/incus') | to_json }}
+
+[projects]
+{% for p in claude_tickets_projects %}
+{{ p.name | to_json }} = { base = {{ p.base | default('main') | to_json }} }
+{% endfor %}

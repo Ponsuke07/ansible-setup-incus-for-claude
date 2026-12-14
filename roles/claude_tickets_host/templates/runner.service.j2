@@ -1,0 +1,29 @@
+# Managed by Ansible
+[Unit]
+Description=Ticket runner on the host ({{ claude_incus_sandbox_incus_project }}): one disposable VM per ticket
+After=network-online.target incus.service {{ claude_tickets_host_relay_unit }}.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ claude_tickets_host_user }}
+Environment=TIX_HOST_CONFIG={{ claude_tickets_host_config_dir }}/config.toml
+# The token of the bot stays readable by root only; the runner gets a copy for its own run
+LoadCredential=bot-token:{{ claude_tickets_host_config_dir }}/bot-token
+{% if claude_tickets_host_anthropic_auth == 'env' %}
+LoadCredential=anthropic-token:{{ claude_tickets_host_anthropic_token_file }}
+{% endif %}
+ExecStart=/usr/bin/python3 -I {{ claude_tickets_host_lib_dir }}/tix_host.py run
+Restart=on-failure
+RestartSec=30
+# Stop the sessions with the runner; the next start marks their tickets failed
+KillMode=control-group
+TimeoutStopSec=60
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ claude_tickets_host_state_dir }}
+
+[Install]
+WantedBy=multi-user.target

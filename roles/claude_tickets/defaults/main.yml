@@ -12,6 +12,14 @@
 #       the organization, the bot, its token (claude_tickets_bot_token_file) and the labels
 claude_tickets_forgejo_mode: none
 
+# Where the sessions of the tickets run:
+# work-vm: tix.py in work-vm, one git worktree per ticket under /workspace (as before)
+# host: a runner on the host starts one disposable VM per ticket (role claude_tickets_host,
+#       docs/tickets-host.md). The VMs hold no credential; the code comes from the copy of the
+#       mirror (claude_tickets_mirror_enabled) and the results go to a repository on the host.
+#       Projects of kind git only.
+claude_tickets_runner: work-vm
+
 # URL of the Forgejo server as work-vm reaches it, e.g. "http://forgejo.lan:3000" (external and
 # server; with server, also the URL of the people and of the API calls of the playbook).
 # Its host is added to the allowlist of the proxy (claude_incus_sandbox_allowed_domains);

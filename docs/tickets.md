@@ -247,7 +247,10 @@ Prepare the Forgejo once:
    ```
 
    It is idempotent. Run it again when a new version adds a label (e.g. `interactive`); until
-   then, the runner still works but warns that the label is missing.
+   then, the runner still works but warns that the label is missing. With the runner on the host
+   and `claude_tickets_host_open_pr: true`, add `--pulls yes`: the bot's team may then write pull
+   requests ([tickets-host.md](tickets-host.md#pull-requests)). Without it, setup takes that
+   permission away again.
 
 ## Moving from claude-tickets
 

@@ -108,22 +108,30 @@ def events():
 # --- setup
 r = subprocess.run(tix + ["setup", "--admin-token-file", "secrets/admin", "--bot", "claude-bot"],
                    capture_output=True, text=True)
-check(r.returncode == 0 and len(st.labels) == 12, "setup creates 12 org labels (with interactive)")
+check(r.returncode == 0 and len(st.labels) == 15, "setup creates 15 org labels (with interactive and the host runner's)")
 check(st.teams and st.teams[0]["units_map"] == {"repo.code": "read", "repo.issues": "write"}
       and st.teams[0]["members"] == ["claude-bot"], "setup: team claude (code read, issues write) with the bot")
-check(len([l for l in st.labels if l.get("is_archived")]) == 5,
+check(len([l for l in st.labels if l.get("is_archived")]) == 6,
       "setup archives the Claude-only labels at once (Forgejo ignores is_archived on create)")
 subprocess.run(tix + ["setup", "--admin-token-file", "secrets/admin", "--bot", "claude-bot"], capture_output=True)
-check(len(st.labels) == 12 and len(st.teams) == 1, "setup is idempotent")
+check(len(st.labels) == 15 and len(st.teams) == 1, "setup is idempotent")
+subprocess.run(tix + ["setup", "--admin-token-file", "secrets/admin", "--bot", "claude-bot", "--pulls", "yes"],
+               capture_output=True)
+check(len(st.teams) == 1 and st.teams[0]["units_map"]
+      == {"repo.code": "read", "repo.issues": "write", "repo.pulls": "write"},
+      "setup --pulls yes: the team may write pull requests (code stays read)")
+subprocess.run(tix + ["setup", "--admin-token-file", "secrets/admin", "--bot", "claude-bot"], capture_output=True)
+check(st.teams[0]["units_map"] == {"repo.code": "read", "repo.issues": "write"},
+      "setup without --pulls takes the pull requests away again")
 check({l["name"] for l in st.labels if l.get("is_archived")}
-      == {"status/proposed", "status/in-progress", "status/blocked", "status/review",
-          "status/failed"}, "setup archives the Claude-only labels")
+      == {"status/proposed", "status/in-progress", "status/running", "status/blocked",
+          "status/review", "status/failed"}, "setup archives the Claude-only labels")
 for l in st.labels:
     l["is_archived"] = not l.get("is_archived")   # drift: setup must repair it
 subprocess.run(tix + ["setup", "--admin-token-file", "secrets/admin", "--bot", "claude-bot"], capture_output=True)
 check({l["name"] for l in st.labels if l.get("is_archived")}
-      == {"status/proposed", "status/in-progress", "status/blocked", "status/review",
-          "status/failed"}, "setup repairs the archived flag of existing labels")
+      == {"status/proposed", "status/in-progress", "status/running", "status/blocked",
+          "status/review", "status/failed"}, "setup repairs the archived flag of existing labels")
 
 # A Forgejo set up before the newer labels: the runner still starts (warning only)
 newer = [l for l in st.labels if l["name"] in ("interactive", "model/haiku")]

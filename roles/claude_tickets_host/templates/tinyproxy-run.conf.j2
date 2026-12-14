@@ -1,0 +1,21 @@
+# Managed by Ansible (tinyproxy of the ticket VMs of {{ claude_incus_sandbox_incus_project }})
+User tinyproxy
+Group tinyproxy
+Port {{ claude_tickets_host_proxy_port }}
+Listen {{ _claude_tickets_host_gw }}
+Timeout 600
+Allow {{ _claude_tickets_host_subnet }}
+Filter "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ _claude_tickets_host_proxy_name }}.filter"
+FilterURLs Off
+FilterExtended On
+FilterDefaultDeny Yes
+{% for port in claude_incus_sandbox_connect_ports %}
+ConnectPort {{ port }}
+{% endfor %}
+
+{% if claude_incus_sandbox_upstream_proxy | length > 0 %}
+Upstream http {{ claude_incus_sandbox_upstream_proxy | regex_replace('^https?://', '') | regex_replace('/$', '') }}
+{% for domain in claude_incus_sandbox_upstream_bypass_domains %}
+Upstream none "{{ domain }}"
+{% endfor %}
+{% endif %}

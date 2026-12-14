@@ -1,0 +1,19 @@
+#!/bin/bash
+# Runs one ticket session inside its disposable VM, as dev (pushed by tix_host.py at each start).
+#   tix-session MODEL [CLAUDE ARGS...]
+# The prompt is in ~/.tix/prompt.md, the code in ~/work. The result of `claude -p` goes to
+# ~/.tix/result.json, its errors to ~/.tix/stderr.txt; tix-note writes the notes to ~/.tix.
+set -u
+cd "$HOME/work" || exit 1
+# ANTHROPIC_BASE_URL of the relay (or the token, when the relay is off), the proxy
+if [ -f "$HOME/.tix/env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . "$HOME/.tix/env"
+  set +a
+fi
+export TIX_OUTBOX="$HOME/.tix"
+model=$1
+shift
+claude -p --output-format json --model "$model" "$@" \
+  < "$HOME/.tix/prompt.md" > "$HOME/.tix/result.json" 2> "$HOME/.tix/stderr.txt"

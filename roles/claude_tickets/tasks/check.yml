@@ -11,6 +11,7 @@
   ansible.builtin.assert:
     that:
       - claude_tickets_forgejo_mode in ['none', 'external', 'host', 'server']
+      - claude_tickets_runner in ['work-vm', 'host']
       - not _claude_tickets_url or claude_tickets_forgejo_url is match('^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$')
       - claude_tickets_forgejo_mode != 'server' or groups['claude_tickets_forgejo'] | default([]) | length == 1
       - not _claude_tickets_on or claude_tickets_org is match('^[A-Za-z0-9_.-]+$')
@@ -27,7 +28,8 @@
       - claude_tickets_state_dir is match('^/[A-Za-z0-9._/-]+$')
       - not (claude_tickets_state_dir ~ '/').startswith('/workspace/')
     fail_msg: >-
-      claude_tickets_forgejo_mode must be none, external, host or server. With external or server:
+      claude_tickets_forgejo_mode must be none, external, host or server; claude_tickets_runner work-vm or host.
+      With external or server:
       claude_tickets_forgejo_url must be like http://forgejo.lan:3000 (scheme, host and port only).
       With external: claude_tickets_bot_token_file must be an absolute path on the host. With server:
       the inventory group claude_tickets_forgejo must have exactly one host. With a Forgejo:
@@ -60,16 +62,18 @@
           ({{ claude_tickets_bot }}) there (see docs/tickets.md).
         quiet: true
 
+# claude_tickets_enabled: the runner (tix.py) is in work-vm. With claude_tickets_runner host,
+# work-vm has nothing of the tickets: the runner on the host reaches Forgejo itself.
 - name: Derive what the sandbox settings add for the tickets
   vars:
-    _claude_tickets_on: "{{ claude_tickets_forgejo_mode != 'none' }}"
     # host: work-vm reaches the container through the ACL, not through tinyproxy
-    _claude_tickets_ext: "{{ claude_tickets_forgejo_mode in ['external', 'server'] }}"
+    _claude_tickets_ext: "{{ claude_tickets_forgejo_mode in ['external', 'server'] and claude_tickets_runner == 'work-vm' }}"
     _claude_tickets_scheme: "{{ claude_tickets_forgejo_url | urlsplit('scheme') if _claude_tickets_ext else '' }}"
     _claude_tickets_host: "{{ claude_tickets_forgejo_url | urlsplit('hostname') if _claude_tickets_ext else '' }}"
     _claude_tickets_port: "{{ (claude_tickets_forgejo_url | urlsplit('port') or '') if _claude_tickets_ext else '' }}"
   ansible.builtin.set_fact:
-    claude_tickets_enabled: "{{ _claude_tickets_on | bool }}"
+    claude_tickets_enabled: "{{ claude_tickets_forgejo_mode != 'none' and claude_tickets_runner == 'work-vm' }}"
+    claude_tickets_host_enabled: "{{ claude_tickets_forgejo_mode != 'none' and claude_tickets_runner == 'host' }}"
     claude_tickets_url: >-
       {{ (claude_tickets_forgejo_host_url if claude_tickets_forgejo_mode == 'host' else claude_tickets_forgejo_url).rstrip('/') }}
     # tix-op requests (written by the interactive session, read by the runner)
@@ -77,7 +81,7 @@
     claude_tickets_allowed_domains: "{{ ['^' ~ (_claude_tickets_host | regex_escape) ~ '$'] if _claude_tickets_ext else [] }}"
     # server: this host installs it over SSH, so it reaches it directly; tinyproxy connects
     # to it without the upstream proxy
-    claude_tickets_upstream_bypass: "{{ [_claude_tickets_host] if claude_tickets_forgejo_mode == 'server' else [] }}"
+    claude_tickets_upstream_bypass: "{{ [_claude_tickets_host] if claude_tickets_forgejo_mode == 'server' and _claude_tickets_host else [] }}"
     # Plain HTTP goes through tinyproxy on any port; HTTPS needs the port as a CONNECT port
     claude_tickets_connect_ports: >-
       {{ [_claude_tickets_port | int]

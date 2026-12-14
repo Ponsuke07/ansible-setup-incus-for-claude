@@ -12,6 +12,7 @@ ansible-playbook. Usage (from the repository root): python3 tests/check_tickets_
 """
 import importlib.machinery
 import importlib.util
+import ipaddress
 import json
 import os
 import sys
@@ -101,18 +102,13 @@ def load(path):
     return yaml.safe_load((ROOT / path).read_text()) or {}
 
 
-def scenario(name, overrides):
-    print(f"--- {name}")
-    ctx = {**load("roles/claude_incus_sandbox/defaults/main.yml"), **load("roles/claude_tickets/defaults/main.yml"),
-           **load("roles/claude_tickets/vars/main.yml"),
-           "claude_incus_sandbox_work_cpu": "4", "claude_incus_sandbox_work_memory": "8GiB",
-           "claude_incus_sandbox_work_disk_size": "40GiB", "_claude_incus_sandbox_uid": 1000,
-           # facts the claude_incus_sandbox role derives before the templates
-           "_claude_incus_sandbox_work_gw": "10.10.130.1", "_claude_incus_sandbox_work_subnet": "10.10.130.0/24",
-           "_claude_incus_sandbox_proxy_url": "http://10.10.130.1:8888",
-           "ansible_managed": "Ansible managed", "groups": {"all": ["localhost"]}, **overrides}
+def run_checks(path, ctx, only=None):
+    """Evaluate the asserts and the set_fact of a task file (or of its tasks named in only) into
+    ctx. False if an assert fails."""
     ok = True
-    for task in load("roles/claude_tickets/tasks/check.yml"):
+    for task in load(path):
+        if only and task.get("name") not in only:
+            continue
         local = {**ctx, **task.get("vars", {})}
         if "ansible.builtin.assert" in task:
             for expr in task["ansible.builtin.assert"]["that"]:
@@ -121,24 +117,57 @@ def scenario(name, overrides):
                     print(f"     assert failed: {expr}")
         elif "ansible.builtin.set_fact" in task:
             ctx.update({k: resolve(v, local) for k, v in task["ansible.builtin.set_fact"].items()})
-        # the token file block (stat) is checked by the playbook only
-    if not ok:
+    return ok
+
+
+def scenario(name, overrides, host_runner=False):
+    print(f"--- {name}")
+    ctx = {**load("roles/claude_incus_sandbox/defaults/main.yml"), **load("roles/claude_tickets/defaults/main.yml"),
+           **load("roles/claude_tickets/vars/main.yml"),
+           **(load("roles/claude_tickets_host/defaults/main.yml") if host_runner else {}),
+           "claude_incus_sandbox_work_cpu": "4", "claude_incus_sandbox_work_memory": "8GiB",
+           "claude_incus_sandbox_work_disk_size": "40GiB", "_claude_incus_sandbox_uid": 1000,
+           # facts the claude_incus_sandbox role derives before the templates
+           "_claude_incus_sandbox_work_gw": "10.10.130.1", "_claude_incus_sandbox_work_subnet": "10.10.130.0/24",
+           "_claude_incus_sandbox_proxy_url": "http://10.10.130.1:8888",
+           "ansible_managed": "Ansible managed", "groups": {"all": ["localhost"]}, **overrides}
+    # the token file block (stat) of check.yml is checked by the playbook only
+    if not run_checks("roles/claude_tickets/tasks/check.yml", ctx):
         return None
+    if host_runner:
+        if not ctx["claude_tickets_host_enabled"]:
+            print("     the host runner is not enabled")
+            return None
+        # the command task of main.yml that computes the gateway and the subnet
+        i = ipaddress.ip_interface(resolve(ctx["claude_tickets_host_cidr"], ctx))
+        ctx["_claude_tickets_host_net"] = {"stdout": json.dumps({"gw": str(i.ip), "subnet": str(i.network)})}
+        if not run_checks("roles/claude_tickets_host/tasks/main.yml", ctx,
+                          only=("Check the settings of the host runner", "Set the derived values of the host runner")):
+            return None
     out = {}
     for role, t in [("claude_incus_sandbox", "claude_settings.json.j2"), ("claude_incus_sandbox", "CLAUDE.md.j2"),
                     ("claude_incus_sandbox", "allowed_domains.j2"), ("claude_incus_sandbox", "tinyproxy.conf.j2"),
                     ("claude_tickets", "config.toml.j2"), ("claude_tickets", "claude-tix.service.j2")]:
         src = (ROOT / "roles" / role / "templates" / t).read_text()
         out[t[:-3]] = TEXT.from_string(src).render(resolve_all(ctx))
+    if host_runner:
+        for t in ("config.toml.j2", "allowed_domains-run.j2", "tinyproxy-run.conf.j2", "relay.service.j2",
+                  "runner.service.j2", "provision-template.sh.j2"):
+            src = (ROOT / "roles/claude_tickets_host/templates" / t).read_text()
+            out["host/" + t[:-3]] = TEXT.from_string(src).render(resolve_all(ctx))
     return out
+
+
+def load_module(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(mod)
+    return mod
 
 
 def tix_load_config(text):
     """config.toml as tix.py reads it."""
-    loader = importlib.machinery.SourceFileLoader("tix", str(ROOT / "roles/claude_tickets/files/tix/tix.py"))
-    spec = importlib.util.spec_from_loader("tix", loader)
-    tix = importlib.util.module_from_spec(spec)
-    loader.exec_module(tix)
+    tix = load_module("tix", "roles/claude_tickets/files/tix/tix.py")
     with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
         f.write(text)
     try:
@@ -291,6 +320,87 @@ for name, bad in [
     base = {"claude_tickets_forgejo_mode": "external", "claude_tickets_forgejo_url": "http://f.lan:3000",
             "claude_tickets_bot_token_file": "/x/token", "claude_tickets_projects": [{"name": "p", "path": "/workspace/p"}]}
     check(scenario(f"refused: {name}", {**base, **bad}) is None, f"refused: {name}")
+
+# --- the runner on the host (role claude_tickets_host): one disposable VM per ticket
+def host_runner(text, creds):
+    """config.toml as tix_host.py reads it: a Runner, with Forgejo answered here."""
+    tix_host = load_module("tix_host", "roles/claude_tickets_host/files/tix_host.py")
+    answers = {"/user": {"login": "claude-bot"},
+               "/orgs/claude/labels": [{"name": l, "id": i} for i, l in enumerate(tix_host.REQUIRED_LABELS)]}
+    tix_host.Forgejo.call = lambda self, method, path, **kw: answers[path]
+    d = Path(tempfile.mkdtemp(prefix="tix-host-config-"))
+    for k, v in creds.items():
+        (d / k).write_text(v)
+    cfg = tomllib.loads(text.replace('"/var/lib/claude-incus-sandbox/', f'"{d}/'))
+    cfg["_dir"] = d
+    os.environ["CREDENTIALS_DIRECTORY"] = str(d)
+    return tix_host.Runner(cfg)
+
+
+hr = {"claude_tickets_forgejo_mode": "external", "claude_tickets_forgejo_url": "http://192.0.2.10:3000/",
+      "claude_tickets_bot_token_file": "/x/token", "claude_tickets_runner": "host",
+      "claude_tickets_mirror_enabled": True, "claude_tickets_host_humans": ["alice"],
+      "claude_tickets_projects": [{"name": "demo", "path": "/workspace/demo", "base": "next"},
+                                  {"name": "plain", "path": "/workspace/plain"}],
+      "claude_tickets_host_prepare": {"demo": "#!/bin/sh\nmake deps\n"},
+      "claude_tickets_host_field_names": {"goal": ["Aim"]}}
+hs = scenario("host runner", hr, host_runner=True)
+check(hs is not None, "host runner: the checks of both roles pass")
+gw, sub = "10.10.160.1", "10.10.160.0/24"
+check(hs["host/allowed_domains-run"].splitlines() == off["allowed_domains"].splitlines()
+      and "192" not in hs["host/allowed_domains-run"],
+      "host runner: the ticket VMs' allowlist is work-vm's without the Forgejo host")
+tp = hs["host/tinyproxy-run.conf"].splitlines()
+check(f"Listen {gw}" in tp and f"Allow {sub}" in tp and "Port 8888" in tp and "FilterDefaultDeny Yes" in tp
+      and [x for x in tp if x.startswith("ConnectPort")] == ["ConnectPort 443"],
+      "host runner: tinyproxy on the gateway, for the bridge's subnet, deny by default")
+rl = hs["host/relay.service"]
+check(f"--listen {gw}:8889" in rl and f"--allow {sub}" in rl and "--token-credential anthropic-token" in rl
+      and "RELAY_PROXY" not in rl, "host runner: the relay listens on the gateway for the subnet only")
+check("anthropic-token" not in hs["host/runner.service"] and "LoadCredential=bot-token:" in hs["host/runner.service"],
+      "host runner (relay): the runner gets the bot token, not the Anthropic token")
+check(f'PROXY="http://{gw}:8888"' in hs["host/provision-template.sh"], "host runner: the template VM uses the proxy")
+r = host_runner(hs["host/config.toml"], {"bot-token": "BOT"})
+check(r.fj.base == "http://192.0.2.10:3000/api/v1" and r.fj.token == "BOT" and r.bot == "claude-bot"
+      and r.humans == {"alice"}, "host runner config: Forgejo URL, the bot token from the credential, humans")
+check(r.session_env.get("ANTHROPIC_BASE_URL") == f"http://{gw}:8889"
+      and r.session_env.get("ANTHROPIC_AUTH_TOKEN") == "via-relay" and "CLAUDE_CODE_OAUTH_TOKEN" not in r.session_env
+      and r.session_env.get("https_proxy") == f"http://{gw}:8888" and r.session_env.get("no_proxy").endswith(gw),
+      "host runner config: the sessions reach Anthropic through the relay, the rest through the proxy")
+check(r.projects == {"demo": {"base": "next"}, "plain": {"base": "main"}}
+      and r.prepare_scripts == {"demo": "#!/bin/sh\nmake deps\n"}, "host runner config: projects and prepare scripts")
+check(r.ix.cmd == ["incus", "--project", "claude-sandbox-tix"] and r.ix.env["INCUS_CONF"].endswith("/tix/incus")
+      and r.template == "tix-template" and r.cache_pool == "default", "host runner config: Incus")
+check(r.max_sessions == 3 and r.max_heavy == 1 and r.timeout == 240 * 60 and r.grow_disk
+      and r.heavy_cpu == "8" and r.heavy_memory == "16GiB" and r.review_on and r.redo_max == 1 and not r.open_pr,
+      "host runner config: sizes, limits and review from the defaults")
+check(r.required == ["goal", "done"] and "Aim" in r.fields["goal"] and "Goal" in r.fields["goal"],
+      "host runner config: the entry check's fields")
+
+he = scenario("host runner, token in the VMs", {**hr, "claude_tickets_host_anthropic_auth": "env",
+                                                "claude_incus_sandbox_upstream_proxy": "http://proxy.corp:8080"},
+              host_runner=True)
+check(he is not None and "LoadCredential=anthropic-token:" in he["host/runner.service"]
+      and "Upstream http proxy.corp:8080" in he["host/tinyproxy-run.conf"]
+      and 'RELAY_PROXY=http://proxy.corp:8080' in he["host/relay.service"],
+      "host runner (env): the runner gets the Anthropic token; the upstream proxy is used")
+r = host_runner(he["host/config.toml"], {"bot-token": "BOT", "anthropic-token": "ANT"})
+check(r.session_env.get("CLAUDE_CODE_OAUTH_TOKEN") == "ANT" and "ANTHROPIC_BASE_URL" not in r.session_env,
+      "host runner config (env): the token from the credential, no relay")
+
+for name, bad in [
+        ("without the mirror", {"claude_tickets_mirror_enabled": False}),
+        ("without humans", {"claude_tickets_host_humans": []}),
+        ("the bot among the humans", {"claude_tickets_host_humans": ["alice", "claude-bot"]}),
+        ("a human name with a space", {"claude_tickets_host_humans": ["a b"]}),
+        ("unknown anthropic_auth", {"claude_tickets_host_anthropic_auth": "key"}),
+        ("relative token file", {"claude_tickets_host_anthropic_token_file": "token"}),
+        ("a repo project", {"claude_tickets_projects": [{"name": "m", "kind": "repo", "path": "/workspace/m"}]}),
+        ("a bridge name over 15 characters", {"claude_tickets_host_bridge": "incusbr-sbx-run-x"}),
+        ("an upper-case Incus project", {"claude_tickets_host_incus_project": "Tix"}),
+        ("no sessions", {"claude_tickets_host_max_sessions": 0})]:
+    check(scenario(f"refused: host runner {name}", {**hr, **bad}, host_runner=True) is None,
+          f"refused: host runner {name}")
 
 print("all passed" if not fails else f"{fails} check(s) failed")
 sys.exit(1 if fails else 0)

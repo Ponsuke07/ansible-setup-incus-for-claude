@@ -1,0 +1,525 @@
+---
+# The ticket runner on the host (claude_tickets_runner: host). Included by the
+# claude_incus_sandbox role after the Forgejo of the tickets (04c). See docs/tickets-host.md.
+- name: Check the settings of the host runner
+  ansible.builtin.assert:
+    that:
+      - claude_tickets_forgejo_mode in ['host', 'server', 'external']
+      - claude_tickets_mirror_enabled | default(false) | bool
+      - claude_tickets_host_humans | length > 0
+      - claude_tickets_host_humans | reject('match', '^[A-Za-z0-9_.-]+$') | list | length == 0
+      - claude_tickets_bot not in claude_tickets_host_humans
+      - claude_tickets_host_anthropic_auth in ['relay', 'env']
+      - claude_tickets_host_anthropic_token_file is match('^/[A-Za-z0-9._/-]+$')
+      - claude_tickets_projects | selectattr('kind', 'defined') | selectattr('kind', '!=', 'git') | list | length == 0
+      - claude_tickets_host_bridge | length <= 15
+      - claude_tickets_host_incus_project is match('^[a-z0-9][a-z0-9-]*$')
+      - claude_tickets_host_user | length <= 32
+      - claude_tickets_host_max_sessions | int >= 1
+    fail_msg: >-
+      claude_tickets_runner host needs: a Forgejo (claude_tickets_forgejo_mode host, server or external);
+      the mirror (claude_tickets_mirror_enabled: true), because the runner takes the code from its copy;
+      claude_tickets_host_humans, Forgejo account names other than the bot;
+      claude_tickets_host_anthropic_auth relay or env; an absolute claude_tickets_host_anthropic_token_file;
+      projects of kind git only; a bridge name of at most 15 characters; an Incus project name of lower-case
+      letters, digits and hyphens; a user name of at most 32 characters; and claude_tickets_host_max_sessions
+      of at least 1.
+    quiet: true
+
+- name: Compute the gateway and subnet of the bridge of the ticket VMs
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import ipaddress, json, sys
+        i = ipaddress.ip_interface(sys.argv[1])
+        print(json.dumps({"gw": str(i.ip), "subnet": str(i.network)}))
+      - "{{ claude_tickets_host_cidr }}"
+  register: _claude_tickets_host_net
+  changed_when: false
+
+- name: Set the derived values of the host runner
+  ansible.builtin.set_fact:
+    _claude_tickets_host_gw: "{{ (_claude_tickets_host_net.stdout | from_json).gw }}"
+    _claude_tickets_host_subnet: "{{ (_claude_tickets_host_net.stdout | from_json).subnet }}"
+    _claude_tickets_host_proxy_name: "{{ claude_incus_sandbox_incus_project }}-tix"
+    # The runner on the host reaches Forgejo directly: host mode through the proxy device of the
+    # container (where the people and the mirror reach it), otherwise at claude_tickets_forgejo_url
+    _claude_tickets_host_forgejo_url: >-
+      {{ ('http://' ~ ((claude_tickets_forgejo_listen_address | default('127.0.0.1'))
+                       | regex_replace('^(0\.0\.0\.0)?$', '127.0.0.1'))
+          ~ ':' ~ (claude_tickets_forgejo_listen_port | default(3000)))
+         if claude_tickets_forgejo_mode == 'host' else claude_tickets_forgejo_url | regex_replace('/$', '') }}
+    _claude_tickets_host_incus_conf: "{{ claude_tickets_host_state_dir }}/incus"
+
+# ---- Host user, directories, files ----
+- name: Create the user of the runner
+  become: true
+  ansible.builtin.user:
+    name: "{{ claude_tickets_host_user }}"
+    system: true
+    home: "{{ claude_tickets_host_state_dir }}"
+    create_home: false
+    shell: /usr/sbin/nologin
+
+# The results repositories are readable by everyone on the host (humans fetch from them);
+# the state of the tickets and the Incus client certificate are the runner's only
+- name: Create the directories of the runner
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ claude_tickets_host_lib_dir }}", owner: root, mode: "0755"}
+    - {path: "{{ claude_tickets_host_config_dir }}", owner: root, mode: "0755"}
+    - {path: "{{ claude_tickets_host_state_dir }}", owner: "{{ claude_tickets_host_user }}", mode: "0755"}
+    - {path: "{{ claude_tickets_host_state_dir }}/results", owner: "{{ claude_tickets_host_user }}", mode: "0755"}
+    - {path: "{{ claude_tickets_host_state_dir }}/state", owner: "{{ claude_tickets_host_user }}", mode: "0700"}
+    - {path: "{{ _claude_tickets_host_incus_conf }}", owner: "{{ claude_tickets_host_user }}", mode: "0700"}
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Install the runner, the session helpers and the relay
+  become: true
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ claude_tickets_host_lib_dir }}/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: tix_host.py, dest: tix_host.py, mode: "0644"}
+    - {src: anthropic_relay.py, dest: anthropic_relay.py, mode: "0644"}
+    - {src: tix-session, dest: tix-session, mode: "0755"}
+    # tix-note is the same as in work-vm (role claude_tickets)
+    - {src: "{{ role_path }}/../claude_tickets/files/tix/tix-note", dest: tix-note, mode: "0755"}
+  loop_control:
+    label: "{{ item.dest }}"
+  notify: Restart the host ticket runner
+
+# external: the token file of the bot is copied (host and server: role claude_tickets_forgejo puts it there)
+- name: Copy the token of the bot (external Forgejo)
+  when: claude_tickets_forgejo_mode == 'external'
+  become: true
+  ansible.builtin.copy:
+    src: "{{ claude_tickets_bot_token_file }}"
+    dest: "{{ claude_tickets_host_config_dir }}/bot-token"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart the host ticket runner
+
+# ---- Network: bridge, ACL, firewall, second tinyproxy ----
+- name: Check that the bridge subnet of the ticket VMs does not overlap other Incus networks
+  ansible.builtin.shell: |
+    set -eo pipefail
+    incus network list -f json | python3 -c '
+    import ipaddress, json, sys
+    mine = ipaddress.ip_interface("{{ claude_tickets_host_cidr }}").network
+    for net in json.load(sys.stdin):
+        addr = (net.get("config") or {}).get("ipv4.address", "")
+        if not net.get("managed") or net["name"] == "{{ claude_tickets_host_bridge }}" or addr in ("", "none"):
+            continue
+        if mine.overlaps(ipaddress.ip_interface(addr).network):
+            sys.exit("ERROR: claude_tickets_host_cidr (%s) overlaps Incus network %s (%s)" % (mine, net["name"], addr))
+    '
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Configure the bridge of the ticket VMs
+  ansible.builtin.shell: |
+    set -e
+    NET="{{ claude_tickets_host_bridge }}"
+    OWNER_KEY="user.claude-incus-sandbox.project"
+    OWNER="{{ claude_incus_sandbox_incus_project }}"
+    if ! incus network show "$NET" >/dev/null 2>&1; then
+      incus network create "$NET" "$OWNER_KEY=$OWNER"
+      echo CHANGED
+    else
+      CURRENT_OWNER=$(incus network get "$NET" "$OWNER_KEY")
+      if [ -n "$CURRENT_OWNER" ] && [ "$CURRENT_OWNER" != "$OWNER" ]; then
+        echo "ERROR: bridge $NET belongs to the environment (Incus project) $CURRENT_OWNER." >&2
+        exit 1
+      fi
+    fi
+    set_if_diff() {
+      if [ "$(incus network get "$NET" "$1")" != "$2" ]; then
+        incus network set "$NET" "$1=$2"
+        echo CHANGED
+      fi
+    }
+    set_if_diff ipv4.address "{{ claude_tickets_host_cidr }}"
+    set_if_diff ipv4.nat false
+    set_if_diff ipv6.address none
+    set_if_diff dns.domain tix
+    set_if_diff raw.dnsmasq no-resolv
+  args:
+    executable: /bin/bash
+  register: _claude_tickets_host_bridge_res
+  changed_when: "'CHANGED' in _claude_tickets_host_bridge_res.stdout"
+
+# Egress only to the proxy and the relay on the gateway; no ingress (incus exec and file push
+# use the VM agent, not the network). Not to Forgejo, not to work-vm or test-vm.
+- name: Configure the Network ACL of the ticket VMs
+  vars:
+    _claude_tickets_host_acl_rules:
+      ingress: []
+      egress:
+        - action: allow
+          description: "Host tinyproxy of the ticket VMs"
+          destination: "{{ _claude_tickets_host_gw }}"
+          protocol: tcp
+          destination_port: "{{ claude_tickets_host_proxy_port | string }}"
+          state: enabled
+        - action: allow
+          description: "Anthropic relay"
+          destination: "{{ _claude_tickets_host_gw }}"
+          protocol: tcp
+          destination_port: "{{ claude_tickets_host_relay_port | string }}"
+          state: enabled
+  ansible.builtin.shell: |
+    set -e
+    ACL="{{ claude_tickets_host_acl_name }}"
+    NET="{{ claude_tickets_host_bridge }}"
+    if ! incus network acl show "$ACL" >/dev/null 2>&1; then
+      incus network acl create "$ACL"
+    else
+      CURRENT_OWNER=$(incus network acl get "$ACL" user.claude-incus-sandbox.project)
+      if [ -n "$CURRENT_OWNER" ] && [ "$CURRENT_OWNER" != "{{ claude_incus_sandbox_incus_project }}" ]; then
+        echo "ERROR: network ACL $ACL belongs to the environment (Incus project) $CURRENT_OWNER." >&2
+        exit 1
+      fi
+    fi
+    BEFORE=$(incus network acl show "$ACL"; incus network show "$NET")
+    incus network acl edit "$ACL" << 'ACL_EOF'
+    description: "Traffic of the ticket VMs (managed by Ansible)"
+    config:
+      user.claude-incus-sandbox.project: "{{ claude_incus_sandbox_incus_project }}"
+    {{ _claude_tickets_host_acl_rules | to_nice_yaml(indent=2) }}
+    ACL_EOF
+    set_if_diff() {
+      if [ "$(incus network get "$NET" "$1")" != "$2" ]; then
+        incus network set "$NET" "$1=$2"
+      fi
+    }
+    set_if_diff security.acls "$ACL"
+    set_if_diff security.acls.default.egress.action reject
+    set_if_diff security.acls.default.ingress.action reject
+    if [ "$BEFORE" != "$(incus network acl show "$ACL"; incus network show "$NET")" ]; then
+      echo CHANGED
+    fi
+  args:
+    executable: /bin/bash
+  register: _claude_tickets_host_acl
+  changed_when: "'CHANGED' in _claude_tickets_host_acl.stdout"
+
+- name: Check if UFW is active on host
+  become: true
+  ansible.builtin.shell: |
+    set -o pipefail
+    command -v ufw >/dev/null 2>&1 && ufw status | grep "^Status: active" >/dev/null
+  args:
+    executable: /bin/bash
+  register: _claude_tickets_host_ufw
+  failed_when: false
+  changed_when: false
+  when: claude_incus_sandbox_manage_host_firewall | bool
+
+- name: Allow the ticket VMs to reach the proxy, the relay, DNS and DHCP via UFW
+  become: true
+  community.general.ufw:
+    rule: allow
+    direction: in
+    interface: "{{ claude_tickets_host_bridge }}"
+    to_ip: "{{ item.to_ip | default('any') }}"
+    to_port: "{{ item.port }}"
+    proto: "{{ item.proto }}"
+    comment: "{{ claude_incus_sandbox_fw_comment }}"
+  loop:
+    - {to_ip: "{{ _claude_tickets_host_gw }}", port: "{{ claude_tickets_host_proxy_port | string }}", proto: tcp}
+    - {to_ip: "{{ _claude_tickets_host_gw }}", port: "{{ claude_tickets_host_relay_port | string }}", proto: tcp}
+    - {port: "53", proto: any}
+    - {port: "67", proto: udp}
+  loop_control:
+    label: "{{ item.port }}/{{ item.proto }}"
+  when:
+    - claude_incus_sandbox_manage_host_firewall | bool
+    - _claude_tickets_host_ufw.rc | default(1) == 0
+
+# Same allowlist as work-vm (without the Forgejo of the tickets), its own instance of the
+# template unit of the claude_incus_sandbox role
+- name: Deploy the allowlist of the ticket VMs
+  become: true
+  ansible.builtin.template:
+    src: allowed_domains-run.j2
+    dest: "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ _claude_tickets_host_proxy_name }}.filter"
+    mode: "0644"
+  notify: Restart the tinyproxy of the ticket VMs
+
+- name: Deploy the tinyproxy configuration of the ticket VMs
+  become: true
+  ansible.builtin.template:
+    src: tinyproxy-run.conf.j2
+    dest: "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ _claude_tickets_host_proxy_name }}.conf"
+    owner: root
+    group: tinyproxy
+    mode: "0640"
+  notify: Restart the tinyproxy of the ticket VMs
+
+- name: Start the tinyproxy of the ticket VMs
+  become: true
+  ansible.builtin.systemd_service:
+    name: "claude-sandbox-tinyproxy@{{ _claude_tickets_host_proxy_name }}"
+    state: started
+    enabled: true
+    daemon_reload: true
+
+# ---- Incus project, restricted certificate ----
+- name: Configure the restricted Incus project of the ticket VMs
+  ansible.builtin.shell: |
+    set -e
+    P="{{ claude_tickets_host_incus_project }}"
+    if ! incus project show "$P" >/dev/null 2>&1; then
+      incus project create "$P" -c features.images=true -c features.profiles=true \
+        -c features.storage.volumes=true -c features.networks=false
+      echo CHANGED
+    fi
+    set_if_diff() {
+      if [ "$(incus project get "$P" "$1")" != "$2" ]; then
+        incus project set "$P" "$1=$2"
+        echo CHANGED
+      fi
+    }
+    set_if_diff user.claude-incus-sandbox.project "{{ claude_incus_sandbox_incus_project }}"
+    set_if_diff restricted true
+    set_if_diff restricted.networks.access "{{ claude_tickets_host_bridge }}"
+    set_if_diff restricted.devices.disk managed
+    set_if_diff restricted.devices.nic managed
+    # the sessions and the template
+    set_if_diff limits.instances "{{ claude_tickets_host_max_sessions | int + 1 }}"
+    set_if_diff limits.containers 0
+  args:
+    executable: /bin/bash
+  register: _claude_tickets_host_project
+  changed_when: "'CHANGED' in _claude_tickets_host_project.stdout"
+
+- name: Configure the default profile of the project (root disk, NIC on the bridge)
+  vars:
+    _claude_tickets_host_profile:
+      description: "Ticket VMs (managed by Ansible)"
+      config:
+        limits.cpu: "{{ claude_tickets_host_vm_cpu | string }}"
+        limits.memory: "{{ claude_tickets_host_vm_memory }}"
+      devices:
+        root:
+          type: disk
+          path: /
+          pool: "{{ claude_incus_sandbox_storage_pool }}"
+          size: "{{ claude_tickets_host_vm_disk_size }}"
+        eth0:
+          type: nic
+          name: eth0
+          network: "{{ claude_tickets_host_bridge }}"
+  ansible.builtin.shell: |
+    set -eo pipefail
+    P="{{ claude_tickets_host_incus_project }}"
+    WANT='{{ _claude_tickets_host_profile | to_json }}'
+    if incus query "/1.0/profiles/default?project=$P" | python3 -c '
+    import json, sys
+    cur, want = json.load(sys.stdin), json.loads(sys.argv[1])
+    sys.exit(0 if all(cur.get(k) == v for k, v in want.items()) else 1)' "$WANT"; then
+      exit 0
+    fi
+    printf '%s\n' "$WANT" | incus profile edit default --project "$P"
+    echo CHANGED
+  args:
+    executable: /bin/bash
+  register: _claude_tickets_host_profile_res
+  changed_when: "'CHANGED' in _claude_tickets_host_profile_res.stdout"
+
+# An address already set is kept. When the playbook sets it, it writes the address to a marker
+# file, and the teardown unsets it only while the marker is there and the address is the same.
+- name: Make Incus listen on HTTPS for the restricted certificate
+  ansible.builtin.shell: |
+    set -e
+    CUR=$(incus config get core.https_address)
+    if [ -z "$CUR" ]; then
+      incus config set core.https_address="{{ claude_tickets_host_incus_https_address }}"
+      echo CHANGED
+    fi
+  register: _claude_tickets_host_https
+  changed_when: "'CHANGED' in _claude_tickets_host_https.stdout"
+
+- name: Remember that the playbook set the HTTPS address of Incus
+  become: true
+  ansible.builtin.copy:
+    content: "{{ claude_tickets_host_incus_https_address }}\n"
+    dest: "{{ claude_tickets_host_https_marker }}"
+    mode: "0644"
+  when: "'CHANGED' in _claude_tickets_host_https.stdout"
+
+# The runner keeps its Incus configuration under the state directory, so it must be able to
+# reach that directory: a parent closed to other users (mode 0750 or 0700) stops it there.
+- name: Check that the runner user can reach the state directory
+  become: true
+  ansible.builtin.command:
+    argv: [runuser, -u, "{{ claude_tickets_host_user }}", --, test, -x, "{{ claude_tickets_host_state_dir }}"]
+  register: _claude_tickets_host_reach
+  changed_when: false
+  failed_when: false
+
+- name: Stop when the runner user cannot reach the state directory
+  ansible.builtin.fail:
+    msg: >-
+      The user {{ claude_tickets_host_user }} cannot reach {{ claude_tickets_host_state_dir }}.
+      Every parent directory must let other users through (the x bit for others, e.g. mode 0755
+      or 0711). Check them with: namei -l {{ claude_tickets_host_state_dir }}
+  when: _claude_tickets_host_reach.rc != 0
+
+# The runner reaches Incus with a client certificate that may use this project only
+# (incus config trust add --restricted --projects). Made again when the runner cannot list
+# the project with it.
+- name: Check the Incus access of the runner
+  become: true
+  ansible.builtin.command:
+    argv: [runuser, -u, "{{ claude_tickets_host_user }}", --, env, "INCUS_CONF={{ _claude_tickets_host_incus_conf }}",
+           incus, --project, "{{ claude_tickets_host_incus_project }}", list, "tix:", --format, csv, --columns, n]
+  register: _claude_tickets_host_access
+  changed_when: false
+  failed_when: false
+
+- name: Give the runner a restricted Incus certificate
+  when: _claude_tickets_host_access.rc != 0
+  become: true
+  ansible.builtin.shell: |
+    set -eo pipefail
+    NAME="{{ claude_tickets_host_user }}"
+    # tokens of an earlier try that were never used (anyone holding one could add a certificate)
+    for _ in $(seq 20); do
+      incus config trust list-tokens --format json | python3 -c '
+    import json, sys
+    sys.exit(0 if any(t.get("client_name", t.get("ClientName")) == sys.argv[1] for t in json.load(sys.stdin) or []) else 1)' \
+        "$NAME" || break
+      incus config trust revoke-token "$NAME"
+    done
+    # an earlier certificate of the runner
+    for fp in $(incus config trust list --format json | python3 -c '
+    import json, sys
+    print(" ".join(c["fingerprint"] for c in json.load(sys.stdin) if c.get("name") == sys.argv[1]))' "$NAME"); do
+      incus config trust remove "$fp"
+    done
+    TOKEN=$(incus config trust add "$NAME" --restricted --projects "{{ claude_tickets_host_incus_project }}" --quiet | tail -n 1)
+    runuser -u "$NAME" -- env INCUS_CONF="{{ _claude_tickets_host_incus_conf }}" incus remote remove tix >/dev/null 2>&1 || true
+    # the token is not shown in the output, also when the step fails
+    if ! OUT=$(runuser -u "$NAME" -- env INCUS_CONF="{{ _claude_tickets_host_incus_conf }}" \
+        incus remote add tix "$TOKEN" --accept-certificate 2>&1); then
+      printf '%s\n' "${OUT//"$TOKEN"/<token>}" >&2
+      exit 1
+    fi
+    runuser -u "$NAME" -- env INCUS_CONF="{{ _claude_tickets_host_incus_conf }}" \
+      incus --project "{{ claude_tickets_host_incus_project }}" list tix: --format csv --columns n >/dev/null
+  args:
+    executable: /bin/bash
+  changed_when: true
+  notify: Restart the host ticket runner
+
+# ---- Template VM ----
+- name: Render the provisioning of the template VM
+  ansible.builtin.set_fact:
+    _claude_tickets_host_provision: "{{ lookup('ansible.builtin.template', 'provision-template.sh.j2') }}"
+
+- name: Read the template VM
+  ansible.builtin.command: >-
+    incus --project {{ claude_tickets_host_incus_project }} config get {{ claude_tickets_host_template }}
+    user.claude-tix.provision
+  register: _claude_tickets_host_tpl
+  changed_when: false
+  failed_when: false
+
+- name: Build the template VM
+  vars:
+    # The content of the custom CA, not its path: a new certificate at the same path rebuilds
+    _claude_tickets_host_ca: >-
+      {{ lookup('ansible.builtin.file', claude_incus_sandbox_custom_ca_cert_src) | hash('sha256')
+         if claude_incus_sandbox_custom_ca_cert_src | length > 0 else '' }}
+    _claude_tickets_host_hash: >-
+      {{ (_claude_tickets_host_provision ~ claude_tickets_host_image_alias ~ _claude_tickets_host_ca
+          ~ claude_tickets_host_vm_disk_size) | hash('sha256') }}
+  when: >-
+    claude_tickets_host_rebuild_template | bool or _claude_tickets_host_tpl.rc != 0
+    or _claude_tickets_host_tpl.stdout | trim != _claude_tickets_host_hash
+  block:
+    - name: Delete the old template VM
+      ansible.builtin.command: incus --project {{ claude_tickets_host_incus_project }} delete --force {{ claude_tickets_host_template }}
+      when: _claude_tickets_host_tpl.rc == 0
+      changed_when: true
+
+    # The image comes into the project through the Incus daemon (core.proxy_* of the sandbox role)
+    - name: Create and start the template VM
+      ansible.builtin.command: >-
+        incus --project {{ claude_tickets_host_incus_project }} launch
+        images:{{ claude_tickets_host_image_alias }} {{ claude_tickets_host_template }} --vm
+      changed_when: true
+
+    - name: Wait for the agent of the template VM
+      ansible.builtin.command: incus --project {{ claude_tickets_host_incus_project }} exec {{ claude_tickets_host_template }} -- true
+      register: _claude_tickets_host_agent
+      retries: 60
+      delay: 5
+      until: _claude_tickets_host_agent.rc == 0
+      changed_when: false
+
+    - name: Push the custom CA certificate into the template VM
+      when: claude_incus_sandbox_custom_ca_cert_src | length > 0
+      ansible.builtin.command: >-
+        incus --project {{ claude_tickets_host_incus_project }} file push --create-dirs
+        {{ claude_incus_sandbox_custom_ca_cert_src }}
+        {{ claude_tickets_host_template }}/usr/local/share/ca-certificates/custom-proxy-ca.crt
+      changed_when: true
+
+    - name: Provision the template VM (packages, Node.js, Claude Code, user dev)
+      ansible.builtin.command:
+        argv: [incus, --project, "{{ claude_tickets_host_incus_project }}", exec, "{{ claude_tickets_host_template }}",
+               --, bash, -s]
+        stdin: "{{ _claude_tickets_host_provision }}"
+      changed_when: true
+
+    - name: Stop the template VM and record its provisioning
+      ansible.builtin.shell: |
+        set -e
+        incus --project "{{ claude_tickets_host_incus_project }}" stop "{{ claude_tickets_host_template }}"
+        incus --project "{{ claude_tickets_host_incus_project }}" config set "{{ claude_tickets_host_template }}" \
+          user.claude-tix.provision="{{ _claude_tickets_host_hash }}"
+      changed_when: true
+
+# ---- Configuration and services ----
+- name: Deploy the configuration of the host runner
+  become: true
+  ansible.builtin.template:
+    src: config.toml.j2
+    dest: "{{ claude_tickets_host_config_dir }}/config.toml"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the host ticket runner
+
+- name: Deploy the systemd units of the runner and the relay
+  become: true
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "/etc/systemd/system/{{ item.unit }}.service"
+    mode: "0644"
+  loop:
+    - {src: runner.service.j2, unit: "{{ claude_tickets_host_unit }}"}
+    - {src: relay.service.j2, unit: "{{ claude_tickets_host_relay_unit }}"}
+  loop_control:
+    label: "{{ item.unit }}"
+  notify:
+    - Restart the Anthropic relay
+    - Restart the host ticket runner

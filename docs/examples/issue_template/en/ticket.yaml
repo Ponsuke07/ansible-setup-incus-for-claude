@@ -1,0 +1,41 @@
+---
+# A Forgejo issue form for the runner on the host. Put it in .forgejo/issue_template/ of a project
+# repository. The labels are the names of the fields that the entry check of tix_host.py reads.
+name: Ticket (implementation)
+about: Hand out work to Claude Code
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What for (one or two sentences)
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: Something that can be checked, e.g. `make test` passes
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Out of scope
+      description: What must not change, what not to do
+  - type: textarea
+    id: checks
+    attributes:
+      label: Checks
+      description: Commands to run after the work, one per line
+      render: shell
+  - type: textarea
+    id: depends
+    attributes:
+      label: Depends on
+      description: 'e.g. after #12; "none" if nothing'
+  - type: textarea
+    id: access
+    attributes:
+      label: External access
+      description: A domain that is not in the allowlist; decide before setting ready. "none" if nothing
