@@ -15,7 +15,7 @@ worktree (written by tix-note), which the runner posts as comments / label chang
 
 A project is one git repository (kind "git": one worktree per ticket) or a repo-tool
 workspace (kind "repo": per ticket, a directory with a clone of every repository of the
-manifest; see docs/tickets.md).
+manifest; see docs/reference/tickets.md).
 """
 import argparse
 import hashlib

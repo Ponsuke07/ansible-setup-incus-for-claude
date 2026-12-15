@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Ticket runner on the host: one disposable VM per ticket. The design, the labels, the
-roles of tickets and the preparation of dependencies are in docs/tickets-host.md.
+"""Ticket runner on the host: one disposable VM per ticket. The labels, the roles of tickets
+and the preparation of dependencies are in docs/reference/tickets-host.md, the design in
+docs/design/tickets-design.md.
 
   tix_host.py [-c CONFIG] run [--once]
   tix_host.py [-c CONFIG] migrate [--apply]   move the labels of the runner in work-vm

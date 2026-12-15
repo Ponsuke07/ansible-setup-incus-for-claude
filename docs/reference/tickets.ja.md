@@ -10,7 +10,7 @@ work-vm のランナー (tix) が issue を見て、`status/ready` にしたチ�
 
 既定では無効 (`claude_tickets_forgejo_mode: none`) で、そのとき playbook はチケットなしでサンドボックスを作ります。
 有効にしたときにサンドボックスの何が変わるかは、設計と理由とともに
-[tickets-design.ja.md](tickets-design.ja.md#有効にしたときに変わること) にあります。このページは設定の手順です。
+[tickets-design.ja.md](../design/tickets-design.ja.md#有効にしたときに変わること) にあります。このページは設定の手順です。
 
 このページで説明するのは、work-vm で動く既定のランナーです (`claude_tickets_runner: work-vm`)。
 `claude_tickets_runner: host` にすると、ランナーがホストで動き、チケットごとに使い捨ての VM を作ります。
@@ -91,7 +91,7 @@ Forgejo そのものの変数は、下のモードごとの節にあります。
 `server` では、playbook が手元のサーバ (Debian か Ubuntu) に SSH で Forgejo を入れます。対象のサーバは、inventory の
 グループ `claude_tickets_forgejo` に登録した 1 台のホストです。playbook は今までどおり環境のホストで動き、サーバは
 委任 (delegate) で操作するので、`site.yml` は変えません。
-[`inventory.forgejo-server.example.yml`](../inventory.forgejo-server.example.yml) をコピーしてサーバを書き、
+[`inventory.forgejo-server.example.yml`](../../inventory.forgejo-server.example.yml) をコピーしてサーバを書き、
 両方の inventory を渡します:
 
 ```bash

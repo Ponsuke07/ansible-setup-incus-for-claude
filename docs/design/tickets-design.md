@@ -8,7 +8,7 @@ then the playbook builds the three tiers only. What turning them on changes is i
 when it is on" below.
 
 Status: implemented (2026-12, all six steps of "Splitting the work"). The setup and the variables
-are in [tickets.md](tickets.md), a walkthrough in [tutorial-tickets.md](tutorial-tickets.md). This
+are in [tickets.md](../reference/tickets.md), a walkthrough in [tutorial-tickets.md](../tutorial/tutorial-tickets.md). This
 document stays as the record of the design; where the implementation differs:
 
 - **No admin token at all.** The initial setup uses the `forgejo` CLI in the container or on the
@@ -301,7 +301,7 @@ claude_tickets_board_repo: ""      # empty: no board
 
 Added after the six steps of "Splitting the work", as a second runner. The runner on work-vm above
 stays the default. How to set it up, a ticket's life and what has been verified are in
-[tickets-host.md](tickets-host.md); this section keeps the design. None of it has run on a real
+[tickets-host.md](../reference/tickets-host.md); this section keeps the design. None of it has run on a real
 host yet.
 
 - **Credentials.** The runner runs on the host as its own user (`tix-<project>`). It alone holds

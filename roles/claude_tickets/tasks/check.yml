@@ -59,7 +59,7 @@
         fail_msg: >-
           claude_tickets_bot_token_file ({{ claude_tickets_bot_token_file }}) does not exist, is empty or
           cannot be read by the user running the playbook. Put the token of the bot user
-          ({{ claude_tickets_bot }}) there (see docs/tickets.md).
+          ({{ claude_tickets_bot }}) there (see docs/reference/tickets.md).
         quiet: true
 
 # claude_tickets_enabled: the runner (tix.py) is in work-vm. With claude_tickets_runner host,

@@ -9,7 +9,7 @@ worktree next to the project (`/workspace/<project>-t<n>`) and reports on the ti
 and merge on the host, just as you do with work from an interactive session.
 
 It is off by default (`claude_tickets_forgejo_mode: none`), and the playbook then builds the
-sandbox without it. [tickets-design.md](tickets-design.md#what-changes-when-it-is-on) explains
+sandbox without it. [tickets-design.md](../design/tickets-design.md#what-changes-when-it-is-on) explains
 what turning it on changes in the sandbox, along with the design and the reasons behind it. This
 page covers the setup.
 
@@ -68,6 +68,7 @@ claude_tickets_board_repo: my-project   # an issue there lists all open tickets 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `claude_tickets_forgejo_mode` | `none` | `none`, `external`, `host` or `server` |
+| `claude_tickets_runner` | `work-vm` | Where the ticket runner runs: `work-vm`, or `host` (one disposable VM per ticket; see [tickets-host.md](tickets-host.md)) |
 | `claude_tickets_forgejo_url` | `""` | `server` and `external`: URL as work-vm reaches it (scheme, host, port) |
 | `claude_tickets_org` / `claude_tickets_bot` | `claude` / `claude-bot` | Organization and bot user |
 | `claude_tickets_bot_token_file` | `""` | `external` only: file on the host with the token of the bot (`host` and `server` make it) |
@@ -76,7 +77,7 @@ claude_tickets_board_repo: my-project   # an issue there lists all open tickets 
 | `claude_tickets_commit_author` / `claude_tickets_commit_trailer` | `""` / `Co-Authored-By: {model_name} <noreply@anthropic.com>` | Author and trailer (last line) of the commits made by the sessions |
 | `claude_tickets_language` | `English` | Language of the notes |
 | `claude_tickets_board_repo` | `""` | Repository of the board issue |
-| `claude_tickets_poll_seconds` / `_max_sessions` / `_max_heavy` | `60` / `4` / `1` | Polling interval, maximum concurrent sessions, and how many of them may be `heavy` |
+| `claude_tickets_poll_seconds` / `_max_sessions` / `_max_heavy` | `60` / `4` / `1` | Polling interval, maximum concurrent sessions, and how many of them may be `heavy`. The host runner has its own maximum (`claude_tickets_host_max_sessions`) and uses the same `_max_heavy` |
 | `claude_tickets_state_dir` | `/build/claude-tix/state` | State of the runner (outside `/workspace`) |
 
 The variables of the Forgejo itself are in the sections of each mode below.
@@ -98,7 +99,7 @@ With `host`, the playbook builds a [Forgejo](https://forgejo.org/) for the ticke
 With `server`, the playbook installs Forgejo over SSH on your own server (Debian or Ubuntu): the
 single host in the inventory group `claude_tickets_forgejo`. The playbook still runs on the host of
 the environment; it reaches the server by delegation, so `site.yml` needs no change. Copy
-[`inventory.forgejo-server.example.yml`](../inventory.forgejo-server.example.yml), set the
+[`inventory.forgejo-server.example.yml`](../../inventory.forgejo-server.example.yml), set the
 server, and pass both inventories:
 
 ```bash

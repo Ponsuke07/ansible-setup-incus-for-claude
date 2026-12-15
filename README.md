@@ -6,20 +6,21 @@ An Ansible playbook that builds a sandbox for Claude Code on an Incus host, for 
 - **test-vm** (VM): a disposable VM for kernel and driver tests, normally stopped. It has no outbound traffic at all; work-vm reaches it over SSH, and the host controls it (`ssh testctl`), including passing allowed USB devices and stopping it at a deadline.
 - **hostdiag**: read-only diagnostics of the host (`ssh hostdiag`), e.g. kernel log, PCI, USB, sound.
 
-It combines a VM boundary, a domain allowlist on the host, read-only agent configuration and a disposable test VM with real devices. General-purpose agent sandboxes cover the first three but not kernel and driver work; kernel test tools cover the last one but do not confine an agent. See [Comparison with other approaches](#comparison-with-other-approaches) below, and the design and its reasons in [docs/three-tier-design.md](docs/three-tier-design.md) ([日本語](docs/three-tier-design.ja.md)).
+It combines a VM boundary, a domain allowlist on the host, read-only agent configuration and a disposable test VM with real devices. General-purpose agent sandboxes cover the first three but not kernel and driver work; kernel test tools cover the last one but do not confine an agent. See [Comparison with other approaches](#comparison-with-other-approaches) below, and the design and its reasons in [docs/design/three-tier-design.md](docs/design/three-tier-design.md) ([日本語](docs/design/three-tier-design.ja.md)).
 
 ## Documentation
 
 | Document | When to read it |
 | --- | --- |
 | This README | Reference: setup, operations, variables and the security model |
-| [docs/tutorial.md](docs/tutorial.md) ([日本語](docs/tutorial.ja.md)) | After the setup: a walkthrough of the usual work (builds, build containers and VMs, test-vm, hostdiag) |
-| [docs/tutorial-tickets.md](docs/tutorial-tickets.md) ([日本語](docs/tutorial-tickets.ja.md)) | Optional, off by default: a walkthrough of handing out work as tickets, with Forgejo in a container |
-| [docs/tickets.md](docs/tickets.md) ([日本語](docs/tickets.ja.md)) | Optional: hand out work as Forgejo issues, worked on by a ticket runner in work-vm (role `claude_tickets`); setup and variables |
-| [docs/tickets-host.md](docs/tickets-host.md) ([日本語](docs/tickets-host.ja.md)) | Optional, not yet tested on a real host: run each ticket in a disposable VM from a runner on the host (`claude_tickets_runner: host`, role `claude_tickets_host`): entry check, roles, machine checks, review, pull requests, dependencies prepared by a script on the host |
-| [docs/three-tier-design.md](docs/three-tier-design.md) ([日本語](docs/three-tier-design.ja.md)) | To understand why the sandbox is built this way, and how it compares with other tools |
+| [docs/tutorial/tutorial.md](docs/tutorial/tutorial.md) ([日本語](docs/tutorial/tutorial.ja.md)) | After the setup: a walkthrough of the usual work (builds, build containers and VMs, test-vm, hostdiag) |
+| [docs/tutorial/tutorial-tickets.md](docs/tutorial/tutorial-tickets.md) ([日本語](docs/tutorial/tutorial-tickets.ja.md)) | Optional, off by default: a walkthrough of handing out work as tickets, with Forgejo in a container |
+| [docs/reference/tickets.md](docs/reference/tickets.md) ([日本語](docs/reference/tickets.ja.md)) | Optional: hand out work as Forgejo issues, worked on by a ticket runner in work-vm (role `claude_tickets`); setup and variables |
+| [docs/reference/tickets-host.md](docs/reference/tickets-host.md) ([日本語](docs/reference/tickets-host.ja.md)) | Optional, not yet tested on a real host: run each ticket in a disposable VM from a runner on the host (`claude_tickets_runner: host`, role `claude_tickets_host`): entry check, roles, machine checks, review, pull requests, dependencies prepared by a script on the host |
+| [docs/design/three-tier-design.md](docs/design/three-tier-design.md) ([日本語](docs/design/three-tier-design.ja.md)) | To understand why the sandbox is built this way, and how it compares with other tools |
+| [docs/design/tickets-design.md](docs/design/tickets-design.md) ([日本語](docs/design/tickets-design.ja.md)) | To understand why the tickets are built this way: what turning them on changes, the runner on work-vm and the runner on the host |
 | [CHANGELOG.md](CHANGELOG.md) | Before an upgrade: what changed in each version and how to upgrade; how to release |
-| [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) | Only if your host still runs an environment created with commit `8655355` or older (claude-dev / build-vm layout). Most users can skip it |
+| [docs/reference/migrating-from-claude-dev.md](docs/reference/migrating-from-claude-dev.md) | Only if your host still runs an environment created with commit `8655355` or older (claude-dev / build-vm layout). Most users can skip it |
 
 ## Architecture
 
@@ -58,7 +59,7 @@ Host
 | Kernel test tools (virtme-ng, kdevops, KernelCI / LAVA) | Not an agent sandbox | Not covered | Yes: boot a kernel in QEMU, VM fleets for test suites, real boards | Complementary: test-vm is a place to run them; this playbook confines the agent that drives them |
 | Plain VMs (libvirt / virt-manager, Vagrant, Multipass, Lima) | A VM | Up to you | Possible | This playbook is that VM plus the glue: allowlist proxy, Network ACLs, read-only Claude configuration, snapshots, testctl / hostdiag |
 
-Incus is used because one tool provides what the layout needs: VMs and containers, restricted projects (dev can create build containers but not privileged ones), Network ACLs, virtiofs shares, USB passthrough and snapshots. Details and the reasons for each choice are in [docs/three-tier-design.md](docs/three-tier-design.md#comparison-with-other-approaches).
+Incus is used because one tool provides what the layout needs: VMs and containers, restricted projects (dev can create build containers but not privileged ones), Network ACLs, virtiofs shares, USB passthrough and snapshots. Details and the reasons for each choice are in [docs/design/three-tier-design.md](docs/design/three-tier-design.md#comparison-with-other-approaches).
 
 ## Requirements
 
@@ -181,7 +182,7 @@ The playbook is idempotent. Run the same command again after changing the settin
 
 ## Usage
 
-A walkthrough of the usual work (builds, build containers and VMs, test-vm, hostdiag) is in [docs/tutorial.md](docs/tutorial.md) ([日本語](docs/tutorial.ja.md)).
+A walkthrough of the usual work (builds, build containers and VMs, test-vm, hostdiag) is in [docs/tutorial/tutorial.md](docs/tutorial/tutorial.md) ([日本語](docs/tutorial/tutorial.ja.md)).
 
 ### Starting Claude Code
 
@@ -194,9 +195,14 @@ Log in to Claude Code on the first start. The login and the memory live on the h
 
 ### What Claude can do in work-vm
 
-- Run builds directly in work-vm (`make`, compilers, ...). Commands that need `sudo`, `ssh testctl extend`, and other commands that must run outside Claude Code's own sandbox (bubblewrap) need the user's approval each time. The managed settings allow `incus`, `scp`, `ssh test-vm`, `ssh testctl` and `ssh hostdiag` in advance: they run outside the sandbox without a prompt (they can only reach Claude's own Incus project, test-vm, and the fixed operations on the host). Guards in `/usr/local/bin/ssh` and `scp` of work-vm refuse options after the host (`ssh test-vm -o ProxyCommand=...`) and options of `scp` that run local commands (`-o`, `-F`, `-S`, `-J`), because OpenSSH reads them and they would run outside the sandbox. Only the managed permission rules apply (`allowManagedPermissionRulesOnly`), so "always allow" answers do not persist.
+- Run builds directly in work-vm (`make`, compilers, ...).
+  - **Approved each time**: commands that need `sudo`, `ssh testctl extend`, and other commands that must run outside Claude Code's own sandbox (bubblewrap).
+  - **Allowed in advance**: `incus`, `scp`, `ssh test-vm`, `ssh testctl` and `ssh hostdiag` run outside the sandbox without a prompt. They can only reach Claude's own Incus project, test-vm, and the fixed operations on the host.
+  - **Guards**: `/usr/local/bin/ssh` and `scp` in work-vm refuse options after the host (`ssh test-vm -o ProxyCommand=...`) and the `scp` options that run local commands (`-o`, `-F`, `-S`, `-J`). OpenSSH would read them and run them outside the sandbox.
+  - **No lasting answers**: only the managed permission rules apply (`allowManagedPermissionRulesOnly`), so "always allow" answers are not kept.
 - Create build containers for other OSes with Incus (`incus launch images:debian/12 build-deb12`). dev is in the `incus` group, not `incus-admin`: it gets its own restricted project and cannot create privileged containers or mount files of work-vm into them. Builds that an unprivileged container does not allow (e.g. Isar: `mknod`, binfmt) run in a VM (`incus launch ... --vm`; needs nested virtualization).
-- Test kernels and drivers in test-vm: `ssh testctl reset` (clean state, started), `ssh test-vm`, `scp`, `ssh testctl attach-usb <vid:pid>` (devices in `claude_incus_sandbox_test_usb_devices` only), `ssh testctl stop`. test-vm stops automatically `claude_incus_sandbox_test_default_hours` after `start` / `reset`; `ssh testctl extend <hours>` (approved by the user) moves the deadline, up to `claude_incus_sandbox_test_max_hours`.
+- Test kernels and drivers in test-vm: `ssh testctl reset` (clean state, started), `ssh test-vm`, `scp`, `ssh testctl attach-usb <vid:pid>` (devices in `claude_incus_sandbox_test_usb_devices` only), `ssh testctl stop`.
+  test-vm stops by itself `claude_incus_sandbox_test_default_hours` after `start` / `reset`. `ssh testctl extend <hours>` (approved by the user) moves the deadline, up to `claude_incus_sandbox_test_max_hours`.
 - Read host diagnostics: `ssh hostdiag <name> [arg]` (`ssh hostdiag` lists them).
 - Propose changes to this environment: the managed CLAUDE.md lists the variables Claude may ask for (allowlist, resources, USB devices, test-vm hours) with their current values, so Claude can tell the user what to set before running the playbook again.
 
@@ -209,16 +215,22 @@ Set `claude_incus_sandbox_skills_src` to a host directory with reviewed skills (
 ## Tickets (optional)
 
 You can hand out work to Claude Code as issues ("tickets") on a [Forgejo](https://forgejo.org/)
-server. A ticket runner in work-vm (`tix`, a user service of `dev`) starts a Claude Code session
-for each ticket you set to `status/ready`. The session works on the branch `t/<n>` in a worktree
-next to the project (`/workspace/<project>-t<n>`), reports on the ticket, and sets its status. You
-review and merge on the host, as with the interactive session. It is off by default. Setup and all
-variables: [docs/tickets.md](docs/tickets.md) ([日本語](docs/tickets.ja.md)); a walkthrough of the
-`host` mode: [docs/tutorial-tickets.md](docs/tutorial-tickets.md) ([日本語](docs/tutorial-tickets.ja.md)); the design:
-[docs/tickets-design.md](docs/tickets-design.md).
+server. It is off by default.
+
+A ticket runner in work-vm (`tix`, a user service of `dev`) starts a Claude Code session for each
+ticket you set to `status/ready`. The session works on the branch `t/<n>` in a worktree next to
+the project (`/workspace/<project>-t<n>`), reports on the ticket, and sets its status. You review
+and merge on the host, as with the interactive session. With `claude_tickets_runner: host`, a
+runner on the host runs each ticket in a disposable VM instead (not yet tested on a real host; see
+[docs/reference/tickets-host.md](docs/reference/tickets-host.md)).
+
+- Setup and all variables: [docs/reference/tickets.md](docs/reference/tickets.md) ([日本語](docs/reference/tickets.ja.md))
+- A walkthrough with Forgejo in a container (`claude_tickets_forgejo_mode: host`):
+  [docs/tutorial/tutorial-tickets.md](docs/tutorial/tutorial-tickets.md) ([日本語](docs/tutorial/tutorial-tickets.ja.md))
+- The design: [docs/design/tickets-design.md](docs/design/tickets-design.md)
 
 The rest of this README describes the sandbox without the tickets. **Turning them on changes it**
-(details: [What changes when it is on](docs/tickets-design.md#what-changes-when-it-is-on)):
+(details: [What changes when it is on](docs/design/tickets-design.md#what-changes-when-it-is-on)):
 
 - **Egress**: work-vm can reach Forgejo. In `host` mode through one additional ACL rule (tcp 3000
   to the Forgejo container, not through tinyproxy); in `server` (or `external`) mode through
@@ -264,7 +276,7 @@ claude_tickets_commit_author: "Your Name <you@example.com>"
   | `status/in-progress`, `status/blocked`, `status/review`, `status/failed` | Claude | working; waiting for your answer; done, to be reviewed; ended with an error |
   | `status/proposed` | Claude | a ticket Claude wrote (e.g. split off); you set `ready` if you agree |
   | `status/done` | you | reviewed and merged |
-  | `heavy` | you | big builds or VMs: the runner runs fewer of them at once |
+  | `heavy` | you | big builds or VMs: the runner runs fewer of them at once (the host runner also gives them a bigger VM) |
   | `model/opus`, `model/sonnet`, `model/haiku` | you | the model of the session |
   | `interactive` | you / Claude | the runner does not start it: it needs the interactive session |
 
@@ -303,7 +315,7 @@ claude_tickets_commit_author: "Your Name <you@example.com>"
   ```
 
 - **Moving from claude-tickets** (the runner from a checkout, started by hand): see
-  [docs/tickets.md](docs/tickets.md#moving-from-claude-tickets).
+  [docs/reference/tickets.md](docs/reference/tickets.md#moving-from-claude-tickets).
 
 ## Operations
 
@@ -317,7 +329,7 @@ claude_tickets_commit_author: "Your Name <you@example.com>"
 | Rebuild test-vm from scratch | `incus --project claude-sandbox delete --force test-vm`, then run the playbook |
 | Upgrade to a new version (read [CHANGELOG.md](CHANGELOG.md) first) | check out the version, then run the playbook |
 | Delete the whole environment (the source code and Claude's state are kept) | `ansible-playbook -i inventory.yml site.yml --tags teardown -e claude_incus_sandbox_state=absent -K` |
-| Move an environment created with commit `8655355` or older (claude-dev / build-vm layout) to the current layout; not needed for environments set up later | [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md) |
+| Move an environment created with commit `8655355` or older (claude-dev / build-vm layout) to the current layout; not needed for environments set up later | [docs/reference/migrating-from-claude-dev.md](docs/reference/migrating-from-claude-dev.md) |
 
 For an environment created from a variables file in `envs/`, add `-e @envs/<name>.yml` to the playbook command, and `INCUS_PROJECT=<Incus project>` to the scripts.
 
@@ -325,7 +337,12 @@ The root disks can only grow (the playbook stops if a size is smaller than the c
 
 ### Build data disk (`/build`)
 
-`/workspace` is a folder shared with the host (virtiofs), which is very slow for builds that handle many small files, such as bitbake (Yocto / Isar). When `claude_incus_sandbox_work_data_size` is set, the playbook creates a block volume for work-vm (`<work-vm>-data`), formats it with ext4, and mounts it at `/build` (`claude_incus_sandbox_work_data_path`). `/build` belongs to root with mode `1777` (like `/tmp`): dev creates its files and directories there, but cannot rename or delete those owned by root (`lost+found`, and the Incus storage pool described below). As in `/tmp`, root cannot open a file owned by dev directly in `/build` for writing (`fs.protected_regular`; e.g. `sudo tee /build/x` fails on a file of dev); use a subdirectory for files that both root and dev write.
+`/workspace` is a folder shared with the host (virtiofs). It is very slow for builds that handle many small files, such as bitbake (Yocto / Isar).
+
+When `claude_incus_sandbox_work_data_size` is set, the playbook creates a block volume for work-vm (`<work-vm>-data`), formats it with ext4, and mounts it at `/build` (`claude_incus_sandbox_work_data_path`).
+
+- **Permissions**: `/build` belongs to root with mode `1777`, like `/tmp`. dev creates its files and directories there, but cannot rename or delete those owned by root (`lost+found`, and the Incus storage pool described below).
+- **Files of dev**: as in `/tmp`, root cannot open a file owned by dev directly in `/build` for writing (`fs.protected_regular`; e.g. `sudo tee /build/x` fails on a file of dev). Use a subdirectory for files that both root and dev write.
 
 - **Not safe against power loss**: the defaults (`noatime,data=writeback,barrier=0,commit=60`, Incus `io.cache=unsafe`) trade safety for speed. Keep only data that can be regenerated there. For the usual crash-safe behavior, set `claude_incus_sandbox_work_data_mount_options: "defaults"` and `claude_incus_sandbox_work_data_io_cache: "none"`.
 - **Size**: it can only grow. Restart work-vm if it does not see a new or grown disk, and run the playbook again.
@@ -385,10 +402,11 @@ Run in work-vm:
 | `make build` | Run `lint` and `syntax` |
 | `make lint` | `yamllint`, `ansible-lint`, and the template syntax check (`make templates`) |
 | `make syntax` | `ansible-playbook --syntax-check` |
-| `make unit` | Offline tests (no Incus): the setup script of the tickets Forgejo against a fake of its API (`tests/test_forgejo_setup.py`). Part of `make build` |
+| `make test-tix` | Offline tests (no Incus, no network, no sudo): the ticket runners against fakes of Forgejo, Incus and Claude (`tests/tix/`), the mirror, the relay, and the setup script of the tickets Forgejo against a fake of its API (`tests/test_forgejo_setup.py`) |
 | `make integration-vm` | Run the integration test in disposable build VMs, one per Ubuntu release in `IT_VM_RELEASES` (default `24.04 26.04`; `make -j2` runs them side by side): `tests/integration_vm.sh` creates the VM in your Incus project, sets the proxy in it, copies the sources (without `group_vars/`), runs `make integration` in it, copies the logs to `/var/tmp/ansible-test/vm-logs/<VM>` and deletes the VM (`IT_VM_KEEP=1` keeps it). No sudo in work-vm. `IT_ENVS=2` is passed on |
 | `make integration-upgrade-vm` | Test the upgrade from the latest tag (`IT_UPGRADE_FROM`) to the working tree, per release: a full run of the old version kept as a base VM, then the integration test of the working tree on a copy of it. Run it before tagging (see [CHANGELOG.md](CHANGELOG.md#releasing)) |
 | `make integration` | Inside the build VM only (run by `make integration-vm`). With Molecule (`molecule/`): prepare the VM (Incus, storage pool), build one environment (`tests/integration_vars.yml`) with the playbook (converge), run it again and check that nothing changed (idempotence), then check the isolation (verify, `tests/check_sandbox.sh`: egress, read-only Claude configuration, build containers, test-vm through testctl incl. USB allowlist, deadline and automatic stop, hostdiag, dedicated sshd). `IT_ENVS=2` adds a second environment (scenario `env2`). `IT_TICKETS=1` also builds the Forgejo of the tickets in environment 1 (scenario `tickets`; set the version and sha256 in `tests/integration_tickets.yml` first) and checks it (`tests/check_tickets.sh`). `IT_TICKETS_HOST=1` also sets up the ticket runner on the host in environment 1 without any token (scenario `tickets_host`, `tests/integration_tickets_host.yml`) and checks the Incus project, bridge, ACL, template VM and a VM driven with the restricted certificate of the runner (`tests/check_tickets_host.sh`) |
+| `make integration-status` | Inside the build VM: show the state of the integration test environment, for debugging (changes nothing) |
 | `make integration-teardown` | Inside the build VM (`IT_VM_KEEP=1`): tear down the environments created by the integration test |
 | `make clean` | Delete the work directory `/var/tmp/ansible-test` |
 
@@ -448,8 +466,8 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_work_snapshot` / `_work_refresh_snapshot` | `true` / `false` | `clean-baseline` snapshot of work-vm |
 | `claude_incus_sandbox_manage_host_firewall` | `true` | Add firewall rules for coexistence with UFW / Docker |
 | `claude_incus_sandbox_incus_project` | `claude-sandbox` | Incus project (lowercase letters, digits, `-`) |
-| `claude_tickets_forgejo_mode` | `none` | Tickets: `host` (Forgejo in a container), `server` (Forgejo on a server over SSH), or as an option `external` (an existing Forgejo); see [docs/tickets.md](docs/tickets.md). The settings are in the defaults of `claude_tickets` and `claude_tickets_forgejo`, the network ones (`_bridge`, `_cidr`, `_ip`, `_port`) in those of `claude_incus_sandbox` |
-| `claude_tickets_runner` | `work-vm` | Where the ticket runner runs: `work-vm`, or `host` (one disposable VM per ticket, not yet tested on a real host); see [docs/tickets-host.md](docs/tickets-host.md) |
+| `claude_tickets_forgejo_mode` | `none` | Tickets: `host` (Forgejo in a container), `server` (Forgejo on a server over SSH), or as an option `external` (an existing Forgejo); see [docs/reference/tickets.md](docs/reference/tickets.md). The settings are in the defaults of `claude_tickets` and `claude_tickets_forgejo`, the network ones (`_bridge`, `_cidr`, `_ip`, `_port`) in those of `claude_incus_sandbox` |
+| `claude_tickets_runner` | `work-vm` | Where the ticket runner runs: `work-vm`, or `host` (one disposable VM per ticket, not yet tested on a real host); see [docs/reference/tickets-host.md](docs/reference/tickets-host.md) |
 
 ### Behind a corporate proxy
 
@@ -490,11 +508,14 @@ The host resolves and reaches the internal servers; work-vm does not resolve the
 ├── envs/example.yml              # example variables for one more environment
 ├── requirements.yml              # required Ansible collections
 ├── Makefile                      # tests (lint, syntax, integration)
-├── docs/                         # tutorial, design and comparison with other tools, migration notes
+├── docs/
+│   ├── design/                   # design: the three tiers (and other tools), the tickets
+│   ├── tutorial/                 # walkthroughs: the usual work, the tickets
+│   └── reference/                # setup of the tickets (tickets, tickets-host), migration notes, examples/
 ├── scripts/claude.sh             # start Claude Code in work-vm
 ├── scripts/work-vm-shell.sh      # shell in work-vm from the host (incus exec)
 ├── scripts/restore-baseline.sh   # restore work-vm to the clean-baseline snapshot (host)
-├── scripts/migrate-claude-memory.sh # copy Claude's memory from an older layout (see docs/migrating-from-claude-dev.md)
+├── scripts/migrate-claude-memory.sh # copy Claude's memory from an older layout (see docs/reference/migrating-from-claude-dev.md)
 ├── molecule/                     # integration test scenarios (default, env2, tickets) for make integration
 ├── tests/                        # integration variables, isolation checks, tests of the runner (tix)
 ├── roles/claude_incus_sandbox/
@@ -511,12 +532,13 @@ The host resolves and reaches the internal servers; work-vm does not resolve the
 │   │   ├── _*.yml                # shared steps (bootstrap, corporate CA, users)
 │   │   └── 99_teardown.yml       # teardown
 │   └── templates/                # CLAUDE.md, managed settings, tinyproxy, sshd
-├── roles/claude_tickets/         # optional ticket runner (docs/tickets.md)
+├── roles/claude_tickets/         # optional ticket runner (docs/reference/tickets.md)
 │   ├── defaults/main.yml         # variables (claude_tickets_*)
 │   ├── files/tix/                # the runner: tix.py, tix-op, tix-note
 │   ├── tasks/check.yml           # checks; what the sandbox templates add
 │   ├── tasks/work_vm.yml         # install or remove the runner in work-vm
 │   └── templates/                # config.toml, the user unit
+├── roles/claude_tickets_host/    # optional ticket runner on the host, one disposable VM per ticket (docs/reference/tickets-host.md)
 ├── roles/claude_tickets_forgejo/ # optional Forgejo of the tickets in an Incus container (mode host)
 └── roles/claude_tickets_mirror/  # optional mirror of the host repositories to Forgejo (script, units)
 ```

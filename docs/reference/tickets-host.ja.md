@@ -11,7 +11,7 @@
 
 VM には資格情報を置きません。Forgejo のトークンも GitHub のトークンもなく、既定では Anthropic のトークンもありません。
 
-使い捨ての VM のほかに、入口確認、役（実装・下書き・提案）、機械チェック、レビュー役のセッション、AGit でのプルリクエスト、依存の準備（リポジトリごとのスクリプトをホストに置く）があります。[tickets.ja.md](tickets.ja.md) にある work-vm のランナーが、今までどおり既定です（`claude_tickets_runner: work-vm`）。このページは準備の手順と動き方の説明です。設計は [tickets-design.ja.md](tickets-design.ja.md#ホストのランナー-claude_tickets_runner-host) の「ホストのランナー」にあります。
+使い捨ての VM のほかに、入口確認、役（実装・下書き・提案）、機械チェック、レビュー役のセッション、AGit でのプルリクエスト、依存の準備（リポジトリごとのスクリプトをホストに置く）があります。[tickets.ja.md](tickets.ja.md) にある work-vm のランナーが、今までどおり既定です（`claude_tickets_runner: work-vm`）。このページは準備の手順と動き方の説明です。設計は [tickets-design.ja.md](../design/tickets-design.ja.md#ホストのランナー-claude_tickets_runner-host) の「ホストのランナー」にあります。
 
 **どれもまだ実機では動かしていません。** [確かめたこと、まだ確かめていないこと](#確かめたことまだ確かめていないこと) を見てください。
 

@@ -2,7 +2,7 @@
 
 This tutorial walks through the usual kinds of work in the sandbox, from the first session to
 testing a driver with a real USB device. The variables and operations are listed in the
-[README](../README.md); the reasons behind the layout are in [three-tier-design.md](three-tier-design.md).
+[README](../../README.md); the reasons behind the layout are in [three-tier-design.md](../design/three-tier-design.md).
 Handing out work as tickets on Forgejo (optional, off by default) has its own tutorial,
 [tutorial-tickets.md](tutorial-tickets.md).
 
@@ -22,7 +22,7 @@ Each example separates what you do from what Claude does:
 
 ## 0. Before you start
 
-You have run the playbook ([README: Setup](../README.md#setup)) and `./scripts/claude.sh` starts
+You have run the playbook ([README: Setup](../../README.md#setup)) and `./scripts/claude.sh` starts
 Claude Code. The examples use the default names (Incus project `claude-sandbox`, `work-vm`,
 `test-vm`); for an environment from `envs/`, add `INCUS_PROJECT=<project>` to the scripts.
 

@@ -17,7 +17,7 @@ machine checks, a review session, pull requests by AGit and the preparation of d
 script per repository, kept on the host. The runner in work-vm, described in
 [tickets.md](tickets.md), stays the default (`claude_tickets_runner: work-vm`). This page is the
 setup and the behaviour; the design is in "The runner on the host" of
-[tickets-design.md](tickets-design.md#the-runner-on-the-host-claude_tickets_runner-host).
+[tickets-design.md](../design/tickets-design.md#the-runner-on-the-host-claude_tickets_runner-host).
 
 **None of this has run on a real host yet.** See [Verified and not yet verified](#verified-and-not-yet-verified).
 

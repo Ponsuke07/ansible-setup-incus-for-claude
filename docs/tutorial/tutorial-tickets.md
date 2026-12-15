@@ -11,7 +11,7 @@ Forgejo server: a runner in work-vm starts a Claude Code session for each ticket
 `status/ready`, and the session reports on the ticket. You review and merge on the host, as
 with work from the interactive session. This tutorial starts with the simplest setup: Forgejo in an Incus
 container of the environment (`claude_tickets_forgejo_mode: host`). The other modes and all the
-variables are in [tickets.md](tickets.md).
+variables are in [tickets.md](../reference/tickets.md).
 
 The steps are the same on an Ubuntu 26.04 host.
 
@@ -74,7 +74,7 @@ message about it.
 **Your part**: in Forgejo, open `claude/myproject`, create an issue, and set the label
 `status/ready` on it. Write it as you would for a colleague: the goal, how to check that it is done, what
 must not change. An example of an issue template is in the
-[README](../README.md#tickets-optional).
+[README](../../README.md#tickets-optional).
 
 **Claude does**: within a minute, the runner sets `status/in-progress`, creates the branch `t/1`
 in the worktree `/workspace/myproject-t1` and starts a session (in auto mode, in the sandbox).

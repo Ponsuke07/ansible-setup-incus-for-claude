@@ -1,7 +1,7 @@
 ---
 # Start the relay and the runner of the host. Included after the Forgejo of the tickets (04c),
 # which puts the token of the bot in claude_tickets_host_config_dir.
-# The token of `claude setup-token` is made by a human (docs/tickets-host.md); without it,
+# The token of `claude setup-token` is made by a human (docs/reference/tickets-host.md); without it,
 # the runner and the relay stay stopped
 - name: Look for the tokens
   become: true
@@ -22,7 +22,7 @@
       The host ticket runner and the relay stay stopped, because this is missing:
       {{ _claude_tickets_host_tokens.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}.
       The Anthropic token is yours to make: put the token of `claude setup-token` in
-      {{ claude_tickets_host_anthropic_token_file }} (root, 0600; see docs/tickets-host.md).
+      {{ claude_tickets_host_anthropic_token_file }} (root, 0600; see docs/reference/tickets-host.md).
       The bot token is made by the setup of the tickets Forgejo.
       Then run the playbook again.
   when: not _claude_tickets_host_can_run

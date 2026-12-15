@@ -40,6 +40,41 @@ host
       └── test-vm (VM)  disposable, snapshot "clean"; allowlisted USB devices
 ```
 
+The paths of the traffic, as a diagram:
+
+```mermaid
+flowchart LR
+  internet(("Internet"))
+
+  subgraph host["Host"]
+    tinyproxy["tinyproxy<br>work bridge gateway:8888<br>allowlist of work-vm"]
+    subgraph sshd["sshd-claude (listens on the work bridge gateway only)"]
+      testctl["testctl<br>forced command claude-testctl<br>fixed operations on test-vm"]
+      hostdiag["hostdiag<br>forced command claude-hostdiag<br>read-only diagnostics of the host"]
+    end
+    hostdirs["Host directories<br>workspace, ~/.claude,<br>managed settings and CLAUDE.md, skills"]
+    usb["Allowlisted USB devices"]
+
+    subgraph workbr["work bridge<br>ACL: egress only to gateway tcp 8888 and 2022, and test-vm tcp 22"]
+      subgraph workvm["work-vm (VM): dev with sudo, Claude Code, Incus"]
+        build["/build<br>build output and caches"]
+        buildct["build-#lt;os#gt; containers<br>(created by Claude)"]
+      end
+    end
+
+    subgraph testbr["test bridge<br>ACL: ingress only from work-vm tcp 22; no egress"]
+      testvm["test-vm (VM)<br>disposable, snapshot clean"]
+    end
+  end
+
+  workvm -- "tcp 8888" --> tinyproxy -- "allowlisted domains only" --> internet
+  workvm -- "tcp 2022" --> sshd
+  workvm -- "SSH (tcp 22)" --> testvm
+  testctl -- "fixed operations" --> testvm
+  usb -. "passed through" .-> testvm
+  hostdirs -- "virtiofs<br>managed settings and skills read-only" --> workvm
+```
+
 | Tier | What Claude can do | Isolation |
 | --- | --- | --- |
 | work-vm | Everything, including sudo (approved per command) and Incus | VM boundary; egress only through the allowlist; the host restores a snapshot to undo changes |

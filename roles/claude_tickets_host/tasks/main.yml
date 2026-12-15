@@ -1,6 +1,6 @@
 ---
 # The ticket runner on the host (claude_tickets_runner: host). Included by the
-# claude_incus_sandbox role after the Forgejo of the tickets (04c). See docs/tickets-host.md.
+# claude_incus_sandbox role after the Forgejo of the tickets (04c). See docs/reference/tickets-host.md.
 - name: Check the settings of the host runner
   ansible.builtin.assert:
     that:

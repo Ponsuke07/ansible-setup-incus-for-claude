@@ -1,6 +1,6 @@
 ---
 # The ticket runner on the host (claude_tickets_runner: host): one disposable VM per ticket.
-# See docs/tickets-host.md.
+# See docs/reference/tickets-host.md.
 
 # Incus project of the VMs of the tickets: restricted, reachable only with the certificate
 # of the runner

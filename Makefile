@@ -3,20 +3,28 @@
 #
 # Run it in work-vm (make <target...>). make integration-vm needs no sudo.
 #
-#   make help         : list targets
-#   make build        : lint + syntax check
-#   make lint         : yamllint + ansible-lint + template syntax check
+# Checks without Incus:
+#   make help         : list the targets
+#   make build        : lint + syntax
+#   make lint         : yamllint + ansible-lint + templates
+#   make templates    : Jinja2 syntax check of roles/*/templates/*.j2
 #   make syntax       : ansible-playbook --syntax-check
-#   make test-tix     : offline tests of the ticket runner (tests/tix/: fake Forgejo and fake
-#                       claude; needs python3 and git, no network, no sudo)
-#   make integration-vm : the integration test in disposable build VMs, one per Ubuntu
-#                       release in IT_VM_RELEASES (default: 24.04 26.04; make -j2 runs them
-#                       side by side): tests/integration_vm.sh creates the VM, runs make
-#                       integration in it, copies the logs and deletes the VM
-#   make integration  : (inside such a build VM only) with Molecule (molecule/): prepare
-#                       the VM (Incus), build one environment with the playbook (two with
-#                       IT_ENVS=2), check idempotence and the isolation (tests/check_sandbox.sh)
-#   make integration-teardown : (inside the build VM) delete the integration test environment
+#   make test-tix     : offline tests (python3 and git only; no network, no sudo): the ticket
+#                       runners against fakes of Forgejo, Incus and Claude, the mirror, the
+#                       relay, and the setup script of the tickets Forgejo
+#
+# Integration test, in disposable build VMs:
+#   make integration-vm : one build VM per Ubuntu release in IT_VM_RELEASES (default:
+#                       24.04 26.04; make -j2 runs them side by side). tests/integration_vm.sh
+#                       creates the VM, runs make integration in it, copies the logs and
+#                       deletes the VM
+#   make integration-upgrade-vm : the same, but upgrading from the latest tag
+#                       (IT_UPGRADE_FROM) to the working tree
+#   make integration  : (only inside such a build VM) with Molecule (molecule/): prepare the
+#                       VM (Incus), build one environment with the playbook (two with
+#                       IT_ENVS=2), and check idempotence and isolation (tests/check_sandbox.sh)
+#   make integration-status   : (inside the build VM) show the state of the test environment
+#   make integration-teardown : (inside the build VM) delete the test environment
 #   make clean        : delete the work directory (/var/tmp/ansible-test)
 #
 # Notes:
@@ -117,7 +125,7 @@ help:
 	@echo "  lint                  yamllint + ansible-lint + templates"
 	@echo "  templates             Jinja2 syntax check of roles/*/templates/*.j2"
 	@echo "  syntax                ansible-playbook --syntax-check"
-	@echo "  test-tix              offline tests of the ticket runner (tests/tix/)"
+	@echo "  test-tix              offline tests: ticket runners, mirror, relay, Forgejo setup (no network, no sudo)"
 	@echo "  integration-vm        run the integration test in a disposable build VM per release ($(IT_VM_RELEASES))"
 	@echo "  integration-upgrade-vm  test the upgrade from the latest tag (IT_UPGRADE_FROM) to the working tree"
 	@echo "  integration           (in that build VM) build one environment (IT_ENVS=2: two), check idempotency and isolation"

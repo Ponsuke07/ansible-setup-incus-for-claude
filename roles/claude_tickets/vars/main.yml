@@ -1,5 +1,5 @@
 ---
-# Fixed locations in work-vm (docs/tickets-design.md, "Locations")
+# Fixed locations in work-vm (docs/design/tickets-design.md, "Locations")
 claude_tickets_install_dir: /opt/claude-tix
 claude_tickets_config_dir: /etc/claude-tix
 claude_tickets_token_path: /etc/claude-tix/bot-token

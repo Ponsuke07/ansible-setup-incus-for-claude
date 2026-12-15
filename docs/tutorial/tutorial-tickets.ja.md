@@ -10,7 +10,7 @@
 `status/ready` にしたチケットごとに、work-vm のランナーが Claude Code のセッションを始め、セッションは
 チケットに報告します。レビューとマージは、対話セッションの作業と同じくホストで行います。このチュートリアルでは、
 いちばん簡単なモードとして、環境の Incus コンテナに Forgejo を作る方法（`claude_tickets_forgejo_mode: host`）で
-始めます。ほかのモードと変数の一覧は [tickets.ja.md](tickets.ja.md) にあります。
+始めます。ほかのモードと変数の一覧は [tickets.ja.md](../reference/tickets.ja.md) にあります。
 
 Ubuntu 26.04 のホストでも手順は同じです。
 
@@ -69,7 +69,7 @@ playbook がホストでバイナリをダウンロードし、コンテナ `for
 
 **ユーザーがすること**: Forgejo で `claude/myproject` を開き、issue を作って、ラベル `status/ready` を付けます。
 同僚に頼むように書きます: 目的、終わったことの確かめ方、変えてはいけないもの。issue のテンプレートの例は
-[README](../README.md#tickets-optional) にあります。
+[README](../../README.md#tickets-optional) にあります。
 
 **Claude がすること**: 1 分以内に、ランナーがチケットを `status/in-progress` にし、worktree `/workspace/myproject-t1` に
 ブランチ `t/1` を作ってセッションを始めます（サンドボックスの中で、auto モード）。セッションはそこでコミットし、

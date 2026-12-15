@@ -1,5 +1,5 @@
 ---
-# Mirror of the host repositories to Forgejo (docs/tickets-design.md, "Mirror on the host").
+# Mirror of the host repositories to Forgejo (docs/design/tickets-design.md, "Mirror on the host").
 # Disabled by default: nothing is installed unless this is true.
 claude_tickets_mirror_enabled: false
 

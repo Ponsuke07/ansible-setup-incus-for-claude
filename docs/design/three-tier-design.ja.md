@@ -43,6 +43,41 @@ Claude が work-vm と test-vm の中で用意します。
       └── test-vm（VM）  使い捨て。スナップショット「clean」。許可した USB デバイスを渡せる
 ```
 
+通信の経路を図にすると、次のようになります。
+
+```mermaid
+flowchart LR
+  internet(("インターネット"))
+
+  subgraph host["ホスト"]
+    tinyproxy["tinyproxy<br>work ブリッジのゲートウェイ:8888<br>work-vm の許可リスト"]
+    subgraph sshd["sshd-claude（work ブリッジのゲートウェイでだけ待ち受ける）"]
+      testctl["testctl<br>強制コマンド claude-testctl<br>test-vm に対する決まった操作"]
+      hostdiag["hostdiag<br>強制コマンド claude-hostdiag<br>ホストの読み取り専用の診断"]
+    end
+    hostdirs["ホストのディレクトリ<br>ワークスペース、~/.claude、<br>管理設定と CLAUDE.md、スキル"]
+    usb["許可した USB デバイス"]
+
+    subgraph workbr["work ブリッジ<br>ACL：外部へはゲートウェイの tcp 8888 と 2022、test-vm の tcp 22 だけ"]
+      subgraph workvm["work-vm（VM）：sudo を使える dev、Claude Code、Incus"]
+        build["/build<br>ビルドの出力とキャッシュ"]
+        buildct["build-#lt;os#gt; コンテナ<br>（Claude が作る）"]
+      end
+    end
+
+    subgraph testbr["test ブリッジ<br>ACL：受信は work-vm からの tcp 22 だけ。外部への通信はなし"]
+      testvm["test-vm（VM）<br>使い捨て。スナップショット clean"]
+    end
+  end
+
+  workvm -- "tcp 8888" --> tinyproxy -- "許可リストのドメインだけ" --> internet
+  workvm -- "tcp 2022" --> sshd
+  workvm -- "SSH（tcp 22）" --> testvm
+  testctl -- "決まった操作" --> testvm
+  usb -. "渡す" .-> testvm
+  hostdirs -- "virtiofs<br>管理設定とスキルは読み取り専用" --> workvm
+```
+
 | 層 | Claude ができること | 隔離 |
 | --- | --- | --- |
 | work-vm | sudo（コマンドごとに承認）と Incus を含め、すべて | VM の境界。外部への通信は許可リストを通すものだけ。ホストからスナップショットを復元すると変更を元に戻せる |

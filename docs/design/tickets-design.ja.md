@@ -6,8 +6,8 @@
 無効 (`claude_tickets_forgejo_mode: none`) で、そのとき playbook は 3 層だけを作ります。有効にしたときに何が
 変わるかは、下の「有効にしたときに変わること」にあります。
 
-状態: 実装済み (2026-12、「実装の分け方」の 6 つすべて)。設定と変数は [tickets.ja.md](tickets.ja.md)、
-手順を追った説明は [tutorial-tickets.ja.md](tutorial-tickets.ja.md) にあります。この文書は設計の記録として
+状態: 実装済み (2026-12、「実装の分け方」の 6 つすべて)。設定と変数は [tickets.ja.md](../reference/tickets.ja.md)、
+手順を追った説明は [tutorial-tickets.ja.md](../tutorial/tutorial-tickets.ja.md) にあります。この文書は設計の記録として
 残します。実装が設計と違うところ:
 
 - **管理者のトークンは一切作らない。** 初期設定はコンテナやサーバの `forgejo` CLI と、管理者のパスワードでの
@@ -286,7 +286,7 @@ claude_tickets_board_repo: ""      # 空ならボードなし
 ## ホストのランナー (`claude_tickets_runner: host`)
 
 「実装の分け方」の 6 つのあとに、2 つ目のランナーとして足した。上の work-vm のランナーが、今も既定である。
-準備の手順、チケットの流れ、確かめたことは [tickets-host.ja.md](tickets-host.ja.md) にあり、この節には設計を
+準備の手順、チケットの流れ、確かめたことは [tickets-host.ja.md](../reference/tickets-host.ja.md) にあり、この節には設計を
 残す。どれもまだ実機では動かしていない。
 
 - **資格情報。** ランナーは、ホストで専用のユーザー (`tix-<project>`) として動く。ボットのトークンと、

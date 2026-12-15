@@ -1,8 +1,8 @@
 # チュートリアル: work-vm、ビルドコンテナ、test-vm を使った開発
 
 このチュートリアルでは、サンドボックスでのよくある作業を、最初のセッションから、実機の USB
-デバイスを使ったドライバのテストまで順に説明します。変数と操作の一覧は [README](../README.md) に、
-構成の理由は [three-tier-design.ja.md](three-tier-design.ja.md) にあります。Forgejo のチケットで作業を頼む
+デバイスを使ったドライバのテストまで順に説明します。変数と操作の一覧は [README](../../README.md) に、
+構成の理由は [three-tier-design.ja.md](../design/three-tier-design.ja.md) にあります。Forgejo のチケットで作業を頼む
 機能（任意、既定では無効）は、別のチュートリアル [tutorial-tickets.ja.md](tutorial-tickets.ja.md) にあります。
 
 [English](tutorial.md)
@@ -20,7 +20,7 @@
 
 ## 0. はじめに
 
-playbook を実行し終え（[README: Setup](../README.md#setup)）、`./scripts/claude.sh` で Claude Code が
+playbook を実行し終え（[README: Setup](../../README.md#setup)）、`./scripts/claude.sh` で Claude Code が
 起動する状態を前提にします。例では既定の名前（Incus プロジェクト `claude-sandbox`、`work-vm`、
 `test-vm`）を使います。`envs/` から作った環境では、スクリプトに `INCUS_PROJECT=<プロジェクト>` を付けます。
 

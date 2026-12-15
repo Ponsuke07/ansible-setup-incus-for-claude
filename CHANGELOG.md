@@ -48,7 +48,7 @@ Upgrade: **in place**. Nothing changes unless you set `claude_tickets_runner: ho
   on the host from a results repository. The VMs
   of a ticket with the label `heavy` get 8 CPUs, 16GiB and 150GiB, the others 2 CPUs, 4GiB and
   50GiB; up to 3 tickets at a time, 1 of them heavy. Not yet tested on a real host. See
-  [docs/tickets-host.md](docs/tickets-host.md).
+  [docs/reference/tickets-host.md](docs/reference/tickets-host.md).
 - Added: the role `claude_tickets_host` and its variables `claude_tickets_host_*`.
 - Added: the integration test scenario `tickets_host` (`make integration IT_TICKETS_HOST=1`):
   the host runner without any token, up to a VM driven with its restricted certificate.
@@ -62,7 +62,7 @@ Upgrade: **in place**. Nothing changes unless you set `claude_tickets_runner: ho
   `claude_tickets_host_required_fields`, default Goal and Done when; English or Japanese names),
   the roles `kind/spec` (a draft of the description and questions) and `kind/proposal` (options
   and a recommendation, then child tickets after you pick one), and examples of Forgejo issue
-  forms in `docs/examples/issue_template/`. The setup of Forgejo creates the labels `kind/spec`
+  forms in `docs/reference/examples/issue_template/`. The setup of Forgejo creates the labels `kind/spec`
   and `kind/proposal`.
 - Added (host runner): machine checks (the ticket's Checks field, run in the session's VM), a
   review session in a new VM (the ticket, the diff and the checks; `tix-note --verdict
@@ -84,7 +84,7 @@ Upgrade: **in place**. Nothing changes unless you set `claude_tickets_runner: ho
 ## v0.2.0 (2026-12-12)
 
 Upgrade: **in place**. If you ran the ticket runner of claude-tickets by hand, see "Moving from
-claude-tickets" in [docs/tickets.md](docs/tickets.md#moving-from-claude-tickets) first: the
+claude-tickets" in [docs/reference/tickets.md](docs/reference/tickets.md#moving-from-claude-tickets) first: the
 playbook stops while its `tix-runner.service` exists.
 
 - Added: tickets, optional and off by default (`claude_tickets_forgejo_mode: none`): hand out
@@ -92,9 +92,9 @@ playbook stops while its `tix-runner.service` exists.
   Forgejo, in an Incus container of the environment (`host`) or on a server over SSH (`server`);
   an existing Forgejo can be used instead (`external`). The role `claude_tickets_mirror` mirrors
   the host repositories to Forgejo (`claude_tickets_mirror_enabled`). See
-  [docs/tickets.md](docs/tickets.md), the walkthrough
-  [docs/tutorial-tickets.md](docs/tutorial-tickets.md), and what turning them on changes in
-  [docs/tickets-design.md](docs/tickets-design.md#what-changes-when-it-is-on).
+  [docs/reference/tickets.md](docs/reference/tickets.md), the walkthrough
+  [docs/tutorial/tutorial-tickets.md](docs/tutorial/tutorial-tickets.md), and what turning them on changes in
+  [docs/design/tickets-design.md](docs/design/tickets-design.md#what-changes-when-it-is-on).
 - Added to the defaults of `claude_incus_sandbox`, for the Forgejo of the tickets:
   `claude_tickets_forgejo_bridge`, `_cidr`, `_ip`, `_host_url` (`host` only) and `_port` (`host`
   and `server`). The other defaults of `claude_incus_sandbox` do not change.
@@ -109,5 +109,5 @@ sshd), with tinyproxy and its allowlist, read-only Claude configuration, build c
 in work-vm, and the build data disk.
 
 Upgrade: environments created with commit `8655355` or older (claude-dev / build-vm layout) need
-**manual steps**: [docs/migrating-from-claude-dev.md](docs/migrating-from-claude-dev.md).
+**manual steps**: [docs/reference/migrating-from-claude-dev.md](docs/reference/migrating-from-claude-dev.md).
 Environments created later: **in place**.

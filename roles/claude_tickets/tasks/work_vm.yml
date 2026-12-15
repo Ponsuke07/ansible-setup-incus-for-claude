@@ -35,7 +35,7 @@
           In work-vm, wait until no session runs ("journalctl --user -u {{ claude_tickets_legacy_unit }}"),
           then run "systemctl --user disable --now {{ claude_tickets_legacy_unit }}" and remove the file,
           and run the playbook again. Its state directory is not moved: running tickets start anew
-          (see "Moving from claude-tickets" in docs/tickets.md).
+          (see "Moving from claude-tickets" in docs/reference/tickets.md).
         quiet: true
 
     - name: Install the runner
