@@ -523,3 +523,62 @@
   notify:
     - Restart the Anthropic relay
     - Restart the host ticket runner
+
+# ---- ssh tixctl: the interactive session's operations on tickets (claude_tickets_tixctl) ----
+# The dedicated sshd of the sandbox (role claude_incus_sandbox) lets work-vm in as claude-tixctl,
+# whose key forces "sudo -n /usr/local/sbin/claude-tixctl <project>". The command runs
+# "tix_host.py ctl" as the runner user, with the token of the bot as a credential.
+- name: Set up ssh tixctl on the host
+  when: claude_tickets_tixctl_enabled | bool
+  become: true
+  block:
+    # Like claude-testctl: no password, home "/", keys in the root-owned directory of the sshd
+    - name: Create the tixctl user
+      ansible.builtin.user:
+        name: claude-tixctl
+        system: true
+        shell: /bin/sh
+        home: /
+        create_home: false
+        password: "*"
+
+    - name: Deploy the tixctl command
+      ansible.builtin.copy:
+        src: claude-tixctl
+        dest: /usr/local/sbin/claude-tixctl
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Let the tixctl user run only its command as root
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/claude-tixctl
+        mode: "0440"
+        validate: "visudo -cf %s"
+        content: |
+          # Managed by Ansible (Claude sandbox). The dedicated sshd forces this command.
+          Defaults:claude-tixctl env_keep += "SSH_ORIGINAL_COMMAND"
+          claude-tixctl ALL=(root) NOPASSWD: /usr/local/sbin/claude-tixctl
+
+    # Read by claude-tixctl (key=value lines, parsed without running them)
+    - name: Deploy the tixctl configuration of this environment
+      ansible.builtin.copy:
+        dest: "/etc/claude-incus-sandbox/{{ claude_incus_sandbox_incus_project }}.tixctl"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible: ssh tixctl of the Claude sandbox {{ claude_incus_sandbox_incus_project }}
+          RUN_USER={{ claude_tickets_host_user }}
+          CONFIG_DIR={{ claude_tickets_host_config_dir }}
+          LIB_DIR={{ claude_tickets_host_lib_dir }}
+          STATE_DIR={{ claude_tickets_host_state_dir }}
+
+# The user, the command and the sudoers file may serve other environments of the host: only the
+# configuration of this one goes (the key of work-vm goes in the role claude_incus_sandbox)
+- name: Remove the tixctl configuration of this environment (claude_tickets_tixctl off)
+  when: not (claude_tickets_tixctl_enabled | bool)
+  become: true
+  ansible.builtin.file:
+    path: "/etc/claude-incus-sandbox/{{ claude_incus_sandbox_incus_project }}.tixctl"
+    state: absent

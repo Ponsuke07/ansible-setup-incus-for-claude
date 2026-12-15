@@ -74,6 +74,8 @@
   ansible.builtin.set_fact:
     claude_tickets_enabled: "{{ claude_tickets_forgejo_mode != 'none' and claude_tickets_runner == 'work-vm' }}"
     claude_tickets_host_enabled: "{{ claude_tickets_forgejo_mode != 'none' and claude_tickets_runner == 'host' }}"
+    claude_tickets_tixctl_enabled: >-
+      {{ claude_tickets_forgejo_mode != 'none' and claude_tickets_runner == 'host' and claude_tickets_tixctl | bool }}
     claude_tickets_url: >-
       {{ (claude_tickets_forgejo_host_url if claude_tickets_forgejo_mode == 'host' else claude_tickets_forgejo_url).rstrip('/') }}
     # tix-op requests (written by the interactive session, read by the runner)

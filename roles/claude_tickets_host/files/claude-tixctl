@@ -1,0 +1,44 @@
+#!/bin/bash
+# Managed by Ansible (Claude sandbox): claude-tixctl <project>, the forced command of the
+# claude-tixctl user (run as root through sudo). work-vm runs "ssh tixctl <operation> ...";
+# this runs "tix_host.py ctl <operation> ..." as the user of the ticket runner, with the token
+# of the bot as a systemd credential (work-vm never sees it). The arguments are checked against
+# a plain character set and passed as argv elements (never to a shell); tix_host.py checks the
+# operation, the repository, the number and the labels. stdin and stdout are passed through.
+# No PrivateTmp: it would hide a state directory under /var/tmp (the unit fails with 226/NAMESPACE);
+# tix_host.py writes its temporary files in the state directory.
+set -euo pipefail
+
+project=${1:-}
+[[ "$project" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo "tixctl: bad project" >&2; exit 2; }
+conf=/etc/claude-incus-sandbox/$project.tixctl
+[ -r "$conf" ] || { echo "tixctl: the tickets of $project are not set up for ssh tixctl" >&2; exit 1; }
+
+# key=value lines, read without running them
+RUN_USER= CONFIG_DIR= LIB_DIR= STATE_DIR=
+while IFS='=' read -r key value; do
+  case $key in
+    RUN_USER) RUN_USER=$value ;;
+    CONFIG_DIR) CONFIG_DIR=$value ;;
+    LIB_DIR) LIB_DIR=$value ;;
+    STATE_DIR) STATE_DIR=$value ;;
+  esac
+done < "$conf"
+for v in "$RUN_USER" "$CONFIG_DIR" "$LIB_DIR" "$STATE_DIR"; do
+  [[ "$v" =~ ^[A-Za-z0-9/._-]+$ ]] || { echo "tixctl: bad configuration $conf" >&2; exit 1; }
+done
+
+cmd=${SSH_ORIGINAL_COMMAND:-}
+if [ "${#cmd}" -gt 512 ] || ! [[ "$cmd" =~ ^[A-Za-z0-9\ ._/=-]*$ ]]; then
+  echo "tixctl: use plain arguments (letters, digits, . _ / = -); the text goes on stdin" >&2
+  exit 2
+fi
+read -r -a args <<< "$cmd"
+
+exec /usr/bin/systemd-run --quiet --pipe --wait --collect --service-type=exec \
+  -p User="$RUN_USER" \
+  -p LoadCredential=bot-token:"$CONFIG_DIR/bot-token" \
+  -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes \
+  -p ReadWritePaths="$STATE_DIR" \
+  -E TIX_HOST_CONFIG="$CONFIG_DIR/config.toml" \
+  /usr/bin/python3 -I "$LIB_DIR/tix_host.py" ctl "${args[@]}"

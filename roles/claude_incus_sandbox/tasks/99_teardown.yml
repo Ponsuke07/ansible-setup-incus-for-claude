@@ -118,18 +118,21 @@
       loop:
         - /usr/local/sbin/claude-testctl
         - /usr/local/sbin/claude-hostdiag
+        - /usr/local/sbin/claude-tixctl
         - /etc/sudoers.d/claude-incus-sandbox
+        - /etc/sudoers.d/claude-tixctl
         - /etc/systemd/system/claude-sandbox-sshd@.service
         - /etc/systemd/system/claude-sandbox-test-autostop@.service
         - /etc/systemd/system/claude-sandbox-test-autostop@.timer
 
-    - name: Remove the testctl and hostdiag users
+    - name: Remove the testctl, hostdiag and tixctl users
       ansible.builtin.user:
         name: "{{ item }}"
         state: absent
       loop:
         - claude-testctl
         - claude-hostdiag
+        - claude-tixctl
 
     - name: Reload systemd
       ansible.builtin.systemd_service:

@@ -324,8 +324,14 @@ host yet.
 - **More steps per ticket**: an entry check of the issue template, the roles `kind/spec` and
   `kind/proposal`, machine checks, a review session in a new VM, and optionally a pull request by
   AGit.
-- **Not in it**: projects of `kind: repo`, and interactive sessions (the label `interactive` only
-  keeps the runner away).
+- **The interactive session** (`claude_tickets_tixctl`, added later): work-vm keeps no token and no
+  way to Forgejo. `ssh tixctl` goes through the dedicated sshd of the sandbox, like `testctl` and
+  `hostdiag`, and the host runs one fixed operation as the runner user (create a draft, list, read,
+  take over, fetch `t/<n>`, comment, close). It writes as the bot and never sets `status/ready`, so
+  only a human still starts a session. Commits made in work-vm do not go back into the results
+  repository: that path is left out until it is needed.
+- **The board** moved to this runner too (the same issue, with its statuses).
+- **Not in it**: projects of `kind: repo`.
 
 ## Mirror on the host
 

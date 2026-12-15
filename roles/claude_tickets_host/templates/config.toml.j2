@@ -34,6 +34,9 @@ state_dir = {{ (claude_tickets_host_state_dir ~ '/state') | to_json }}
 results_dir = {{ (claude_tickets_host_state_dir ~ '/results') | to_json }}
 mirror_cache_dir = {{ (claude_tickets_mirror_state_dir | default(claude_incus_sandbox_state_dir ~ '/forgejo-mirror') ~ '/cache') | to_json }}
 template = {{ claude_tickets_host_template | to_json }}
+{% if claude_tickets_board_repo | length > 0 %}
+board_repo = {{ claude_tickets_board_repo | to_json }}
+{% endif %}
 anthropic_auth = {{ claude_tickets_host_anthropic_auth | to_json }}
 relay_url = {{ ('http://' ~ _claude_tickets_host_gw ~ ':' ~ claude_tickets_host_relay_port) | to_json }}
 anthropic_token = "credential:anthropic-token"

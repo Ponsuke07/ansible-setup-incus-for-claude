@@ -5,6 +5,7 @@ docs/design/tickets-design.md.
 
   tix_host.py [-c CONFIG] run [--once]
   tix_host.py [-c CONFIG] migrate [--apply]   move the labels of the runner in work-vm
+  tix_host.py [-c CONFIG] ctl <operation> ...   tickets for the interactive session (ssh tixctl)
 
 The runner alone holds the bot token of Forgejo and the Incus certificate (restricted to the
 Incus project of the tickets); the VMs hold no credential. Nothing that comes out of a VM is
@@ -70,6 +71,22 @@ CACHE_PATH = "/cache"             # where the cache volume is in the VMs
 PREPARE_VM = VM_HOME + "/.tix/prepare"   # where the preparation script goes in its VM
 PREPARE_SH = ENV_SH + '"$HOME/.tix/prepare" >"$HOME/.tix/prepare.log" 2>&1'
 SECRET_ENV = re.compile(r"^(?:ANTHROPIC_.*|CLAUDE_CODE_OAUTH_TOKEN)$")
+# ssh tixctl: the interactive session in work-vm, through claude-tixctl on the host
+CTL_USAGE = """usage: ssh tixctl <operation> ...
+  list    <repo> [--status draft|ready|running|blocked|review|failed]
+  read    <repo> <n>
+  create  <repo> [--label L ...] < text     first line: the title; the rest: the body.
+                                           L: kind/spec, kind/proposal, interactive, heavy, model/<m>
+  take    <repo> <n>                       add interactive, drop the status (not ready or running)
+  fetch   <repo> <n> > file.bundle         the branch t/<n> of the results repository
+  comment <repo> <n> < text
+  close   <repo> <n> [< text]              comment (if any) and close (not running)"""
+CTL_MARK = "\n\n---\n_Written by the bot for an interactive session (ssh tixctl)._"
+CTL_TITLE_MAX = 200
+
+
+class CtlRefused(Exception):
+    """An operation of ssh tixctl that is refused (told to the caller, exit code 1)."""
 
 
 class PrepareFailed(Exception):
@@ -224,7 +241,7 @@ class Incus:
 
 
 class Runner:
-    def __init__(self, cfg):
+    def __init__(self, cfg, sessions=True):
         fc, rc = cfg["forgejo"], cfg["runner"]
         self.fj = Forgejo(fc["url"], self.secret(cfg["_dir"], fc["token"]))
         self.org = fc["org"]
@@ -265,6 +282,8 @@ class Runner:
         self.prepare_timeout = rc.get("prepare_timeout_minutes", 120) * 60
         self.cache_locks = {}                                          # volume -> lock
         self.prepare_scripts = rc.get("prepare", {})                   # repository -> script
+        self.board_repo = rc.get("board_repo")   # an issue in this repository lists the open tickets
+        self.board_body = None
         ec = cfg.get("entry", {})
         self.fields = {k: list(v) for k, v in FIELDS.items()}
         for k, v in ec.get("fields", {}).items():
@@ -284,7 +303,9 @@ class Runner:
         if auth == "relay":
             self.session_env.update(ANTHROPIC_BASE_URL=rc["relay_url"], ANTHROPIC_AUTH_TOKEN="via-relay")
         elif auth == "env":
-            self.session_env["CLAUDE_CODE_OAUTH_TOKEN"] = self.secret(cfg["_dir"], rc["anthropic_token"])
+            # ctl runs no session: it gets no Anthropic token
+            if sessions:
+                self.session_env["CLAUDE_CODE_OAUTH_TOKEN"] = self.secret(cfg["_dir"], rc["anthropic_token"])
         else:
             sys.exit(f"runner.anthropic_auth must be relay or env, not {auth!r}")
         self.projects = cfg.get("projects", {})
@@ -1441,6 +1462,94 @@ this ticket once the children exist. If the choice is not clear, ask instead (bl
                 log(f"{repo}#{n}: deleted {len(refs)} branch(es) of the closed ticket")
             self.save_state(repo, n, st)
 
+    # -- board: one issue whose body lists the open tickets of all projects by status --
+    BOARD_TITLE = "📋 Board (updated by tix)"   # as the runner in work-vm wrote it: the same issue goes on
+    BOARD_ORDER = [("running", "🔵", "実行中"), ("blocked", "🟠", "人の返事待ち"),
+                   ("review", "🟣", "レビュー待ち"), ("failed", "🔴", "失敗"),
+                   ("ready", "🟢", "開始待ち"),
+                   ("interactive", "🛠️", "対話セッションが引き取る (ランナーは始めない)"),
+                   (None, "▫️", "下書き (人が ready にするまで始まらない)")]
+
+    def board_number(self):
+        p = self.state_dir / "board.json"
+        st = json.loads(p.read_text()) if p.exists() else {}
+        return st.get("number") if st.get("repo") == self.board_repo else None
+
+    def render_board(self, listed):
+        groups, board = {}, (self.board_repo, self.board_number())
+        for repo, issues in listed.items():
+            for i in sorted(issues, key=lambda i: i["number"]):
+                if (repo, i["number"]) == board or i.get("pull_request"):
+                    continue
+                names = [l["name"] for l in i["labels"]]
+                status = next((x[7:] for x in names if x.startswith("status/")), None)
+                extra = [x for x in names if not x.startswith("status/") and x != "interactive"]
+                if "interactive" in names:   # own section, whatever the status
+                    extra = ([f"status/{status}"] if status else []) + extra
+                    status = "interactive"
+                line = f"- [{repo}#{i['number']}]({i.get('html_url', '')}) {i['title']}"
+                if extra:
+                    line += " — " + ", ".join(f"`{x}`" for x in extra)
+                groups.setdefault(status, []).append(line)
+        out = ["Open tickets of all projects, by `status/*` label. The runner rewrites this "
+               "text when it changes; do not edit it. Change a ticket's status with its labels.", ""]
+        known = {k for k, *_ in self.BOARD_ORDER}
+        order = self.BOARD_ORDER + [(k, "▫️", "") for k in sorted(k for k in groups if k not in known)]
+        for key, icon, ja in order:
+            lines = groups.get(key)
+            if not lines:
+                continue
+            head = key if key == "interactive" else f"status/{key}" if key else "no status"
+            out += [f"## {icon} {head} ({len(lines)}){' — ' + ja if ja else ''}", *lines, ""]
+        if len(out) == 2:
+            out.append("(no open tickets)")
+        return "\n".join(out).rstrip() + "\n"
+
+    def find_board(self, issues):
+        """Without board.json (a new state directory, e.g. the switch from the runner in work-vm),
+        take the open board issue the bot wrote before instead of making another one."""
+        mine = [i["number"] for i in issues
+                if i["title"] == self.BOARD_TITLE and i.get("user", {}).get("login") == self.bot]
+        if mine:
+            self.save_board(min(mine))
+            log(f"board: found {self.board_repo}#{min(mine)}")
+
+    def save_board(self, n):
+        p = self.state_dir / "board.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"repo": self.board_repo, "number": n}))
+
+    def update_board(self, listed):
+        if not self.board_repo or self.board_repo not in self.projects or self.board_repo not in listed:
+            return
+        if self.board_number() is None:
+            self.find_board(listed[self.board_repo])
+        body = self.render_board(listed)
+        if body == self.board_body:
+            return
+        n = self.board_number()
+        path = f"/repos/{self.full(self.board_repo)}/issues"
+        if n is not None:
+            cur = None
+            try:
+                cur = self.fj.call("GET", f"{path}/{n}")
+            except RuntimeError as e:
+                if ": 404 " not in str(e):
+                    raise
+            if cur is None or cur["state"] != "open":
+                n = None   # deleted or closed: make a new one
+            elif cur["body"] == body:
+                self.board_body = body
+                return
+        if n is None:
+            n = self.fj.call("POST", path, {"title": self.BOARD_TITLE, "body": body})["number"]
+            self.save_board(n)
+            log(f"board: created {self.board_repo}#{n}")
+        else:
+            self.fj.call("PATCH", f"{path}/{n}", {"body": body})
+            log(f"board: updated {self.board_repo}#{n}")
+        self.board_body = body
+
     def tick(self):
         with self.lock:
             running = dict(self.running)
@@ -1451,6 +1560,7 @@ this ticket once the children exist. If the choice is not clear, ask instead (bl
                     self.ix.run("stop", "--force", self.ix.ref(s.get("vm") or s["name"]), check=False)
             except Exception as e:
                 log(f"error checking {repo}#{n}: {e}")
+        listed = {}
         for repo in self.projects:
             if self.stop:
                 return
@@ -1459,6 +1569,7 @@ this ticket once the children exist. If the choice is not clear, ask instead (bl
             except Exception as e:
                 log(f"error listing {repo}: {e}")
                 continue
+            listed[repo] = issues
             if time.time() - self.last_cleanup >= 3600:
                 try:
                     self.cleanup(repo, {i["number"] for i in issues})
@@ -1507,6 +1618,10 @@ this ticket once the children exist. If the choice is not clear, ask instead (bl
                     self.start(repo, issue)
                 except Exception as e:
                     log(f"error starting {repo}#{n}: {e}")
+        try:   # the labels as listed at the start of this pass; the next pass shows what it changed
+            self.update_board(listed)
+        except Exception as e:
+            log(f"error updating the board: {e}")
         if time.time() - self.last_cleanup >= 3600:
             self.last_cleanup = time.time()
 
@@ -1545,6 +1660,144 @@ this ticket once the children exist. If the choice is not clear, ask instead (bl
             print("nothing to move", flush=True)
         return plan
 
+    # -- ssh tixctl: the interactive session's operations (the bot writes; never status/ready) --
+    def ctl(self, argv, inp, out):
+        """One operation of CTL_USAGE. inp/out: binary stdin/stdout. Returns the exit code."""
+        ap = argparse.ArgumentParser(prog="ssh tixctl", usage=CTL_USAGE.removeprefix("usage: "), add_help=False)
+        ap.add_argument("op", choices=("list", "read", "create", "take", "fetch", "comment", "close"))
+        ap.add_argument("repo")
+        ap.add_argument("n", nargs="?", type=int)
+        ap.add_argument("--status", choices=("draft", "ready", "running", "blocked", "review", "failed"))
+        ap.add_argument("--label", action="append", default=[])
+        try:
+            a = ap.parse_args(argv)
+        except SystemExit:
+            return 2
+        if a.repo not in self.projects:
+            print(f"tixctl: {a.repo} is not a project of the tickets ({', '.join(self.projects)})",
+                  file=sys.stderr)
+            return 2
+        needs_n = a.op not in ("list", "create")
+        if needs_n != (a.n is not None) or (a.n is not None and a.n < 1) \
+                or (a.status and a.op != "list") or (a.label and a.op != "create"):
+            print(CTL_USAGE, file=sys.stderr)
+            return 2
+        try:
+            return getattr(self, "ctl_" + a.op)(a, inp, out)
+        except CtlRefused as e:
+            print(f"tixctl: {e}", file=sys.stderr)
+            return 1
+
+    @staticmethod
+    def ctl_text(inp, required):
+        raw = inp.read(NOTE_LIMIT + 1)
+        if len(raw) > NOTE_LIMIT:
+            raise CtlRefused(f"the text is longer than {NOTE_LIMIT} bytes")
+        text = raw.decode("utf-8", "replace").rstrip()
+        if required and not text.strip():
+            raise CtlRefused("give the text on stdin")
+        return text
+
+    def ctl_issue(self, repo, n):
+        try:
+            issue = self.fj.call("GET", f"/repos/{self.full(repo)}/issues/{n}")
+        except RuntimeError as e:
+            if ": 404 " not in str(e):
+                raise
+            raise CtlRefused(f"{repo}#{n}: no such ticket") from None
+        if issue.get("pull_request"):
+            raise CtlRefused(f"{repo}#{n} is a pull request, not a ticket")
+        return issue, {l["name"] for l in issue["labels"]}
+
+    @staticmethod
+    def ctl_status(names):
+        return next((x[len("status/"):] for x in sorted(names) if x.startswith("status/")), "draft")
+
+    @staticmethod
+    def ctl_print(out, text):
+        out.write((text.rstrip("\n") + "\n").encode())
+
+    def ctl_list(self, a, inp, out):
+        for issue in sorted(self.fj.pages(f"/repos/{self.full(a.repo)}/issues", state="open", type="issues"),
+                            key=lambda i: i["number"]):
+            names = {l["name"] for l in issue["labels"]}
+            if issue.get("pull_request") or (a.repo, issue["number"]) == (self.board_repo, self.board_number()) \
+                    or (a.status and self.ctl_status(names) != a.status):
+                continue
+            self.ctl_print(out, f"#{issue['number']}\t{self.ctl_status(names)}\t"
+                           f"{','.join(sorted(x for x in names if not x.startswith('status/')))}\t{issue['title']}")
+        return 0
+
+    def ctl_read(self, a, inp, out):
+        issue, names = self.ctl_issue(a.repo, a.n)
+        who = lambda u: ("human" if u in self.humans else "bot" if u == self.bot else "other") + f": {u}"
+        lines = [f"# {a.repo}#{a.n}: {issue['title']}",
+                 f"state: {issue['state']}, status: {self.ctl_status(names)}, labels: {', '.join(sorted(names))}",
+                 f"by {who(issue['user']['login'])}", "", issue.get("body") or ""]
+        for c in self.fj.pages(f"/repos/{self.full(a.repo)}/issues/{a.n}/comments"):
+            lines += ["", f"## comment by {who(c['user']['login'])}", "", c.get("body") or ""]
+        self.ctl_print(out, "\n".join(lines))
+        return 0
+
+    def ctl_create(self, a, inp, out):
+        allowed = {"kind/spec", "kind/proposal", "interactive", "heavy", *(f"model/{m}" for m in MODELS)}
+        bad = [l for l in a.label if l not in allowed or l not in self.label_id]
+        if bad:
+            raise CtlRefused(f"labels not allowed or missing in Forgejo: {bad} (allowed: {sorted(allowed)})")
+        title, _, body = self.ctl_text(inp, True).partition("\n")
+        title = title.strip()
+        if not title or len(title) > CTL_TITLE_MAX:
+            raise CtlRefused(f"the first line (the title) must have 1 to {CTL_TITLE_MAX} characters")
+        issue = self.fj.call("POST", f"/repos/{self.full(a.repo)}/issues",
+                             {"title": title, "body": body.strip() + CTL_MARK,
+                              "labels": [self.label_id[l] for l in dict.fromkeys(a.label)]})
+        self.ctl_print(out, f"{a.repo}#{issue['number']} {issue.get('html_url', '')}")
+        return 0
+
+    def ctl_take(self, a, inp, out):
+        issue, names = self.ctl_issue(a.repo, a.n)
+        if issue["state"] != "open":
+            raise CtlRefused(f"{a.repo}#{a.n} is closed")
+        status = self.ctl_status(names)
+        if status in ("ready", "running"):
+            raise CtlRefused(f"{a.repo}#{a.n} is {status}: the runner has it (a human removes status/ready first)")
+        self.set_labels(a.repo, a.n, drop=("status/",), add=("interactive",))
+        self.comment(a.repo, a.n, f"Taken over by an interactive session (was {status}): the runner does not "
+                     "start it while it has the label interactive." + CTL_MARK)
+        self.ctl_print(out, f"{a.repo}#{a.n}: taken (was {status})")
+        return 0
+
+    def ctl_fetch(self, a, inp, out):
+        res = self.results(a.repo)
+        ref = f"refs/heads/t/{a.n}"
+        if not self.has_ref(res, ref):
+            raise CtlRefused(f"{a.repo}#{a.n}: no branch t/{a.n} in the results repository")
+        with tempfile.TemporaryDirectory(prefix="tixctl-", dir=self.state_dir) as tmp:
+            dest = Path(tmp) / "t.bundle"
+            self.git("bundle", "create", "-q", str(dest), ref, git_dir=res)
+            with open(dest, "rb") as f:
+                shutil.copyfileobj(f, out)
+        return 0
+
+    def ctl_comment(self, a, inp, out):
+        self.ctl_issue(a.repo, a.n)
+        self.comment(a.repo, a.n, self.ctl_text(inp, True).strip() + CTL_MARK)
+        self.ctl_print(out, f"{a.repo}#{a.n}: commented")
+        return 0
+
+    def ctl_close(self, a, inp, out):
+        issue, names = self.ctl_issue(a.repo, a.n)
+        if issue["state"] != "open":
+            raise CtlRefused(f"{a.repo}#{a.n} is closed already")
+        if self.ctl_status(names) == "running":
+            raise CtlRefused(f"{a.repo}#{a.n} is running: wait for its session to end")
+        text = self.ctl_text(inp, False).strip()
+        self.comment(a.repo, a.n, (text or "Closed by an interactive session.") + CTL_MARK)
+        self.fj.call("PATCH", f"/repos/{self.full(a.repo)}/issues/{a.n}", {"state": "closed"})
+        self.on_merged(a.repo, a.n, self.load_state(a.repo, a.n))   # its pull request, if any
+        self.ctl_print(out, f"{a.repo}#{a.n}: closed")
+        return 0
+
     def run(self, once=False):
         signal.signal(signal.SIGTERM, lambda *a: self.stop.append(1))
         self.recover()
@@ -1582,8 +1835,15 @@ def main():
     r.add_argument("--once", action="store_true", help="one pass; wait for the sessions it started")
     m = sub.add_parser("migrate", help="move the labels of the runner in work-vm (dry run without --apply)")
     m.add_argument("--apply", action="store_true")
+    c = sub.add_parser("ctl", help="an operation of ssh tixctl (see CTL_USAGE)")
+    c.add_argument("args", nargs=argparse.REMAINDER)
     a = ap.parse_args()
-    runner = Runner(load_config(a.config))
+    if a.cmd == "ctl" and (not a.args or a.args[0] in ("help", "-h", "--help")):
+        print(CTL_USAGE, file=sys.stderr)   # without reaching Forgejo
+        sys.exit(2)
+    runner = Runner(load_config(a.config), sessions=a.cmd != "ctl")
+    if a.cmd == "ctl":
+        sys.exit(runner.ctl(a.args, sys.stdin.buffer, sys.stdout.buffer))
     if a.cmd == "migrate":
         runner.migrate(apply=a.apply)
     else:

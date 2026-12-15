@@ -28,6 +28,7 @@ VM には資格情報を置きません。Forgejo のトークンも GitHub の�
 | Anthropic の中継 | `claude-tix-relay-<project>`。VM からの要求にホストのトークンを付ける |
 | テンプレート VM | `tix-template`。Node.js、Claude Code、git、追加パッケージ。ユーザー `dev`（uid 1000） |
 | ランナー | `claude-tix-host-<project>`。ユーザー `tix-<project>` で動く。状態と結果は `<state dir>/tix`。親のディレクトリはすべて、ほかのユーザーが通れる必要がある |
+| `ssh tixctl`（`claude_tickets_tixctl: true` のとき） | 専用の sshd のユーザー `claude-tixctl`。鍵で `/usr/local/sbin/claude-tixctl <project>` だけを実行させ、それがランナーのユーザーとして `tix_host.py ctl` を実行する。[対話セッションから: `ssh tixctl`](#対話セッションから-ssh-tixctl) を参照 |
 
 ランナーはミラーのベアリポジトリからプロジェクトを読むので、`claude_tickets_mirror_enabled` が必要です。結果は `<state dir>/tix/results/<repo>.git` に書きます。
 
@@ -189,6 +190,28 @@ sudo systemd-run --pipe --wait -p User=tix-<project> \
 
 トークンは root だけが読めるままで、`systemd-run` がランナーのユニットと同じ方法で渡します。名前は設定（`claude_tickets_host_user`、`claude_tickets_host_config_dir`）に合わせてください。
 
+## 対話セッションから: `ssh tixctl`
+
+`claude_tickets_tixctl: true` にすると、work-vm の Claude Code のセッションが、ホストを通してチケットを扱えます。work-vm にはトークンも Forgejo への経路もありません。`ssh tixctl` は、ホストでランナーのユーザーとして `tix_host.py ctl` を実行し、ボットのトークンは systemd の credential で渡します。そのため、Forgejo では書いたのはボットになります。managed settings は `ssh tixctl` を許し、`ssh tixctl close` の前にはユーザーに確認します。
+
+| 操作 | すること |
+| --- | --- |
+| `create <repo> [--label L ...] < 本文` | 下書き（ステータスなし）を作る。本文の 1 行目がタイトル、残りが本文。`L` は `kind/spec`、`kind/proposal`、`interactive`、`heavy`、`model/<m>` |
+| `list <repo> [--status S]` | 開いているチケットの番号、ステータス（なしは `draft`）、ラベル、タイトル |
+| `read <repo> <n>` | 本文とコメント。それぞれに書いた人（人、ボット、そのほか）を付ける |
+| `take <repo> <n>` | `interactive` を付け、ステータスを外し、コメントする。`ready` と `running` は断る |
+| `fetch <repo> <n> > ファイル` | 結果リポジトリのブランチ `t/<n>` を git の bundle で出す |
+| `comment <repo> <n> < 本文` | コメントする |
+| `close <repo> <n> [< 本文]` | コメント（本文、なければ決まった 1 行）を付けて閉じる。`running` は断る |
+
+- どの操作も `status/ready` を付けません。チケットを始めるのは、`claude_tickets_host_humans` の人だけです。この経路でボットが書く文の末尾には、印が付きます。
+- 引数は記号の少ない語だけにします（英数字と `. _ / = -`）。本文は標準入力で渡します（64 KiB まで、タイトルは 200 文字まで）。
+- work-vm で作ったコミットは、ランナーには戻りません。引き継いだチケットは `close` で終えます。ランナーに戻すときは、人が `interactive` を外して `status/ready` を付けます。セッションは `t/<n>` から続け、work-vm のコミットは入りません。
+
+## ボード
+
+`claude_tickets_board_repo` を設定すると、ランナーはそのリポジトリの issue を 1 つ使い、全プロジェクトの開いているチケットを本文に並べます。ステータスごとに分け、`interactive` の付いたチケットは別にまとめ、下書きは最後に置きます。本文は、巡回のあとに中身が変わったときだけ書き換えます。ボットが前に書いた開いているボード（work-vm のランナーのものも）を引き継ぎ、それが閉じられたか消されたときは新しく作ります。
+
 ## VM の大きさとストレージプール
 
 チケットの VM の大きさは二通りです。`heavy` ラベル（人が付けます）のチケットは heavy の大きさ、それ以外は通常の大きさになります。一つのチケットの VM（準備、セッション、確認、レビュー）はどれも同じ大きさです。
@@ -239,7 +262,7 @@ sudo systemd-run --pipe --wait -p User=tix-<project> \
 
 決めることか、使ってみることを待っていて、ランナーには入れていません。
 
-- 有人のセッション（`interactive` ラベルはランナーを近づけないだけ）と、コマンドラインでのチケット操作。
+- 対話セッションから、work-vm で作ったコミットごとチケットをランナーに戻すこと（`ssh tixctl` は結果リポジトリに書けない）。
 - 複数リポジトリのチケット（`kind: repo`）、ポーリングをやめて Forgejo Actions にすること、中継での回数制限と記録。
 - 提案の判断待ち用のステータス（今は `status/review` を使う）。
 

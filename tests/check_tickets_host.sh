@@ -10,6 +10,8 @@
 #   5. a VM from the template, made and driven with the certificate of the runner (copy, start,
 #      exec, file push), its network (only the proxy and the relay of the gateway), and what
 #      the certificate cannot do (another project, a host directory)
+#   6. ssh tixctl from work-vm: through the dedicated sshd, sudo and systemd-run to tix_host.py
+#      as the runner user (with the bot token as a credential); plain arguments only
 # Run as a root-capable user on the machine that runs the environment. Prints OK / FAIL.
 #
 # Usage: tests/check_tickets_host.sh <vars file> <host runner vars file>
@@ -23,6 +25,9 @@ PROJECT=$(get_var claude_incus_sandbox_incus_project "$1")
 STATE_DIR=$(get_var claude_incus_sandbox_state_dir "$1")
 ACL=$(get_var claude_incus_sandbox_acl_name "$1")-run
 WORK_VM_IP=$(get_var claude_incus_sandbox_work_vm_ip "$1")
+WORK_CIDR=$(get_var claude_incus_sandbox_work_cidr "$1")
+WORK_GW=${WORK_CIDR%/*}
+SSHD_PORT=2022
 BRIDGE=$(get_var claude_tickets_host_bridge "$2")
 CIDR=$(get_var claude_tickets_host_cidr "$2")
 GW=${CIDR%/*}
@@ -137,12 +142,37 @@ tcp() { in_vm timeout 5 bash -c "</dev/tcp/$1/$2"; }
 check "the VM reaches the proxy ($GW:$PROXY_PORT)" tcp "$GW" "$PROXY_PORT"
 check_not "the VM does not reach SSH of the host ($GW:22)" tcp "$GW" 22
 check_not "the VM does not reach work-vm ($WORK_VM_IP:22)" tcp "$WORK_VM_IP" 22
+check_not "the VM does not reach the sshd of testctl / tixctl ($WORK_GW:$SSHD_PORT)" tcp "$WORK_GW" "$SSHD_PORT"
 check_not "the VM does not go out directly (1.1.1.1:443)" tcp 1.1.1.1 443
 check_not "the certificate cannot give the VM a directory of the host" \
   rinc config device add "tix:$VM" it-host disk source=/ path=/mnt/host
 check_not "the certificate cannot make a container" rinc init --empty "tix:it-check-ct"
 rinc delete --force "tix:it-check-ct" >/dev/null 2>&1
 if rinc delete --force "tix:$VM" >/dev/null 2>&1; then pass "delete the VM"; else fail "delete the VM"; fi
+
+section "6. ssh tixctl from work-vm"
+as_dev() { $SUDO incus --project "$PROJECT" exec work-vm -- su - dev -c "$1"; }
+out=$(as_dev "ssh tixctl" 2>&1); rc=$?
+if [ "$rc" = 2 ] && [[ $out == *"usage: ssh tixctl"* ]]; then
+  pass "ssh tixctl alone prints the operations (exit 2 through systemd-run)"
+else
+  fail "ssh tixctl alone: exit $rc, $(echo "$out" | tail -2)"
+fi
+out=$(as_dev "ssh tixctl list demo" 2>&1); rc=$?
+# The runner user reads the config and the bot token, then fails on the Forgejo that does not exist
+if [ "$rc" != 0 ] && [[ $out == *"/user"* || $out == *"URLError"* || $out == *"urlopen"* ]] \
+    && [[ $out != *"Permission denied"* && $out != *"No such file"* ]]; then
+  pass "ssh tixctl list reaches tix_host.py with its config and token (and the missing Forgejo)"
+else
+  fail "ssh tixctl list: exit $rc, $(echo "$out" | tail -2)"
+fi
+out=$(as_dev "ssh tixctl 'list demo;id'" 2>&1); rc=$?
+if [ "$rc" = 2 ] && [[ $out == *"plain arguments"* ]]; then pass "ssh tixctl refuses other characters"; else
+  fail "ssh tixctl with ';': exit $rc, $(echo "$out" | tail -2)"; fi
+check "CLAUDE.md of work-vm has the ssh tixctl section" \
+  as_dev "grep -q 'Tickets on Forgejo (ssh tixctl)' /etc/claude-code/CLAUDE.md"
+check "the managed settings of work-vm allow ssh tixctl" \
+  as_dev "grep -q 'Bash(ssh tixctl \\*)' /etc/claude-code/managed-settings.json"
 
 echo
 if [ "$fails" = 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed." >&2; exit 1; fi

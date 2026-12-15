@@ -147,6 +147,7 @@ def scenario(name, overrides, host_runner=False):
     out = {}
     for role, t in [("claude_incus_sandbox", "claude_settings.json.j2"), ("claude_incus_sandbox", "CLAUDE.md.j2"),
                     ("claude_incus_sandbox", "allowed_domains.j2"), ("claude_incus_sandbox", "tinyproxy.conf.j2"),
+                    ("claude_incus_sandbox", "sshd_config.j2"),
                     ("claude_tickets", "config.toml.j2"), ("claude_tickets", "claude-tix.service.j2")]:
         src = (ROOT / "roles" / role / "templates" / t).read_text()
         out[t[:-3]] = TEXT.from_string(src).render(resolve_all(ctx))
@@ -322,7 +323,7 @@ for name, bad in [
     check(scenario(f"refused: {name}", {**base, **bad}) is None, f"refused: {name}")
 
 # --- the runner on the host (role claude_tickets_host): one disposable VM per ticket
-def host_runner(text, creds):
+def host_runner(text, creds, sessions=True):
     """config.toml as tix_host.py reads it: a Runner, with Forgejo answered here."""
     tix_host = load_module("tix_host", "roles/claude_tickets_host/files/tix_host.py")
     answers = {"/user": {"login": "claude-bot"},
@@ -334,7 +335,7 @@ def host_runner(text, creds):
     cfg = tomllib.loads(text.replace('"/var/lib/claude-incus-sandbox/', f'"{d}/'))
     cfg["_dir"] = d
     os.environ["CREDENTIALS_DIRECTORY"] = str(d)
-    return tix_host.Runner(cfg)
+    return tix_host.Runner(cfg, sessions=sessions)
 
 
 hr = {"claude_tickets_forgejo_mode": "external", "claude_tickets_forgejo_url": "http://192.0.2.10:3000/",
@@ -387,6 +388,29 @@ check(he is not None and "LoadCredential=anthropic-token:" in he["host/runner.se
 r = host_runner(he["host/config.toml"], {"bot-token": "BOT", "anthropic-token": "ANT"})
 check(r.session_env.get("CLAUDE_CODE_OAUTH_TOKEN") == "ANT" and "ANTHROPIC_BASE_URL" not in r.session_env,
       "host runner config (env): the token from the credential, no relay")
+
+check(r.board_repo is None, "host runner config: no board by default")
+hb = scenario("host runner with a board", {**hr, "claude_tickets_board_repo": "plain"}, host_runner=True)
+check(host_runner(hb["host/config.toml"], {"bot-token": "BOT"}).board_repo == "plain", "host runner config: the board")
+r = host_runner(he["host/config.toml"], {"bot-token": "BOT"}, sessions=False)
+check("CLAUDE_CODE_OAUTH_TOKEN" not in r.session_env, "tixctl (env): ctl runs without the Anthropic token")
+
+# ssh tixctl: off by default, on with claude_tickets_tixctl and the host runner only
+check(all("tixctl" not in hs[k] for k in ("claude_settings.json", "CLAUDE.md"))
+      and "AllowUsers claude-testctl claude-hostdiag\n" in hs["sshd_config"], "tixctl: off by default")
+ht = scenario("host runner with ssh tixctl", {**hr, "claude_tickets_tixctl": True}, host_runner=True)
+st = json.loads(ht["claude_settings.json"])
+check("Bash(ssh tixctl *)" in st["permissions"]["allow"] and "Bash(ssh tixctl close *)" in st["permissions"]["ask"]
+      and "ssh tixctl *" in st["sandbox"]["excludedCommands"], "tixctl: allowed, close asks, out of the sandbox")
+check("AllowUsers claude-testctl claude-hostdiag claude-tixctl\n" in ht["sshd_config"], "tixctl: the sshd lets claude-tixctl in")
+md = ht["CLAUDE.md"]
+check("## Tickets on Forgejo (ssh tixctl)" in md and "`http://192.0.2.10:3000`" in md and "tix-op" not in md
+      and md.count("## Tickets on Forgejo") == 1, "tixctl: its CLAUDE.md section, not the work-vm runner's")
+ew = scenario("work-vm runner with claude_tickets_tixctl", {**hr, "claude_tickets_runner": "work-vm",
+                                                             "claude_tickets_tixctl": True})
+check(ew is not None and "tixctl" not in ew["claude_settings.json"]
+      and "AllowUsers claude-testctl claude-hostdiag\n" in ew["sshd_config"]
+      and "(ssh tixctl)" not in ew["CLAUDE.md"], "tixctl: nothing with the runner in work-vm")
 
 for name, bad in [
         ("without the mirror", {"claude_tickets_mirror_enabled": False}),

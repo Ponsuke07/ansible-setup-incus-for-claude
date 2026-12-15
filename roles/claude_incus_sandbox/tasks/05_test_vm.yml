@@ -139,6 +139,27 @@
   loop_control:
     label: "{{ item.user }}"
 
+# ssh tixctl (claude_tickets_tixctl, set up by the role claude_tickets_host)
+- name: Authorize the SSH key of work-vm for tixctl on the host
+  become: true
+  ansible.builtin.copy:
+    dest: "/etc/ssh/claude-sandbox/{{ claude_incus_sandbox_incus_project }}/authorized_keys/claude-tixctl"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      command="{{ _claude_incus_sandbox_tixctl_cmd }}",restrict {{ _claude_incus_sandbox_work_key.public_key }} {{ _claude_incus_sandbox_work_key.comment }}
+  vars:
+    _claude_incus_sandbox_tixctl_cmd: "sudo -n /usr/local/sbin/claude-tixctl {{ claude_incus_sandbox_incus_project }}"
+  when: claude_tickets_tixctl_enabled | bool
+
+- name: Remove the SSH key of work-vm for tixctl (claude_tickets_tixctl off)
+  become: true
+  ansible.builtin.file:
+    path: "/etc/ssh/claude-sandbox/{{ claude_incus_sandbox_incus_project }}/authorized_keys/claude-tixctl"
+    state: absent
+  when: not (claude_tickets_tixctl_enabled | bool)
+
 # Write the marker of the handler above before the snapshot task reads it
 - name: Run the notified handlers (work-vm snapshot marker)
   ansible.builtin.meta: flush_handlers

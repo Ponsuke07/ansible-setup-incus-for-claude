@@ -34,6 +34,7 @@ setup and the behaviour; the design is in "The runner on the host" of
 | Anthropic relay | `claude-tix-relay-<project>`: adds the host's token to the requests of the VMs |
 | Template VM | `tix-template`: Node.js, Claude Code, git and the extra packages; user `dev` (uid 1000) |
 | Runner | `claude-tix-host-<project>`, run as the user `tix-<project>`. State and results are in `<state dir>/tix`, and every parent directory must let other users through |
+| `ssh tixctl` (with `claude_tickets_tixctl: true`) | The user `claude-tixctl` of the dedicated sshd, whose key forces `/usr/local/sbin/claude-tixctl <project>`; it runs `tix_host.py ctl` as the runner user. See [The interactive session: `ssh tixctl`](#the-interactive-session-ssh-tixctl) |
 
 The runner reads the projects from the bare copies of the mirror, so
 `claude_tickets_mirror_enabled` is required. It writes the results to
@@ -263,6 +264,39 @@ sudo systemd-run --pipe --wait -p User=tix-<project> \
 The token stays readable by root only: `systemd-run` hands it over as the runner's unit does.
 Use the names of your setup (`claude_tickets_host_user`, `claude_tickets_host_config_dir`).
 
+## The interactive session: `ssh tixctl`
+
+With `claude_tickets_tixctl: true`, the Claude Code session in work-vm handles tickets through the
+host. work-vm has no token and no way to Forgejo: `ssh tixctl` runs `tix_host.py ctl` on the host as
+the runner user, with the token of the bot as a systemd credential, so Forgejo shows the bot as the
+writer. The managed settings allow `ssh tixctl` and ask the user before `ssh tixctl close`.
+
+| Operation | What it does |
+| --- | --- |
+| `create <repo> [--label L ...] < text` | A draft (no status). The first line of the text is the title, the rest the body. `L`: `kind/spec`, `kind/proposal`, `interactive`, `heavy`, `model/<m>` |
+| `list <repo> [--status S]` | The open tickets: number, status (`draft` for none), labels, title |
+| `read <repo> <n>` | The body and the comments, each with its writer (human, bot or other) |
+| `take <repo> <n>` | Adds `interactive`, removes the status and comments. Refused for `ready` and `running` |
+| `fetch <repo> <n> > file` | The branch `t/<n>` of the results repository, as a git bundle |
+| `comment <repo> <n> < text` | A comment |
+| `close <repo> <n> [< text]` | Comments (the text, or a line of its own) and closes. Refused for `running` |
+
+- No operation sets `status/ready`: only the humans of `claude_tickets_host_humans` start a ticket. The text the bot
+  writes this way ends with a mark.
+- The arguments are plain words (letters, digits, `. _ / = -`); the text goes on stdin (at most 64
+  KiB, the title at most 200 characters).
+- Commits made in work-vm do not go back to the runner: a ticket taken over ends with `close`. To
+  give it back to the runner, a human removes `interactive` and sets `status/ready`; its session goes
+  on from `t/<n>`, without the commits made in work-vm.
+
+## The board
+
+With `claude_tickets_board_repo`, the runner keeps one issue in that repository whose body lists the
+open tickets of all projects: by status, the tickets with `interactive` apart, the drafts last. It
+rewrites the body after a pass that changed it. It goes on with the open board issue that the bot
+wrote before (also the one of the runner in work-vm), and makes a new one when that is closed or
+deleted.
+
 ## VM size and storage pool
 
 The ticket VMs come in two sizes. A ticket with the label `heavy` (set by a human) gets the heavy
@@ -341,8 +375,8 @@ runner. The UFW rules are checked only where UFW is active, which it is not in t
 
 These wait for a decision or for use, and are not in the runner:
 
-- Interactive sessions (the label `interactive` only keeps the runner away), and a command-line
-  client for the tickets.
+- Handing a ticket back from the interactive session to the runner with the commits made in work-vm
+  (`ssh tixctl` has no way into the results repository).
 - Tickets over several repositories (`kind: repo`), Forgejo Actions instead of polling, limits
   and logs in the relay.
 - A status of its own for a decision on a proposal (it uses `status/review`).

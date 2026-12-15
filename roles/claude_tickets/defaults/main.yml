@@ -19,6 +19,10 @@ claude_tickets_forgejo_mode: none
 #       mirror (claude_tickets_mirror_enabled) and the results go to a repository on the host.
 #       Projects of kind git only.
 claude_tickets_runner: work-vm
+# With claude_tickets_runner host: let the interactive session in work-vm handle tickets through
+# "ssh tixctl" (create drafts, list, read, take over, fetch t/<n>, comment, close), run by the
+# host as the bot. It never sets status/ready. docs/reference/tickets-host.md
+claude_tickets_tixctl: false
 
 # URL of the Forgejo server as work-vm reaches it, e.g. "http://forgejo.lan:3000" (external and
 # server; with server, also the URL of the people and of the API calls of the playbook).

@@ -2,6 +2,8 @@
 """Test of the host runner (roles/claude_tickets_host/files/tix_host.py) against fake_forgejo.py,
 fake_incus.py and fake_claude_host.py (no network, no Incus).
 Run: python3 tests/tix/test_host_runner.py   (work files in $TIX_TEST_TMP/host-*)"""
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -362,6 +364,66 @@ check(status(m1) == [] and st.issues[("demo", m2)]["state"] == "closed" and stat
 run_once(r)
 check(not log_entries(m1) and not log_entries(m3), "moved tickets are not started")
 
+# 6d2. ssh tixctl: the interactive session's operations, written by the bot
+def ctl(*argv, inp=b""):
+    out, err = io.BytesIO(), io.StringIO()
+    with contextlib.redirect_stderr(err):
+        rc = r.ctl(list(argv), io.BytesIO(inp), out)
+    return rc, out.getvalue(), err.getvalue()
+
+
+rc, out, _ = ctl("create", "demo", "--label", "kind/spec", "--label", "model/opus",
+                 inp="A draft from the session\n\nGoal: something\n".encode())
+c1 = int(out.split()[0].decode().split("#")[1])
+check(rc == 0 and status(c1) == [] and labels(c1) == {"kind/spec", "model/opus"}
+      and st.issues[("demo", c1)]["title"] == "A draft from the session"
+      and st.issues[("demo", c1)]["user"]["login"] == "claude-bot"
+      and st.issues[("demo", c1)]["body"].startswith("Goal: something") and "ssh tixctl" in st.issues[("demo", c1)]["body"],
+      "tixctl create: a draft by the bot, title from the first line, labels, the mark")
+check(ctl("create", "demo", "--label", "status/ready", inp=b"x\n")[0] == 1
+      and ctl("create", "other", inp=b"x\n")[0] == 2 and ctl("create", "demo", inp=b"\n\nbody")[0] == 1
+      and ctl("create", "demo", inp=b"x" * (tix_host.NOTE_LIMIT + 1))[0] == 1 and ctl("create", "demo", "5")[0] == 2,
+      "tixctl create refuses status labels, other repositories, no title, too long a text, extra arguments")
+rc, out, _ = ctl("list", "demo", "--status", "draft")
+check(rc == 0 and f"#{c1}\tdraft\tkind/spec,model/opus\tA draft from the session" in out.decode()
+      and "\tfailed\t" not in out.decode(), "tixctl list --status draft")
+api("POST", f"/repos/{ORG}/demo/issues/{c1}/comments", {"body": "please also do y"})
+rc, out, _ = ctl("read", "demo", str(c1))
+check(rc == 0 and "by bot: claude-bot" in out.decode() and "## comment by human: alice" in out.decode()
+      and "please also do y" in out.decode(), "tixctl read: the body and the comments, with who wrote them")
+set_ready(c1)
+rc, _, err = ctl("take", "demo", str(c1))
+check(rc == 1 and "ready" in err and status(c1) == ["status/ready"], "tixctl take refuses a ready ticket")
+c2 = new_issue("blocked one", "plain-test", ["status/blocked"])
+check(ctl("take", "demo", str(c2))[0] == 0 and status(c2) == [] and "interactive" in labels(c2)
+      and any(c.startswith("Taken over by an interactive session (was blocked)") for c in comments(c2)),
+      "tixctl take: interactive, no status, a comment")
+set_ready(c2)
+run_once(r)
+check(not log_entries(c2), "a taken ticket is not started, even when ready")
+rc, out, _ = ctl("fetch", "demo", str(n2))
+bundle = work / "t2.bundle"
+bundle.write_bytes(out)
+check(rc == 0 and f"refs/heads/t/{n2}" in sh("git", "bundle", "list-heads", str(bundle))
+      and len(sh("git", "bundle", "list-heads", str(bundle)).splitlines()) == 1,
+      "tixctl fetch: a bundle of t/<n> only")
+check(ctl("fetch", "demo", str(c2))[0] == 1, "tixctl fetch: no branch, refused")
+check(ctl("comment", "demo", str(c2))[0] == 1 and ctl("comment", "demo", str(c2), inp=b"done half")[0] == 0
+      and comments(c2)[-1].startswith("done half") and "ssh tixctl" in comments(c2)[-1],
+      "tixctl comment: needs a text, posts it with the mark")
+c3 = new_issue("running one", "x", ["status/running"])
+check(ctl("close", "demo", str(c3))[0] == 1 and st.issues[("demo", c3)]["state"] == "open",
+      "tixctl close refuses a running ticket")
+check(ctl("close", "demo", str(c2), inp=b"finished in the session")[0] == 0
+      and st.issues[("demo", c2)]["state"] == "closed" and comments(c2)[-1].startswith("finished in the session")
+      and ctl("close", "demo", str(c2))[0] == 1, "tixctl close: comment, close; not twice")
+check(ctl("read", "demo", "999")[0] == 1 and ctl("list")[0] == 2 and ctl("rm", "demo", "1")[0] == 2,
+      "tixctl: a missing ticket, missing or unknown arguments")
+api("PUT", f"/repos/{ORG}/demo/issues/{c3}/labels", {"labels": []})
+api("PATCH", f"/repos/{ORG}/demo/issues/{c3}", {"state": "closed"})
+api("PUT", f"/repos/{ORG}/demo/issues/{c1}/labels", {"labels": []})
+api("PATCH", f"/repos/{ORG}/demo/issues/{c1}", {"state": "closed"})
+
 # 6e. Entry check: the required fields of the template, at every start
 got = tix_host.parse_fields("目的: a <!-- hint -->\n\n完了条件: b\n\n触ってよい範囲 / 触らないもの: docs/ だけ\n"
                             "\n依存: なし\n", r.fields)
@@ -615,6 +677,37 @@ check(status(nx) == ["status/failed"]
       f"an unexpected error fails the ticket with the reason ({status(nx)})")
 check(vms() == ["tix-template"] and not r2.running, f"the VM of the failed session is deleted ({vms()})")
 r2.review_on = True
+
+# The board: one issue lists the open tickets by status; the one the runner in work-vm wrote goes on
+old_board = api("POST", f"/repos/{ORG}/demo/issues", {"title": tix_host.Runner.BOARD_TITLE, "body": "old"},
+                token="bot-token")["number"]
+bw = new_issue("waiting", "x", ["status/blocked", "heavy"])
+bi = new_issue("taken", "x", ["status/review", "interactive"])
+bd = new_issue("a draft", "x")
+r2.board_repo = "demo"
+r2.tick()
+b = st.issues[("demo", old_board)]["body"]
+check(json.loads((work / "state" / "board.json").read_text())["number"] == old_board
+      and sum(1 for i in st.issues.values() if i["title"] == tix_host.Runner.BOARD_TITLE) == 1,
+      "board: the open board of the bot goes on (no new one)")
+check(f"[demo#{bw}]" in b and "`heavy`" in b and b.index("status/blocked") < b.index(f"[demo#{bw}]")
+      and b.index("## 🛠️ interactive") < b.index(f"[demo#{bi}]") and "`status/review`" in b
+      and b.index("## ▫️ no status") < b.index(f"[demo#{bd}]") and f"[demo#{old_board}]" not in b,
+      "board: by status, interactive apart, drafts last, not itself")
+r.board_repo = "demo"
+check(f"#{old_board}\t" not in ctl("list", "demo")[1].decode() and f"#{bd}\t" in ctl("list", "demo")[1].decode(),
+      "tixctl list leaves the board out")
+r.board_repo = None
+api("PUT", f"/repos/{ORG}/demo/issues/{bw}/labels", {"labels": [lid("status/failed")]})
+r2.tick()
+b2 = st.issues[("demo", old_board)]["body"]
+check(b2.index("status/failed") < b2.index(f"[demo#{bw}]") and b2 != b, "board: follows a label change")
+api("PATCH", f"/repos/{ORG}/demo/issues/{old_board}", {"state": "closed"})
+r2.board_body = None
+r2.tick()
+nb = json.loads((work / "state" / "board.json").read_text())["number"]
+check(nb != old_board and st.issues[("demo", nb)]["state"] == "open", "board: a closed board is made anew")
+r2.board_repo = None
 
 print()
 if fails:

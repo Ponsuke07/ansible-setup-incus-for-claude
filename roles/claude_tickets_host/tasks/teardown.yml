@@ -23,6 +23,7 @@
     - "/etc/systemd/system/{{ claude_tickets_host_unit }}.service"
     - "/etc/systemd/system/{{ claude_tickets_host_relay_unit }}.service"
     - "{{ claude_tickets_host_config_dir }}/config.toml"
+    - "/etc/claude-incus-sandbox/{{ claude_incus_sandbox_incus_project }}.tixctl"
     - "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}-tix.conf"
     - "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}-tix.filter"
 

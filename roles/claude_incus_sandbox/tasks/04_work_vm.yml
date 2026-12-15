@@ -757,8 +757,9 @@
           # Managed by Ansible
           # ssh testctl <operation>   fixed operations on test-vm (host)
           # ssh hostdiag <name>       read-only diagnostics of the host
+          # ssh tixctl <operation>    tickets on Forgejo through the host (claude_tickets_tixctl)
           # ssh test-vm               test-vm (no network except this SSH from work-vm)
-          Host testctl hostdiag
+          Host testctl hostdiag tixctl
             HostName {{ _claude_incus_sandbox_work_gw }}
             Port {{ claude_incus_sandbox_sshd_port }}
             HostKeyAlias claude-sandbox-host
@@ -767,12 +768,14 @@
             User claude-testctl
           Host hostdiag
             User claude-hostdiag
+          Host tixctl
+            User claude-tixctl
           Host test-vm
             HostName {{ claude_incus_sandbox_test_vm_ip }}
             HostKeyAlias {{ claude_incus_sandbox_test_vm }}
             User dev
             ConnectTimeout 10
-          Host testctl hostdiag test-vm
+          Host testctl hostdiag tixctl test-vm
             IdentityFile ~/.ssh/id_ed25519_sandbox
             IdentitiesOnly yes
             UserKnownHostsFile ~/.ssh/known_hosts_sandbox

@@ -12,6 +12,9 @@
     "allow": [
       "Bash(ssh testctl *)",
       "Bash(ssh hostdiag *)",
+{% if claude_tickets_tixctl_enabled | bool %}
+      "Bash(ssh tixctl *)",
+{% endif %}
       "Bash(ssh test-vm)",
       "Bash(ssh test-vm *)",
 {% for h in claude_incus_sandbox_ssh_hosts %}
@@ -25,7 +28,9 @@
     ],
     "ask": [
       "Bash(sudo *)",
-      "Bash(ssh testctl extend *)"
+      "Bash(ssh testctl extend *)"{% if claude_tickets_tixctl_enabled | bool %},
+      "Bash(ssh tixctl close *)"{% endif %}
+
     ],
     "deny": [
       "Read(./.env)",
@@ -44,6 +49,9 @@
     "excludedCommands": [
       "ssh testctl *",
       "ssh hostdiag *",
+{% if claude_tickets_tixctl_enabled | bool %}
+      "ssh tixctl *",
+{% endif %}
       "ssh test-vm",
       "ssh test-vm *",
 {% for h in claude_incus_sandbox_ssh_hosts %}

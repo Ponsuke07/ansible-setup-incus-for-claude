@@ -10,6 +10,8 @@ claude_tickets_runner: "host"
 # The host runner takes projects of kind git only
 claude_tickets_projects:
   - {name: demo, path: /workspace/demo, base: main}
+# ssh tixctl from work-vm (it reaches the host; the Forgejo behind it does not exist)
+claude_tickets_tixctl: true
 # A person's account that does not exist (the runner only needs a name here)
 claude_tickets_host_humans: ["it-person"]
 
