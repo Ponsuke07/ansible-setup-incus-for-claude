@@ -39,7 +39,10 @@ in `claude-home`, the secrets of Forgejo in `forgejo`).
 
 ## Unreleased
 
-Upgrade: **in place**. Nothing changes unless you set `claude_tickets_runner: host`.
+Upgrade: **in place**. work-vm takes the time zone of the host (set
+`claude_incus_sandbox_work_timezone` to keep another one). With `claude_tickets_runner: host`, the
+playbook stops when a pattern of the ticket VMs' allowlist matches the host of the Forgejo: leave
+it out with `claude_tickets_host_allowed_domains_exclude` (see below).
 
 - Added: `claude_tickets_runner` (`work-vm`, the default, or `host`). With `host`, a runner on
   the host runs each ticket in its own disposable VM from a template, in a restricted Incus
@@ -47,7 +50,7 @@ Upgrade: **in place**. Nothing changes unless you set `claude_tickets_runner: ho
   Anthropic token (the Anthropic token is added by a relay on the host). The results are fetched
   on the host from a results repository. The VMs
   of a ticket with the label `heavy` get 8 CPUs, 16GiB and 150GiB, the others 2 CPUs, 4GiB and
-  50GiB; up to 3 tickets at a time, 1 of them heavy. Not yet tested on a real host. See
+  50GiB; up to 3 tickets at a time, 1 of them heavy. Tried on a real host with small tickets only. See
   [docs/reference/tickets-host.md](docs/reference/tickets-host.md).
 - Added: the role `claude_tickets_host` and its variables `claude_tickets_host_*`.
 - Added: the integration test scenario `tickets_host` (`make integration IT_TICKETS_HOST=1`):
@@ -80,6 +83,36 @@ Upgrade: **in place**. Nothing changes unless you set `claude_tickets_runner: ho
   `_prepare_timeout` (120). The teardown deletes the volumes.
 - Docs (host runner): the two VM sizes and what the host needs for them (at most 12 CPUs and
   24GiB by default), the storage pool (TMPDIR on the VM's ext4, OpenZFS 2.2.2 or later), an order to try it on a real host, and what is not done yet.
+- Added (host runner): `ssh tixctl` for the interactive session in work-vm
+  (`claude_tickets_tixctl`, off by default): list and read tickets, create drafts, take a ticket
+  over (`interactive`), fetch its branch `t/<n>` as a bundle, comment and close, run on the host
+  as the bot. It never sets `status/ready`. It adds the user `claude-tixctl` to the dedicated sshd
+  and `Host tixctl` to work-vm.
+- Added (host runner): the board (`claude_tickets_board_repo`), rewritten after each pass with the
+  statuses of the host runner.
+- Added (host runner): `tix-base: t/<n>` in the description starts a ticket from the branch of
+  another ticket that is not in the base branch yet. It waits until the other ticket is in review
+  or closed. The review, the summary and the check for new commits count from that branch; no pull
+  request is opened until the other ticket is in the base.
+- Added (host runner): an allowlist of the ticket VMs of their own:
+  `claude_tickets_host_allowed_domains` (default: work-vm's list),
+  `claude_tickets_host_allowed_domains_exclude` and `claude_tickets_host_connect_ports` (default:
+  work-vm's ports). The playbook stops when the list matches the host of the Forgejo.
+- Changed (host runner): the comments leave out what a human need not know, and put what the
+  runner reads in code blocks. What a human must do is also written in Japanese. The entry check
+  asks to edit the description (comments are not read). The field "触ってよい範囲 / 触らないもの" of
+  a Japanese issue template is read as the scope.
+- Added: `claude_incus_sandbox_ssh_hosts`, SSH destinations that work-vm may use without a
+  confirmation (through tinyproxy; the host and port must be allowed). Guards in work-vm refuse
+  options after the host for `ssh` and `scp` run outside the sandbox.
+- Added: `claude_incus_sandbox_work_timezone`, the time zone of work-vm (default: the host's).
+- Fixed: with `claude_tickets_forgejo_mode: host`, the address of the Forgejo container is in
+  `NO_PROXY` of work-vm, so the runner in work-vm reaches it.
+- Fixed (runner in work-vm): it stops within a few seconds of SIGTERM. Added the label
+  `model/haiku`; labels added after the first release are optional.
+- Changed: CLAUDE.md tells Claude to run `ssh testctl status` when test-vm cannot be reached.
+- Docs: generic names instead of this environment's, easier wording, a diagram of the tiers, and
+  folders by kind (`docs/tutorial`, `docs/reference`, `docs/design`).
 
 ## v0.2.0 (2026-12-12)
 

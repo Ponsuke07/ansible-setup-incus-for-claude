@@ -301,8 +301,8 @@ claude_tickets_board_repo: ""      # empty: no board
 
 Added after the six steps of "Splitting the work", as a second runner. The runner on work-vm above
 stays the default. How to set it up, a ticket's life and what has been verified are in
-[tickets-host.md](../reference/tickets-host.md); this section keeps the design. None of it has run on a real
-host yet.
+[tickets-host.md](../reference/tickets-host.md); this section keeps the design. It has run on a real host with
+small tickets only.
 
 - **Credentials.** The runner runs on the host as its own user (`tix-<project>`). It alone holds
   the bot token and an Incus client certificate restricted to the project `<project>-tix`. The

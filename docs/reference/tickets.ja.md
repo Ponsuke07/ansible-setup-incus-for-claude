@@ -14,7 +14,7 @@ work-vm のランナー (tix) が issue を見て、`status/ready` にしたチ�
 
 このページで説明するのは、work-vm で動く既定のランナーです (`claude_tickets_runner: work-vm`)。
 `claude_tickets_runner: host` にすると、ランナーがホストで動き、チケットごとに使い捨ての VM を作ります。
-こちらはまだ実機で試していません。説明は [tickets-host.ja.md](tickets-host.ja.md) にあります。
+実機では、小さなチケットで試しただけです。説明は [tickets-host.ja.md](tickets-host.ja.md) にあります。
 
 チケットの Forgejo は playbook が作ります。`claude_tickets_forgejo_mode: host` では環境の Incus コンテナに作ります
 (「コンテナの Forgejo」)。これがいちばん簡単です。`server` では手元のサーバに SSH でインストールします (「サーバの Forgejo」)。

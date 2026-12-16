@@ -19,7 +19,7 @@ script per repository, kept on the host. The runner in work-vm, described in
 setup and the behaviour; the design is in "The runner on the host" of
 [tickets-design.md](../design/tickets-design.md#the-runner-on-the-host-claude_tickets_runner-host).
 
-**None of this has run on a real host yet.** See [Verified and not yet verified](#verified-and-not-yet-verified).
+**Tried on a real host with small tickets only.** See [Verified and not yet verified](#verified-and-not-yet-verified).
 
 ## What the playbook installs
 
@@ -390,13 +390,27 @@ in its build VM, `tests/check_tickets_host.sh`): the restricted project and cert
 bridge and its ACL, the template VM, and a VM made from it and driven with the certificate of the
 runner. The UFW rules are checked only where UFW is active, which it is not in the build VM.
 
+**Run on a real host** (Forgejo `external`, December 2026), with one small
+implementation ticket of a repository without a preparation script and without a Checks field,
+`model/haiku`, the review on and pull requests off:
+
+- The restricted project and certificate, the bridge and its ACL, building the template VM, and
+  `incus exec` and `file push` into a VM copied from it. The VM was ready 25 seconds after the
+  start.
+- The relay with a real subscription token: the session and the review ran, the commits came
+  back on `t/<n>`, the review said ok, and the ticket went to `status/review`.
+- The entry check: a description without the required fields was stopped, and it started after
+  the description was edited.
+- The board, and `ssh tixctl` from work-vm (`list`, `read`, `create`, `close`).
+- `tix-base`: a ticket started on the branch of a ticket in review, and a ticket set ready with
+  its parent waited until the parent was in review. Both summaries and reviews showed the
+  ticket's own commit only.
+
 **Not yet run on a real host:**
 
-- The Incus parts: the restricted project and certificate, the bridge, the ACL and UFW rules,
-  building the template VM, `incus exec` and `file push` into the VMs, and giving a copy the heavy
-  size and growing its root file system.
-- The second tinyproxy, and the relay with a real subscription token.
-- The time from creating a VM to deleting it.
+- The UFW rules, and giving a copy the heavy size and growing its root file system.
+- A session that fetches through the second tinyproxy.
+- The Checks field, and a review that asks for changes.
 - Whether the bot may open a pull request by AGit, and how Forgejo answers the push.
 - How Forgejo shows the example issue forms.
 - Custom volumes in the restricted project: create, copy, attach read-only to a VM, and `chown`
@@ -406,9 +420,9 @@ runner. The UFW rules are checked only where UFW is active, which it is not in t
 **An order to try it on a real host**, one step at a time:
 
 1. One implementation ticket of a repository without a preparation script, with
-   `claude_tickets_host_review: false` and `claude_tickets_host_open_pr: false`. Check that the VM
-   comes up, the session runs, the commits come back on `t/<n>`, and the VM is gone.
-2. The same with a Checks field, and the review on (the default).
+   `claude_tickets_host_open_pr: false`. Check that the VM comes up, the session runs, the
+   commits come back on `t/<n>`, and the VM is gone. (Done, with the review on.)
+2. The same with a Checks field.
 3. `claude_tickets_host_open_pr: true`: does the bot open the pull request?
 4. A small preparation script (e.g. `pip download`), then a ticket that uses `/cache`.
 5. A `kind/spec` and a `kind/proposal` ticket, with the example issue forms.

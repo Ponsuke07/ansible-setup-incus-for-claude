@@ -16,7 +16,7 @@ It combines a VM boundary, a domain allowlist on the host, read-only agent confi
 | [docs/tutorial/tutorial.md](docs/tutorial/tutorial.md) ([日本語](docs/tutorial/tutorial.ja.md)) | After the setup: a walkthrough of the usual work (builds, build containers and VMs, test-vm, hostdiag) |
 | [docs/tutorial/tutorial-tickets.md](docs/tutorial/tutorial-tickets.md) ([日本語](docs/tutorial/tutorial-tickets.ja.md)) | Optional, off by default: a walkthrough of handing out work as tickets, with Forgejo in a container |
 | [docs/reference/tickets.md](docs/reference/tickets.md) ([日本語](docs/reference/tickets.ja.md)) | Optional: hand out work as Forgejo issues, worked on by a ticket runner in work-vm (role `claude_tickets`); setup and variables |
-| [docs/reference/tickets-host.md](docs/reference/tickets-host.md) ([日本語](docs/reference/tickets-host.ja.md)) | Optional, not yet tested on a real host: run each ticket in a disposable VM from a runner on the host (`claude_tickets_runner: host`, role `claude_tickets_host`): entry check, roles, machine checks, review, pull requests, dependencies prepared by a script on the host |
+| [docs/reference/tickets-host.md](docs/reference/tickets-host.md) ([日本語](docs/reference/tickets-host.ja.md)) | Optional, tried on a real host with small tickets only: run each ticket in a disposable VM from a runner on the host (`claude_tickets_runner: host`, role `claude_tickets_host`): entry check, roles, machine checks, review, pull requests, dependencies prepared by a script on the host |
 | [docs/design/three-tier-design.md](docs/design/three-tier-design.md) ([日本語](docs/design/three-tier-design.ja.md)) | To understand why the sandbox is built this way, and how it compares with other tools |
 | [docs/design/tickets-design.md](docs/design/tickets-design.md) ([日本語](docs/design/tickets-design.ja.md)) | To understand why the tickets are built this way: what turning them on changes, the runner on work-vm and the runner on the host |
 | [CHANGELOG.md](CHANGELOG.md) | Before an upgrade: what changed in each version and how to upgrade; how to release |
@@ -221,7 +221,7 @@ A ticket runner in work-vm (`tix`, a user service of `dev`) starts a Claude Code
 ticket you set to `status/ready`. The session works on the branch `t/<n>` in a worktree next to
 the project (`/workspace/<project>-t<n>`), reports on the ticket, and sets its status. You review
 and merge on the host, as with the interactive session. With `claude_tickets_runner: host`, a
-runner on the host runs each ticket in a disposable VM instead (not yet tested on a real host; see
+runner on the host runs each ticket in a disposable VM instead (tried on a real host with small tickets only; see
 [docs/reference/tickets-host.md](docs/reference/tickets-host.md)).
 
 - Setup and all variables: [docs/reference/tickets.md](docs/reference/tickets.md) ([日本語](docs/reference/tickets.ja.md))
@@ -467,7 +467,7 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_manage_host_firewall` | `true` | Add firewall rules for coexistence with UFW / Docker |
 | `claude_incus_sandbox_incus_project` | `claude-sandbox` | Incus project (lowercase letters, digits, `-`) |
 | `claude_tickets_forgejo_mode` | `none` | Tickets: `host` (Forgejo in a container), `server` (Forgejo on a server over SSH), or as an option `external` (an existing Forgejo); see [docs/reference/tickets.md](docs/reference/tickets.md). The settings are in the defaults of `claude_tickets` and `claude_tickets_forgejo`, the network ones (`_bridge`, `_cidr`, `_ip`, `_port`) in those of `claude_incus_sandbox` |
-| `claude_tickets_runner` | `work-vm` | Where the ticket runner runs: `work-vm`, or `host` (one disposable VM per ticket, not yet tested on a real host); see [docs/reference/tickets-host.md](docs/reference/tickets-host.md) |
+| `claude_tickets_runner` | `work-vm` | Where the ticket runner runs: `work-vm`, or `host` (one disposable VM per ticket, tried on a real host with small tickets only); see [docs/reference/tickets-host.md](docs/reference/tickets-host.md) |
 
 ### Behind a corporate proxy
 
