@@ -9,7 +9,7 @@ Filter "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ _claude_tickets_host_pr
 FilterURLs Off
 FilterExtended On
 FilterDefaultDeny Yes
-{% for port in claude_incus_sandbox_connect_ports %}
+{% for port in claude_tickets_host_connect_ports %}
 ConnectPort {{ port }}
 {% endfor %}
 

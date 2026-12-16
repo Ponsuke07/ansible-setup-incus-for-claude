@@ -52,6 +52,23 @@
           ~ ':' ~ (claude_tickets_forgejo_listen_port | default(3000)))
          if claude_tickets_forgejo_mode == 'host' else claude_tickets_forgejo_url | regex_replace('/$', '') }}
     _claude_tickets_host_incus_conf: "{{ claude_tickets_host_state_dir }}/incus"
+    _claude_tickets_host_allowed_domains: >-
+      {{ claude_tickets_host_allowed_domains | reject('in', claude_tickets_host_allowed_domains_exclude) | list }}
+
+# host mode: the Forgejo container is not reached by name through a proxy
+- name: Check that the ticket VMs cannot reach the Forgejo through their proxy
+  vars:
+    _forgejo_host: "{{ claude_tickets_forgejo_url | urlsplit('hostname') }}"
+  ansible.builtin.assert:
+    that:
+      - _claude_tickets_host_allowed_domains | length == 0 or _forgejo_host is not
+        search('(?:' ~ (_claude_tickets_host_allowed_domains | join(')|(?:')) ~ ')')
+    fail_msg: >-
+      A pattern of the allowlist of the ticket VMs matches the host of the Forgejo ({{ _forgejo_host }}).
+      The VMs must not reach it: add the pattern to claude_tickets_host_allowed_domains_exclude, or set
+      claude_tickets_host_allowed_domains (by default the list of work-vm, claude_incus_sandbox_allowed_domains).
+    quiet: true
+  when: claude_tickets_forgejo_mode in ['server', 'external']
 
 # ---- Host user, directories, files ----
 - name: Create the user of the runner
@@ -252,8 +269,8 @@
     - claude_incus_sandbox_manage_host_firewall | bool
     - _claude_tickets_host_ufw.rc | default(1) == 0
 
-# Same allowlist as work-vm (without the Forgejo of the tickets), its own instance of the
-# template unit of the claude_incus_sandbox role
+# Own allowlist (by default work-vm's, never the Forgejo of the tickets), its own instance of
+# the template unit of the claude_incus_sandbox role
 - name: Deploy the allowlist of the ticket VMs
   become: true
   ansible.builtin.template:

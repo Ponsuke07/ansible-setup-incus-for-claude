@@ -1,4 +1,4 @@
-{# The allowlist of work-vm without the Forgejo of the tickets: the VMs never reach Forgejo #}
-{% for pattern in claude_incus_sandbox_allowed_domains %}
+{# claude_tickets_host_allowed_domains without the excluded patterns; never the Forgejo of the tickets #}
+{% for pattern in _claude_tickets_host_allowed_domains %}
 {{ pattern }}
 {% endfor %}

@@ -312,7 +312,7 @@ host yet.
   the machine that holds the bot token.
 - **One disposable VM per ticket**, copied from a template VM. The VMs are on a bridge of their
   own without NAT; its ACL lets them reach only the proxy and the relay on the gateway, not
-  Forgejo, work-vm or test-vm. The proxy has the allowlist of work-vm without Forgejo.
+  Forgejo, work-vm or test-vm. The proxy has its own allowlist, by default work-vm's; the playbook refuses one that matches the Forgejo host.
 - **Code in and out.** The runner takes the code from the bare copies of the mirror (so the
   mirror is required) and hands it in as a git bundle. From a bundle of the session's new commits
   it takes only `refs/heads/t/<n>` into a results repository on the host, from which you fetch

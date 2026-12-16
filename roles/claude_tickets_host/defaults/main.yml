@@ -10,10 +10,18 @@ claude_tickets_host_incus_project: "{{ claude_incus_sandbox_incus_project }}-tix
 claude_tickets_host_bridge: incusbr-sbx-run
 claude_tickets_host_cidr: "10.10.160.1/24"
 claude_tickets_host_acl_name: "{{ claude_incus_sandbox_acl_name }}-run"
-# The second tinyproxy (same allowlist as work-vm, own configuration) and the relay listen on
-# the gateway of the bridge
+# The second tinyproxy (own allowlist and configuration) and the relay listen on the gateway
+# of the bridge
 claude_tickets_host_proxy_port: 8888
 claude_tickets_host_relay_port: 8889
+# Allowlist of the ticket VMs (regexes, as claude_incus_sandbox_allowed_domains), by default
+# the list of work-vm. No pattern may match the host of the Forgejo: the VMs never reach it.
+claude_tickets_host_allowed_domains: "{{ claude_incus_sandbox_allowed_domains }}"
+# Patterns of that list (the same text) left out for the ticket VMs, e.g. a LAN host that
+# only work-vm needs
+claude_tickets_host_allowed_domains_exclude: []
+# CONNECT ports (HTTPS and SSH through the proxy) of the ticket VMs
+claude_tickets_host_connect_ports: "{{ claude_incus_sandbox_connect_ports }}"
 
 # Anthropic authentication of the sessions:
 #   relay: the relay on the host adds the token; the VMs hold none (default)

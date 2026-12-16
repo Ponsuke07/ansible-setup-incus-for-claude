@@ -30,7 +30,7 @@ setup and the behaviour; the design is in "The runner on the host" of
 | HTTPS address of Incus | `core.https_address` is set to `127.0.0.1:8443`, only when no address is set. The playbook then writes it to `<state dir>/tix-https-address`, and turning the host runner off unsets the address only while that file is there and the address is the same |
 | Bridge and ACL of the VMs | `incusbr-sbx-run` (`10.10.160.1/24`), no NAT. The VMs reach only the proxy and the relay on the gateway |
 | UFW rules (when the sandbox manages the host firewall) | Incoming on `incusbr-sbx-run`: the proxy and the relay on the gateway, DNS and DHCP |
-| Second tinyproxy | `claude-sandbox-tinyproxy@<project>-tix`: the same allowlist as work-vm and nothing else (Forgejo is not in it) |
+| Second tinyproxy | `claude-sandbox-tinyproxy@<project>-tix`: its own allowlist, by default work-vm's (Forgejo is never in it, see below) |
 | Anthropic relay | `claude-tix-relay-<project>`: adds the host's token to the requests of the VMs |
 | Template VM | `tix-template`: Node.js, Claude Code, git and the extra packages; user `dev` (uid 1000) |
 | Runner | `claude-tix-host-<project>`, run as the user `tix-<project>`. State and results are in `<state dir>/tix`, and every parent directory must let other users through |
@@ -192,6 +192,23 @@ A draft or proposal session cannot hand back code: the runner takes no commit fr
 
 The VMs reach only the allowlist of the proxy, so what a build needs is fetched before the session
 and handed in read-only.
+
+The allowlist of the VMs is the list of work-vm by default. Change it with these variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `claude_tickets_host_allowed_domains` | `claude_incus_sandbox_allowed_domains` | the whole list of the VMs (regexes) |
+| `claude_tickets_host_allowed_domains_exclude` | `[]` | patterns of that list (the same text) left out for the VMs |
+| `claude_tickets_host_connect_ports` | `claude_incus_sandbox_connect_ports` | CONNECT ports (HTTPS, SSH) of the VMs |
+
+The VMs must not reach the Forgejo. If a pattern of their list matches the host of
+`claude_tickets_forgejo_url`, the playbook stops. This happens when work-vm needs that machine for
+something else (e.g. SSH to it): leave the pattern out for the VMs, and its SSH port too:
+
+```yaml
+claude_tickets_host_allowed_domains_exclude: ['^192\.168\.1\.10$']
+claude_tickets_host_connect_ports: [443]
+```
 
 You decide what to fetch, per repository, with a script kept on the host that writes into
 `$TIX_CACHE` (`/cache`). The script is not in the repository, so nothing goes into an upstream

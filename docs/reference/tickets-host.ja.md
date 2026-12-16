@@ -24,7 +24,7 @@ VM には資格情報を置きません。Forgejo のトークンも GitHub の�
 | Incus の HTTPS のアドレス | 未設定のときだけ `core.https_address` を `127.0.0.1:8443` にし、`<state dir>/tix-https-address` に書き残す。ホストのランナーを止めるときは、このファイルがあってアドレスが同じときだけ外す |
 | VM のブリッジと ACL | `incusbr-sbx-run`（`10.10.160.1/24`）。NAT なし。VM から届くのはゲートウェイ上のプロキシと中継だけ |
 | UFW の規則（サンドボックスがホストのファイアウォールを管理するとき） | `incusbr-sbx-run` からの受信: ゲートウェイ上のプロキシと中継、DNS、DHCP |
-| 二つ目の tinyproxy | `claude-sandbox-tinyproxy@<project>-tix`。work-vm と同じ許可リストだけ（Forgejo は含めない） |
+| 二つ目の tinyproxy | `claude-sandbox-tinyproxy@<project>-tix`。専用の許可リスト。既定は work-vm と同じ（Forgejo は決して含めない。下を参照） |
 | Anthropic の中継 | `claude-tix-relay-<project>`。VM からの要求にホストのトークンを付ける |
 | テンプレート VM | `tix-template`。Node.js、Claude Code、git、追加パッケージ。ユーザー `dev`（uid 1000） |
 | ランナー | `claude-tix-host-<project>`。ユーザー `tix-<project>` で動く。状態と結果は `<state dir>/tix`。親のディレクトリはすべて、ほかのユーザーが通れる必要がある |
@@ -139,6 +139,21 @@ HTML コメント（テンプレートのヒント）と、フォームの空欄
 ### 依存の準備: ホストの準備スクリプト
 
 VM はプロキシの許可リストにしか出られないので、ビルドに要るものはセッションの前に取得し、読み込み専用で渡します。
+
+VM の許可リストは、既定では work-vm のリストと同じです。次の変数で変えられます。
+
+| 変数 | 既定 | 意味 |
+| --- | --- | --- |
+| `claude_tickets_host_allowed_domains` | `claude_incus_sandbox_allowed_domains` | VM のリスト全体（正規表現） |
+| `claude_tickets_host_allowed_domains_exclude` | `[]` | そのリストから VM でだけ外すパターン（同じ文字列で書く） |
+| `claude_tickets_host_connect_ports` | `claude_incus_sandbox_connect_ports` | VM の CONNECT ポート（HTTPS、SSH） |
+
+VM は Forgejo に届いてはいけません。VM のリストのパターンが `claude_tickets_forgejo_url` のホストに一致すると、playbook は止まります。work-vm がそのマシンを別の用途（SSH など）で使うときに起きます。そのパターンと SSH のポートを、VM のリストから外してください。
+
+```yaml
+claude_tickets_host_allowed_domains_exclude: ['^192\.168\.1\.10$']
+claude_tickets_host_connect_ports: [443]
+```
 
 何を取得するかは、リポジトリごとにホストに置くスクリプトで決めます。スクリプトは `$TIX_CACHE`（`/cache`）に書き込みます。スクリプトはリポジトリに入れないので、upstream のプロジェクト（oe-core、カーネルなど）に何も足さずに済み、セッションが準備の中身を変えることもできません。スクリプトのないリポジトリは、準備なし、`/cache` なしで始めます。
 

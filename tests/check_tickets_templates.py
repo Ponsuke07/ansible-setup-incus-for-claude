@@ -110,6 +110,9 @@ def run_checks(path, ctx, only=None):
         if only and task.get("name") not in only:
             continue
         local = {**ctx, **task.get("vars", {})}
+        when = task.get("when", [])
+        if not all(resolve("{{ " + w + " }}", local) for w in ([when] if isinstance(when, str) else when)):
+            continue
         if "ansible.builtin.assert" in task:
             for expr in task["ansible.builtin.assert"]["that"]:
                 if not resolve("{{ " + expr + " }}", local):
@@ -142,7 +145,8 @@ def scenario(name, overrides, host_runner=False):
         i = ipaddress.ip_interface(resolve(ctx["claude_tickets_host_cidr"], ctx))
         ctx["_claude_tickets_host_net"] = {"stdout": json.dumps({"gw": str(i.ip), "subnet": str(i.network)})}
         if not run_checks("roles/claude_tickets_host/tasks/main.yml", ctx,
-                          only=("Check the settings of the host runner", "Set the derived values of the host runner")):
+                          only=("Check the settings of the host runner", "Set the derived values of the host runner",
+                                "Check that the ticket VMs cannot reach the Forgejo through their proxy")):
             return None
     out = {}
     for role, t in [("claude_incus_sandbox", "claude_settings.json.j2"), ("claude_incus_sandbox", "CLAUDE.md.j2"),
@@ -348,9 +352,31 @@ hr = {"claude_tickets_forgejo_mode": "external", "claude_tickets_forgejo_url": "
 hs = scenario("host runner", hr, host_runner=True)
 check(hs is not None, "host runner: the checks of both roles pass")
 gw, sub = "10.10.160.1", "10.10.160.0/24"
+off_domains = off["allowed_domains"].splitlines()
 check(hs["host/allowed_domains-run"].splitlines() == off["allowed_domains"].splitlines()
       and "192" not in hs["host/allowed_domains-run"],
       "host runner: the ticket VMs' allowlist is work-vm's without the Forgejo host")
+# the Forgejo host is in work-vm's list (e.g. for SSH to that machine): refused, until excluded
+lan = [r"^192\.0\.2\.10$"]
+check(scenario("host runner, Forgejo host in work-vm's list",
+               {**hr, "claude_incus_sandbox_allowed_domains": off_domains + lan}, host_runner=True) is None,
+      "host runner: a pattern of the ticket VMs' list that matches the Forgejo host is refused")
+hx = scenario("host runner, Forgejo host excluded", {
+    **hr, "claude_incus_sandbox_allowed_domains": off_domains + lan,
+    "claude_incus_sandbox_connect_ports": [443, 4022],
+    "claude_tickets_host_allowed_domains_exclude": lan, "claude_tickets_host_connect_ports": [443]}, host_runner=True)
+check(hx is not None and hx["allowed_domains"].splitlines()[-1] == lan[0]
+      and hx["host/allowed_domains-run"].splitlines() == off_domains,
+      "host runner: the excluded pattern stays in work-vm's list only")
+check(hx is not None and "ConnectPort 4022" in hx["tinyproxy.conf"]
+      and [x for x in hx["host/tinyproxy-run.conf"].splitlines() if x.startswith("ConnectPort")] == ["ConnectPort 443"],
+      "host runner: the ticket VMs have their own CONNECT ports")
+hy = scenario("host runner, own list", {**hr, "claude_tickets_host_allowed_domains": [r"^pypi\.org$"]},
+              host_runner=True)
+check(hy is not None and hy["host/allowed_domains-run"].splitlines() == [r"^pypi\.org$"]
+      and hy["allowed_domains"].splitlines() == off["allowed_domains"].splitlines(),
+      "host runner: claude_tickets_host_allowed_domains replaces the ticket VMs' list only")
+
 tp = hs["host/tinyproxy-run.conf"].splitlines()
 check(f"Listen {gw}" in tp and f"Allow {sub}" in tp and "Port 8888" in tp and "FilterDefaultDeny Yes" in tp
       and [x for x in tp if x.startswith("ConnectPort")] == ["ConnectPort 443"],
