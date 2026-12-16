@@ -37,7 +37,7 @@ in `claude-home`, the secrets of Forgejo in `forgejo`).
    test a fresh install.
 4. Tag the commit that passed both, on the host: `git tag -a v0.x.y -m "..."`, and push it.
 
-## Unreleased
+## v0.3.0 (2026-12-16)
 
 Upgrade: **in place**. work-vm takes the time zone of the host (set
 `claude_incus_sandbox_work_timezone` to keep another one). With `claude_tickets_runner: host`, the
