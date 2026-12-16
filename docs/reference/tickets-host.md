@@ -151,6 +151,31 @@ ticket are deleted from the results repository after `claude_tickets_host_retent
 - After a restart of the runner, the tickets that were running are marked `failed` and their VMs
   are deleted.
 
+### Starting from another ticket's branch: `tix-base`
+
+To build on the work of ticket #5 before it is in the base branch, write this line in the
+description of the new ticket:
+
+```text
+tix-base: t/5
+```
+
+- The runner makes `t/<n>` from the tip of `t/5` in the results repository, when it makes the
+  branch: at the first start, or at a new start after `failed`. A ticket that continues its branch
+  keeps the start it had.
+- The ticket's own commits count from that tip. The review, the summary and the check for new
+  commits leave out the commits of #5.
+- The ticket waits, still `status/ready`, until #5 is in `status/review` or closed. So you may set
+  both ready at once. The runner says once in a comment that it waits.
+- The line must name a `t/<number>` of another ticket of the same repository, and the runner must
+  have that branch once #5 is done. Otherwise the ticket is not started and goes to `blocked`, with
+  the reason.
+- The report asks you to take #5 in first. If #5 changes later, the new ticket does not follow:
+  merge or rebase it yourself.
+- With `claude_tickets_host_open_pr`, no pull request is opened while #5 is not in the base branch
+  (it would show the changes of #5 too).
+- Drafts and proposals (`kind/spec`, `kind/proposal`) ignore the line: they read the base branch.
+
 ### Issue template and roles
 
 The runner reads the fields of a ticket in either of these forms:

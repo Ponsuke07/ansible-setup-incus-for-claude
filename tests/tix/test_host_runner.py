@@ -329,6 +329,66 @@ check(vms() == ["tix-template"], f"the review VMs are deleted ({vms()})")
 check(r.pr_number("remote: Create a new pull request for 't-3':\nremote:   http://f/lab/demo/pulls/12\n") == 12,
       "the number of the pull request is read from the push")
 
+# 6j. tix-base: a ticket starts from the branch of another ticket that is not in main yet
+tb = new_issue("child", f"plain-test\ntix-base: t/{n2}")
+set_ready(tb)
+run_once(r)
+p_tip = sh("git", "--git-dir", str(res), "rev-parse", f"refs/heads/t/{n2}")
+cs = comments(tb)
+check(status(tb) == ["status/review"] and sh("git", "--git-dir", str(res), "log", "--format=%s", f"refs/heads/t/{tb}")
+      == f"file{tb}\nfile{n2}\ninit", "tix-base: t/<n> starts on the other ticket's branch")
+check(any(f"branch: t/{tb} from t/{n2} at {p_tip[:12]} (tix-base)" in c for c in cs), "tix-base: the start comment says so")
+check(f"builds on t/{n2} ({p_tip[:12]}), the work of ticket #{n2}" in log_entries(tb)[0]["prompt"],
+      "tix-base: the session is told what it builds on")
+rp = log_entries(tb, "review")[0]["prompt"]
+check(f"b/file{tb}" in rp and f"b/file{n2}" not in rp and f"## Diff (t/{n2}...t/{tb})" in rp,
+      "tix-base: the review sees the ticket's own diff only")
+summ = next(c for c in cs if c.startswith("Runner: the session ended"))
+check(f"file{tb}" in summ and f"file{n2}" not in summ and f"on `t/{n2}` at {p_tip[:12]} (tix-base)" in summ,
+      "tix-base: the summary lists the ticket's own commits only")
+done_ = next(c for c in cs if c.startswith("Runner: done"))
+check(f"Built on `t/{n2}` (#{n2})" in done_ and f"先に #{n2} を取り込んでください" in done_
+      and f"No pull request: #{n2} is not in `main` yet" in done_
+      and subprocess.run(["git", "--git-dir", str(fgit), "rev-parse", "-q", "--verify", f"refs/for/main/t-{tb}"],
+                     capture_output=True).returncode != 0,
+      "tix-base: take the other ticket in first; no pull request while it is not in main")
+bad = new_issue("bad base", "plain-test\ntix-base: main")
+missing = new_issue("missing base", "plain-test\ntix-base: t/999")
+set_ready(bad)
+set_ready(missing)
+run_once(r)
+check(status(bad) == ["status/blocked"] and not log_entries(bad)
+      and any("`tix-base: main` must name the branch of another ticket" in c and "別のチケットのブランチ" in c
+              for c in comments(bad)), "tix-base: not a ticket's branch: not started")
+check(status(missing) == ["status/blocked"] and not log_entries(missing)
+      and any("names no ticket of this repository (#999)" in c for c in comments(missing)),
+      "tix-base: no such ticket: not started")
+# both set ready at once: the child waits (ready) until the parent is in review, then starts on its work
+pa = new_issue("parent", "plain-test")
+ch = new_issue("child of a running ticket", f"plain-test\ntix-base: t/{pa}")
+set_ready(ch)
+set_ready(pa)
+run_once(r)
+check(status(pa) == ["status/review"] and status(ch) == ["status/ready"] and not log_entries(ch)
+      and sum(c.startswith(f"Runner: waiting: this ticket starts from the branch of #{pa}") and "まだ終わっていません" in c
+              for c in comments(ch)) == 1, "tix-base: the child waits, ready, while the parent runs")
+run_once(r)
+check(status(ch) == ["status/review"] and sh("git", "--git-dir", str(res), "log", "--format=%s", f"refs/heads/t/{ch}")
+      == f"file{ch}\nfile{pa}\ninit", "tix-base: the child starts on the parent's work once it is in review")
+dr = new_issue("draft parent", "plain-test")
+ch2 = new_issue("child of a draft", f"plain-test\ntix-base: t/{dr}")
+set_ready(ch2)
+run_once(r)
+run_once(r)
+check(status(ch2) == ["status/ready"] and not log_entries(ch2)
+      and sum(c.startswith("Runner: waiting") and "(draft)" in c for c in comments(ch2)) == 1,
+      "tix-base: the child of a draft waits, with one comment")
+api("PATCH", f"/repos/{ORG}/demo/issues/{dr}", {"state": "closed"})
+run_once(r)
+check(status(ch2) == ["status/blocked"] and any("names a branch that the runner does not have" in c
+                                                for c in comments(ch2)),
+      "tix-base: the parent closed without a branch: blocked")
+
 # 6c. A human takes t/1 into main on the host; the mirror sends it: the runner closes #1
 st1 = r.load_state("demo", n1)
 st1["pr"] = 99
