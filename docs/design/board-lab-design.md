@@ -1,39 +1,40 @@
 # Design memo: the embedded board lab (board-lab)
 
-The Japanese version is `board-lab-design.ja.md`. This is the design memo of ticket
-ansible-setup-incus-for-claude#1. The user decided on it on 2026-12-21 (see "Decisions" at the end).
+The Japanese version is `board-lab-design.ja.md`. The setup is in
+[../reference/board-lab.md](../reference/board-lab.md).
 
-It covers the part of the board lab (test-vm and a Raspberry Pi that debug an embedded board) that
-this playbook provides. The Pi itself (PiKVM, serial, capture) belongs to the separate project
-board-lab.
+It covers the part of a board lab (test-vm and a Raspberry Pi that debug an embedded board) that
+this playbook provides. The Pi itself (e.g. a KVM over IP such as PiKVM, serial, capture) is set up
+outside the playbook.
 
 ## Layout
 
 ```
 host
 ├── sshd-claude
-│     testctl  forced command claude-testctl   test-vm operations and board power (new)
-│                └── power script (provided by the user; credentials only on the host) ──> power switch on the home LAN
+│     testctl  forced command claude-testctl   test-vm operations and board power
+│                └── power script (the user's; credentials only on the host) ──> power switch that the host reaches (A)
 ├── work bridge
 │     └── work-vm ── ssh pi-board-lab (ProxyJump test-vm) ──┐
 ├── test bridge (no egress)                                  │
 │     └── test-vm ───────────────────────────────────────────┘
 │           └── USB-Ethernet adapter (passed with attach-usb)
 │                 └── board-lab network (dedicated; connected to nothing else)
-│                       ├── Pi (PiKVM)  HDMI capture, USB gadget, serial
-│                       └── board       (powered from an outlet of the switch on the home LAN)
+│                       ├── Pi          HDMI capture, USB gadget, serial
+│                       ├── board       powered from an outlet of the switch (A) or of the PDU (B)
+│                       └── PDU (B)     switched by Claude from test-vm
 └── USB-Ethernet adapter (host USB; the host holds it when it is not attached)
 ```
 
 - The only path to the Pi and the board is SSH through test-vm.
 - test-vm has no egress. Neither the Pi nor the board can reach outside.
-- The power switch is on the home LAN, so the host's testctl operates it. The Pi and the board
-  do not.
+- The power of the boards: (A) a switch that the host reaches, operated by testctl, or (B) a PDU
+  on the board-lab network, operated by Claude (section 5).
 
 ## Assumptions
 
-- The Pi's Wi-Fi is off. Its wired port is cabled to the USB-Ethernet adapter only, never to the
-  home LAN.
+- The Pi's Wi-Fi is off. Its wired port is cabled to the USB-Ethernet adapter only, never to
+  another LAN.
 - The Pi has no default gateway.
 - Claude is root in test-vm. Restrictions inside test-vm (such as PermitOpen of its sshd) are not a
   boundary. The boundary is the cabling and the ACL of the test bridge.
@@ -44,7 +45,7 @@ An entry of the existing `claude_incus_sandbox_ssh_hosts` may set `via: test-vm`
 
 ```yaml
 claude_incus_sandbox_ssh_hosts:
-  - {alias: pi-board-lab, hostname: 10.10.150.2, port: 4022, user: pi,
+  - {alias: pi-board-lab, hostname: 10.10.170.2, port: 22, user: pi,
      identity_file: /build/pi-ssh/id_ed25519, via: test-vm}
 ```
 
@@ -66,11 +67,13 @@ Host test-vm
   ProxyCommand /usr/local/bin/claude-test-vm-connect %h %p
 ```
 
-- It first checks port 22 of test-vm with `nc -z -w 5`. If that works, it relays with
-  `exec nc %h %p`.
-- Otherwise it prints the output of `ssh testctl status` to standard error and fails.
-- `ssh pi-board-lab` goes through test-vm too, so it shows the same hint. A stopped test-vm is no
-  longer mistaken for a broken Pi or board.
+- It relays with `nc`. Only when nc reports a failed connect does it print the output of
+  `ssh testctl status` to standard error.
+- It does not probe port 22 first: the sshd of test-vm (OpenSSH 10) counts connections without
+  authentication against the source (PerSourcePenalties), so a burst of scp could get work-vm
+  refused.
+- `ssh pi-board-lab` goes through test-vm too, so it shows the same hint. A stopped test-vm is not
+  mistaken for a broken Pi or board.
 
 ## 3. The USB-Ethernet adapter of test-vm
 
@@ -81,17 +84,20 @@ address. The default is empty and changes nothing.
 
 ```yaml
 claude_incus_sandbox_test_links:
-  - {mac: "ec:1a:c3:01:68:77", address: 10.10.150.1/24}
+  - {mac: "00:11:22:33:44:55", address: 10.10.170.1/24}
 ```
 
 - The values go into the testctl configuration (`/etc/claude-incus-sandbox/<project>.conf`) as
   `LINK=<mac> <address>`.
 - After `start`, `reset` and `attach-usb`, testctl writes a netplan file
   (`/etc/netplan/60-claude-test-links.yaml`) into test-vm with `incus file push` and runs
-  `netplan generate` and `networkctl reload`. It matches the MAC and sets the address only: no gateway, no DNS.
+  `netplan generate` and `networkctl reload`. It matches the MAC and sets the address only: no
+  gateway, no DNS. The link is optional at boot.
+- Not `netplan apply`: it left test-vm's own link on the test bridge without an address.
+- umask 077 applies only to writing the file: systemd-networkd runs as systemd-network and must
+  read the files that `netplan generate` makes.
 - The file survives a reboot inside test-vm (`restart`). `reset` removes it, and testctl writes it
   again.
-- MAC addresses differ per device, so the values stay in env/home.
 - Putting the file into the `clean` snapshot is rejected. 05_test_vm.yml does not touch test-vm
   after the first provisioning, and retaking `clean` would discard the stopped state that `start`
   resumes.
@@ -101,43 +107,59 @@ claude_incus_sandbox_test_links:
 An entry of `claude_incus_sandbox_test_usb_devices` may set `attach: auto`.
 
 - After `ssh testctl start` and `reset`, testctl attaches the `attach: auto` devices.
-- If such a device is not on the host, it warns and goes on.
+- If such a device is not on the host, or the host has more than one device with that ID (Incus
+  would take any of them), it warns and goes on.
 - `stop` still returns every USB device to the host.
+- The playbook keeps the USB devices that testctl attached: the instance module sets the devices
+  of test-vm exactly and would take the adapter away on every run.
 
 ## 4. Addresses of the board-lab network
 
-Leave 192.168.3.0/24 (the range of the home LAN) for a dedicated 10.10.150.0/24 (decided
-2026-12-21).
+Use a range of its own, not the one of the home or office LAN.
 
-- test-vm: 10.10.150.1, Pi: 10.10.150.2, boards: 10.10.150.10 and up.
-- Why: with the range of the home LAN, a Pi left on the home LAN or a mistyped address is hard to
-  notice. It does not overlap the work bridge (10.10.130.0/24) or the test bridge
-  (10.10.140.0/24).
-- The range is a variable value, kept in env/home only. It is not a default on next.
-- Changing the Pi's address is board-lab work. Log in through test-vm with the old address, add
-  the new one, check a login with it, then remove the old one. If that fails, the Pi's own screen
-  and keyboard (HDMI) can undo it.
+- Why: with the range of another LAN, a Pi left on that LAN or a mistyped address is hard to
+  notice.
+- It must not overlap the bridges of the playbook: work bridge `10.10.130.0/24`, test bridge
+  `10.10.140.0/24`, and with the tickets `10.10.150.0/24` (Forgejo in a container) and
+  `10.10.160.0/24` (VMs of the host runner).
+- The examples use `10.10.170.0/24`: test-vm `.1`, Pi `.2`, PDU `.3`, boards from `.10`.
+- The range is a variable value; there is no default.
 
-## 5. Board power (testctl)
+## 5. Board power
 
-### Commands
+Two placements of the switch, for two kinds of lab:
+
+| | (A) switch that the host reaches | (B) PDU on the board-lab network |
+| --- | --- | --- |
+| Who switches | testctl on the host, with the user's script | Claude, from test-vm |
+| Outlets Claude can switch | the allowed ones only | all outlets of the PDU |
+| Credentials of the switch | on the host only | known to Claude |
+| Off when test-vm stops, resets or reaches its deadline | yes | no |
+| Changes on the host | the script and its configuration | none |
+
+(B) is for a PDU that powers nothing but the boards: then all of its outlets are the boards', and
+there is nothing that Claude must not switch. A switch that also powers other devices belongs
+to (A).
+
+### (A) Commands
 
 ```
 ssh testctl power-list                       outlets that may be operated, and their state
-ssh testctl power <name> on|off|cycle|status
+ssh testctl power <name> on|off|status
+ssh testctl power <name> cycle [<seconds>]   off, a pause (1 to 60 s; default: the variable below), on
 ```
 
-### Variables
+### (A) Variables
 
 ```yaml
 # Script on the host. Empty: no power operations (default)
 claude_incus_sandbox_test_power_command: ""
 # Outlets that may be operated (names only; the script's own configuration maps them to outlets)
-claude_incus_sandbox_test_power_outlets: []        # e.g. [{name: imx8, desc: "i.MX8MP EVK"}]
+claude_incus_sandbox_test_power_outlets: []        # e.g. [{name: board1, desc: "the board under test"}]
 claude_incus_sandbox_test_power_cycle_seconds: 5
 ```
 
-### Calling the host script
+### (A) Calling the host script
 
 - testctl (root) runs `<command> <name> on|off|status`. `<name>` is always an allowed outlet.
 - It runs the script only if root owns it and nobody else can write it (the same check as for
@@ -145,60 +167,56 @@ claude_incus_sandbox_test_power_cycle_seconds: 5
 - Exit status 0 means success; anything else is a failure. `status` prints `on` or `off` as one
   line.
 - It is killed after 30 seconds.
-- testctl implements `cycle` as `off`, a pause, then `on`.
+- testctl implements `cycle` as `off`, a pause, then `on`, so the script needs no `cycle` of its
+  own. The pause can be given per call because boards differ in how long they must stay off;
+  60 seconds at most, as testctl holds its lock meanwhile.
 - Everything specific to the switch model (API, address, credentials) lives in the script and its
-  own configuration. The generic playbook does not install the script; the script of this environment lives
-  in env/home (decision 5).
-- The docs show an example for a switch with a web API (credentials in a separate file that only
-  root can read).
+  own configuration. The playbook does not install a script; it only takes its path from a
+  variable.
 - Each operation is logged to the journal (`logger -t claude-testctl`: who, which outlet, result).
 
-### test-vm operations and board power
+### (A) test-vm operations and board power
 
 | Operation | Board power |
 | --- | --- |
-| `stop` | all outlets off (decided 2026-12-14) |
-| automatic stop at the deadline | off (decided 2026-12-21: the board should not keep running behind a stopped test-vm) |
-| `reset` | off (decided 2026-12-21: a new test starts with the board off) |
+| `stop` | all outlets off |
+| automatic stop at the deadline | off: the board should not keep running behind a stopped test-vm |
+| `reset` | off: a new test starts with the board off |
 | `start`, `restart` | unchanged |
+| test-vm stopped by itself (poweroff inside, crash) | off, once, by the timer |
 
+- `power on` and `cycle` need a running test-vm.
 - If switching off fails, the test-vm operation still goes on, and `last stop` records the
   failure.
-- The Pi is powered over PoE and is not affected.
+
+### (B) A PDU on the board-lab network
+
+- The playbook has nothing for it: `claude_incus_sandbox_test_power_command` stays empty. Claude
+  reaches the PDU from test-vm like any device on that network (`ssh test-vm curl ...`, or an
+  entry with `via: test-vm` for a PDU with SSH).
+- Moving the switching into test-vm (testctl pushing a script and running it there before a stop)
+  was rejected: it would put the credentials into test-vm anyway, and it could not switch off a
+  test-vm that stopped by itself. With (B), switching off is the job of the session.
 
 ## 6. Updates of the Pi
 
-The ticket planned an apt repository on test-vm. The Pi now runs PiKVM OS (Arch Linux ARM), so
-that does not fit.
+The board-lab network has no egress, so the Pi cannot update itself there. The playbook does not
+change this.
 
-For updates only, the Pi joins the home Wi-Fi for a while (decided 2026-12-21). The playbook does
-not change; the steps are in the README of board-lab.
-
-- The user types the Wi-Fi passphrase on the Pi, Claude runs `pacman -Syu`, then removes the Wi-Fi
-  settings and turns Wi-Fi off again.
-- Meanwhile the Pi, where Claude has a shell, reaches outside. This is accepted for a short
-  window about once a month.
+- A temporary link of the Pi to a network with Internet access, only for an update, is the
+  simplest. Meanwhile a device where Claude has a shell reaches that network; keep it short.
 - Rejected:
-  - A permanent Wi-Fi link with restricted commands for Claude: Claude is root on the Pi (needed to
+  - A permanent link with restricted commands for Claude: Claude is root on the Pi (needed to
     apply its configuration) and could undo any restriction there; the Pi would also reach the
-    devices of the home LAN.
-  - Collecting packages with `pacman -Sw` in work-vm: needs `mirror.archlinuxarm.org` and
-    `files.pikvm.org` in the allowlist and an aarch64 configuration to maintain.
+    devices of that network.
+  - An apt repository in test-vm: does not fit a Pi that runs another distribution (e.g. PiKVM
+    OS on Arch Linux ARM), and collecting its packages in work-vm needs their mirrors in the
+    allowlist.
 
-## 7. Cleaning up board-lab and env/home
+## 7. From the host to the Pi
 
-- env/home: remove the first-stage entries (78cab6a).
-  - `^192\.168\.3\.199$` in `allowed_domains`
-  - the same entry in `claude_tickets_host_allowed_domains_exclude`
-  - the pi-board-lab entry of `ssh_hosts` becomes a `via: test-vm` entry.
-- board-lab: remove the `board_power` role, which can no longer reach the switch from the Pi.
-  Delete `/etc/kvmd/board-power.conf` (the switch credentials) from the Pi. The power buttons in
-  the GPIO menu of the web UI go away too.
-
-## 8. From the host to the Pi
-
-The user can reach the Pi's SSH and web UI from the host (decided 2026-12-21). The host relays
-through test-vm with `incus exec`. The ACLs and the cabling stay as they are.
+The user can reach the Pi's SSH and web UI from the host. The host relays through test-vm with
+`incus exec`. The ACLs and the cabling stay as they are.
 
 - When `claude_incus_sandbox_test_links` is not empty, the playbook installs a relay script on
   the host, `/usr/local/bin/claude-test-vm-relay-<project>`.
@@ -207,18 +225,9 @@ through test-vm with `incus exec`. The ACLs and the cabling stay as they are.
   - It accepts only the form of an address and of a port number.
   - If test-vm is stopped, it prints what `ssh testctl status` shows and fails.
   - It is for host users that may use Incus (group incus-admin).
-- The docs show an example of the host's ssh configuration:
-
-  ```
-  Host pi-board-lab
-    HostName 10.10.150.2
-    Port 4022
-    User pi
-    ProxyCommand /usr/local/bin/claude-test-vm-relay-claude-sandbox %h %p
-  ```
-
+- The docs show an example of the host's ssh configuration.
 - The web UI goes through SSH port forwarding: `ssh -N -L 18443:localhost:443 pi-board-lab`, then
-  open `https://localhost:18443` in a browser.
+  open `https://localhost:18443` in a browser (8443 is often the Incus API of the host).
 - Security:
   - Claude is root in test-vm, the relay. nc inside test-vm is not trusted.
   - The Pi's host key is pinned in the host's known_hosts, so the relay can neither read nor change
@@ -227,29 +236,19 @@ through test-vm with `incus exec`. The ACLs and the cabling stay as they are.
     host opens.
 - Limit: it works while test-vm runs and holds the adapter (with `attach: auto`, it does after
   `start` and `reset`). When it is stopped, use the Pi's own screen and keyboard (HDMI).
-- Adding the user's key to the Pi's `authorized_keys` is board-lab work.
 
 ## Tests
 
-- molecule: the ssh configuration of `via: test-vm`, `claude-test-vm-connect` (stop test-vm and
-  check the hint), the netplan file written by testctl, `attach: auto` (a warning when the device
-  is missing), `claude-test-vm-relay` (it reaches a port inside test-vm, refuses bad arguments,
-  and shows the hint when test-vm is stopped).
-- Power, with a fake script that writes its state to a file: `power`, `power-list`, refusing an
-  outlet that is not allowed, switching off on `stop` / `reset` / the automatic stop, a failing
-  script and a timeout.
-- Real hardware, after the user applies the playbook: `ssh testctl reset`, `ssh pi-board-lab`,
-  `ssh testctl power imx8 cycle`.
+`tests/check_sandbox.sh` (integration test) checks, with an adapter that does not exist and a fake
+power script that writes its state to a file:
 
-## Decisions (2026-12-21)
+- the netplan file that testctl writes, the warning for a missing `attach: auto` device, SSH with
+  `via: test-vm` (ProxyJump), and `-J` refused on the command line;
+- the host relay: it reaches a port inside test-vm and refuses bad arguments;
+- (A) power: `power-list`, `on`, `status`, `cycle` (with a pause given, and refusing one out of
+  range), refusing an outlet or action that is not
+  allowed, the journal, switching off on the automatic stop and on `stop`, refusing `on` while
+  test-vm is stopped, and a `stop` that goes on (and says so in `last stop`) when the script fails.
 
-1. The board-lab network moves to 10.10.150.0/24.
-2. The board is switched off on the automatic stop and on `reset` as well.
-3. The adapter is passed to test-vm almost all the time: `start` / `reset` attach it
-   automatically (`attach: auto`).
-4. Updates of the Pi come later, outside this ticket. (The same day: a short Wi-Fi window,
-   section 6.)
-5. env/home carries the power script for the user's switch (without credentials). The generic
-   playbook (next) does not install a script; it only takes its path from a variable. The user
-   writes the credentials into a file on the host that only root can read.
-6. The host reaches the Pi through test-vm with `incus exec` (section 8).
+Real hardware, after the playbook is applied: `ssh testctl reset`, `ssh pi-board-lab`, and
+switching a board (A: `ssh testctl power board1 cycle`; B: through the PDU from test-vm).

@@ -67,11 +67,13 @@ Upgrade: **in place**.
     testctl writes their netplan file after `start`, `reset` and `attach-usb`.
   - `attach: auto` in `claude_incus_sandbox_test_usb_devices`: `start` / `reset` attach the
     device (not when the host has more than one device with that ID).
-  - `ssh testctl power <name> on|off|cycle|status` and `power-list`, through a script of the
-    user on the host (`claude_incus_sandbox_test_power_command`,
+  - `ssh testctl power <name> on|off|status`, `power <name> cycle [<seconds>]` (off, a pause of
+    1 to 60 seconds, on) and `power-list`, through a script of the user on the host (`claude_incus_sandbox_test_power_command`,
     `claude_incus_sandbox_test_power_outlets`, `claude_incus_sandbox_test_power_cycle_seconds`).
     `stop`, `reset`, the automatic stop and the teardown switch the outlets off, and so does the
-    timer when test-vm stopped by itself; `on` and `cycle` need a running test-vm.
+    timer when test-vm stopped by itself; `on` and `cycle` need a running test-vm. A PDU on
+    the board-lab network, which only the boards are plugged into, can instead be switched by
+    Claude from test-vm (the docs describe both).
   - `via: test-vm` in `claude_incus_sandbox_ssh_hosts`: SSH through test-vm (ProxyJump), with
     no allowlist entry.
   - The host relay `/usr/local/bin/claude-test-vm-relay-<project>` (needs `nc` in test-vm: new

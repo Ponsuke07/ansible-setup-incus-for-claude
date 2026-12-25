@@ -211,6 +211,13 @@ out=$(as_dev "ssh testctl power board1 status" 2>&1)
 dev_ok "ssh testctl power board1 cycle" "ssh testctl power board1 cycle"
 [ "$($SUDO tail -n 2 /var/tmp/claude-it-power.log | awk '{ print $3 }' | tr '\n' ' ')" = "off on " ] \
   && pass "cycle switched off, then on" || fail "cycle: $($SUDO cat /var/tmp/claude-it-power.log)"
+out=$(as_dev "ssh testctl power board1 cycle 3" 2>&1)
+[ "$out" = "power board1: cycled (off, 3 s, on)" ] && pass "ssh testctl power board1 cycle 3: $out" || fail "cycle 3: $out"
+[ "$($SUDO tail -n 2 /var/tmp/claude-it-power.log | awk '{ print $1 }' | tr '\n' ' ' | awk '{ print $2 - $1 }')" -ge 3 ] \
+  && pass "cycle 3 waited 3 s between off and on" || fail "cycle 3: $($SUDO tail -n 2 /var/tmp/claude-it-power.log)"
+for bad in "cycle 0" "cycle 61" "cycle x" "on 3"; do
+  dev_fails "ssh testctl power refuses: board1 $bad" "ssh testctl power board1 $bad"
+done
 dev_fails "ssh testctl power refuses an outlet that is not allowed" "ssh testctl power board2 on"
 dev_fails "ssh testctl power refuses an unknown action" "ssh testctl power board1 reboot"
 $SUDO journalctl -t claude-testctl --since -10min | grep -q "power $PROJECT board1 on: exit 0" \

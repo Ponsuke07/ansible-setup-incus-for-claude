@@ -37,7 +37,7 @@ These rules are managed by the user on the host (/etc/claude-code is read-only h
 - {{ _via | map(attribute='alias') | map('regex_replace', '^(.*)$', '`ssh \\1`') | join(', ') }} reach{{ 'es' if _via | length == 1 else '' }} a device on that network through test-vm (ProxyJump in the SSH configuration; it works only while test-vm runs). This is the only relaying through test-vm that is allowed: do not forward other ports or build other tunnels through it.
 {% endif %}
 {% if claude_incus_sandbox_test_power_command | length > 0 and claude_incus_sandbox_test_power_outlets | length > 0 %}
-- Power of the devices in front of test-vm (e.g. boards): `ssh testctl power-list`, `ssh testctl power <name> on|off|cycle|status` ({{ claude_incus_sandbox_test_power_outlets | map(attribute='name') | map('regex_replace', '^(.*)$', '`\\1`') | join(', ') }}). `stop`, `reset` and the automatic stop switch them all off; switch a board on again after `reset` when the test needs it.
+- Power of the devices in front of test-vm (e.g. boards): `ssh testctl power-list`, `ssh testctl power <name> on|off|status`, `ssh testctl power <name> cycle [<seconds>]` (off, a pause of 1 to 60 seconds, default {{ claude_incus_sandbox_test_power_cycle_seconds }}, on) ({{ claude_incus_sandbox_test_power_outlets | map(attribute='name') | map('regex_replace', '^(.*)$', '`\\1`') | join(', ') }}). `stop`, `reset` and the automatic stop switch them all off; switch a board on again after `reset` when the test needs it.
 {% endif %}
 
 ## Diagnosing the host: hostdiag

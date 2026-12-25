@@ -28,8 +28,10 @@ usage: ssh testctl <operation> [arg]
   attach-usb <vid:pid>     pass an allowed USB device to test-vm
   detach-usb <vid:pid>     take it back
   power-list               outlets that may be switched, and their state
-  power <name> on|off|cycle|status
+  power <name> on|off|status
                            switch the power of a device in front of test-vm (e.g. a board)
+  power <name> cycle [<seconds>]
+                           switch it off, wait (1 to 60 s; default: the configured pause), on
 EOF
   exit 2
 }
@@ -277,11 +279,13 @@ fi
 
 # ---- operations from work-vm ----------------------------------------------------------------
 read -r -a ARGS <<< "${SSH_ORIGINAL_COMMAND:-}"
-[ "${#ARGS[@]}" -ge 1 ] && [ "${#ARGS[@]}" -le 3 ] || usage
+[ "${#ARGS[@]}" -ge 1 ] && [ "${#ARGS[@]}" -le 4 ] || usage
 op=${ARGS[0]}
 arg=${ARGS[1]:-}
 arg2=${ARGS[2]:-}
+arg3=${ARGS[3]:-}
 [ -z "$arg2" ] || [ "$op" = power ] || usage
+[ -z "$arg3" ] || { [ "$op" = power ] && [ "$arg2" = cycle ]; } || usage
 no_arg() { [ -z "$arg" ] || { echo "ERROR: $op takes no argument" >&2; usage; }; }
 usb_arg() {
   [[ "$arg" =~ ^[0-9a-f]{4}:[0-9a-f]{4}$ ]] || { echo "ERROR: give the USB ID as vid:pid (lowercase hex)" >&2; usage; }
@@ -398,6 +402,12 @@ case "$op" in
     [[ "$arg" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] && outlet_allowed "$arg" \
       || die "outlet '$arg' is not allowed (ssh testctl power-list)"
     case "$arg2" in on | off | status | cycle) ;; *) usage ;; esac
+    cycle_seconds=$POWER_CYCLE_SECONDS
+    if [ -n "$arg3" ]; then
+      [[ "$arg3" =~ ^[1-9][0-9]?$ ]] && [ "$arg3" -le 60 ] \
+        || die "give the pause of cycle in seconds, 1 to 60"
+      cycle_seconds=$arg3
+    fi
     power_command_ok || die "power command $POWER_COMMAND is missing or not owned and writable by root only"
     # A board must not run behind a stopped test-vm (nothing would switch it off)
     if [ "$arg2" = on ] || [ "$arg2" = cycle ]; then
@@ -407,9 +417,9 @@ case "$op" in
     case "$arg2" in
       cycle)
         power_run "$arg" off >/dev/null || die "could not switch $arg off"
-        sleep "$POWER_CYCLE_SECONDS"
+        sleep "$cycle_seconds"
         power_run "$arg" on >/dev/null || die "could not switch $arg on"
-        echo "power $arg: cycled (off, ${POWER_CYCLE_SECONDS} s, on)"
+        echo "power $arg: cycled (off, ${cycle_seconds} s, on)"
         ;;
       status)
         st=$(power_run "$arg" status) || die "the power command failed: $st"
