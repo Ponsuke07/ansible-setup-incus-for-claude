@@ -61,6 +61,24 @@ code=$(as_dev "curl -sS -m 30 -o /dev/null -w '%{http_code}' $ALLOWED_URL" 2>/de
   || fail "work-vm could not reach $ALLOWED_URL through $PROXY (${code:-none})"
 dev_fails "work-vm cannot reach a domain that is not allowed ($DENIED_URL)" "curl -sS -m 30 -o /dev/null $DENIED_URL"
 dev_fails "work-vm does not resolve external names" "getent hosts example.com"
+# Without NTP, the clock follows the host's through ptp_kvm (chrony selects PHC0: '#*').
+# KVM offers that clock only above a TSC clock source: not in the work-vm of the integration
+# test (nested two levels deep), where the playbook leaves the clock alone
+if inc exec "$WORK_VM" -- test -e /dev/ptp0; then
+  for _ in $(seq 1 30); do
+    inc exec "$WORK_VM" -- chronyc -n sources 2>/dev/null | grep -q '^#\* *PHC0' && break
+    sleep 2
+  done
+  if inc exec "$WORK_VM" -- chronyc -n sources 2>/dev/null | grep -q '^#\* *PHC0'; then
+    pass "the clock of work-vm follows the host's (chrony on PHC0)"
+  else
+    fail "chrony in work-vm does not follow PHC0 (ptp_kvm)"
+  fi
+elif inc exec "$WORK_VM" -- test -e /etc/chrony/chrony.conf; then
+  fail "chrony is installed in work-vm without the KVM PTP clock"
+else
+  echo "SKIP: no KVM PTP clock in work-vm (nested too deep); chrony is not installed"
+fi
 perm=$($SUDO stat -c '%a %U:%G' "/etc/tinyproxy/claude-sandbox/$PROJECT.conf")
 [ "$perm" = "640 root:tinyproxy" ] && pass "tinyproxy configuration is readable only by root and tinyproxy" \
   || fail "tinyproxy configuration has $perm (expected 640 root:tinyproxy)"

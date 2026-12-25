@@ -296,6 +296,98 @@
              else _claude_incus_sandbox_host_timezone.stdout }}
       notify: Mark the work-vm snapshot as outdated
 
+    # The clock follows the host through the KVM PTP clock (ptp_kvm): NTP (UDP 123) does not
+    # get out of work-vm, so systemd-timesyncd never synchronizes and the clock drifts.
+    # ptp_kvm is in linux-modules-extra; linux-image-generic would pull it in for new kernels,
+    # but also all of linux-firmware, so only the package of the running kernel is installed
+    # (the next run of the playbook installs it for a new kernel).
+    # KVM offers the clock only when the clock source below it is the TSC (not, e.g., in a
+    # VM nested two levels deep, as in the integration test): then the clock is left as it
+    # is, with a warning.
+    - name: Read the running kernel of work-vm
+      ansible.builtin.command: uname -r
+      register: _claude_incus_sandbox_work_kernel
+      changed_when: false
+      check_mode: false   # read only; the next task needs it in --check too
+
+    - name: Install the KVM PTP clock driver
+      register: _claude_incus_sandbox_apt_work_ptp_pkg
+      retries: 3
+      delay: 10
+      until: _claude_incus_sandbox_apt_work_ptp_pkg is succeeded
+      ansible.builtin.apt:
+        name: "linux-modules-extra-{{ _claude_incus_sandbox_work_kernel.stdout }}"
+        state: present
+      notify: Mark the work-vm snapshot as outdated
+
+    - name: Load ptp_kvm (fails where KVM does not offer the clock)
+      community.general.modprobe:
+        name: ptp_kvm
+        state: present
+      register: _claude_incus_sandbox_ptp_kvm
+      failed_when: false
+
+    - name: Check for the KVM PTP clock
+      ansible.builtin.stat:
+        path: /dev/ptp0
+      register: _claude_incus_sandbox_ptp_dev
+
+    - name: Warn that the clock of work-vm does not follow the host
+      when: not _claude_incus_sandbox_ptp_dev.stat.exists
+      ansible.builtin.debug:
+        msg: >-
+          The KVM PTP clock is not available in work-vm
+          ({{ _claude_incus_sandbox_ptp_kvm.msg | default('no /dev/ptp0') | trim }}),
+          so its clock does not follow the host's and drifts (NTP does not get out of work-vm).
+          KVM offers this clock only when the clock source of the host is the TSC.
+
+    - name: Follow the host's clock with chrony
+      when: _claude_incus_sandbox_ptp_dev.stat.exists
+      block:
+        - name: Load ptp_kvm at boot
+          ansible.builtin.copy:
+            dest: /etc/modules-load.d/ptp_kvm.conf
+            content: "ptp_kvm\n"
+            owner: root
+            group: root
+            mode: "0644"
+          notify: Mark the work-vm snapshot as outdated
+
+        # Replaces systemd-timesyncd
+        - name: Install chrony
+          register: _claude_incus_sandbox_apt_work_chrony_pkg
+          retries: 3
+          delay: 10
+          until: _claude_incus_sandbox_apt_work_chrony_pkg is succeeded
+          ansible.builtin.apt:
+            name: chrony
+            state: present
+          notify: Mark the work-vm snapshot as outdated
+
+        - name: Configure chrony to follow the host clock (no NTP servers)
+          ansible.builtin.copy:
+            dest: /etc/chrony/chrony.conf
+            content: |
+              # Managed by the claude_incus_sandbox role. The host's clock through ptp_kvm;
+              # NTP servers are not reachable from work-vm.
+              refclock PHC /dev/ptp0 poll 2 dpoll -2 stratum 2
+              driftfile /var/lib/chrony/chrony.drift
+              logdir /var/log/chrony
+              rtcsync
+              # Step at any time: the clock can be far off after the VM was paused
+              makestep 1 -1
+            owner: root
+            group: root
+            mode: "0644"
+          register: _claude_incus_sandbox_chrony_conf
+          notify: Mark the work-vm snapshot as outdated
+
+        - name: Start chrony with its configuration
+          ansible.builtin.systemd_service:
+            name: chrony
+            state: "{{ 'restarted' if _claude_incus_sandbox_chrony_conf is changed else 'started' }}"
+            enabled: true
+
     - name: Ensure dev user exists
       ansible.builtin.import_tasks: _ensure_user.yml
       vars:

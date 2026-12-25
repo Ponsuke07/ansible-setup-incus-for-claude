@@ -152,7 +152,7 @@ ansible-playbook -i inventory.yml site.yml --tags teardown -e claude_incus_sandb
 
 | Change on the host | Teardown |
 | --- | --- |
-| Incus project (`claude_incus_sandbox_incus_project`) and its instances, images, and custom volumes | Deleted |
+| Incus project (`claude_incus_sandbox_incus_project`) and its instances, images, and custom volumes | Deleted, **except the data volume of the Forgejo of the tickets** (`claude_tickets_forgejo_mode: host`), and with it the project (see [docs/reference/tickets.md](docs/reference/tickets.md)) |
 | The two dedicated bridges and their Network ACLs | Deleted |
 | UFW rules (with the comment `claude_incus_sandbox_fw_comment`), DOCKER-USER rules and the unit that reapplies them | Deleted |
 | tinyproxy of the environment (`claude-sandbox-tinyproxy@<project>`, `/etc/tinyproxy/claude-sandbox/<project>.*`) | Stopped, configuration deleted. **The package and the unit template remain** |
@@ -161,7 +161,7 @@ ansible-playbook -i inventory.yml site.yml --tags teardown -e claude_incus_sandb
 | `openssh-server`, if the host did not have it (the system `ssh.service` / `ssh.socket` are kept **disabled**; marker `/etc/claude-incus-sandbox/system-sshd-disabled`) | **Not reverted** |
 | Users `claude-testctl` and `claude-hostdiag`, `/usr/local/sbin/claude-testctl`, `/usr/local/sbin/claude-hostdiag`, `/etc/sudoers.d/claude-incus-sandbox`, unit templates | Deleted with the last environment on the host |
 | test-vm timer `claude-sandbox-test-autostop@<project>.timer`, `/etc/claude-incus-sandbox/<project>.conf` | Deleted |
-| State directory (`claude_incus_sandbox_state_dir`): managed Claude Code configuration, test-vm state, SSH key of work-vm | Deleted, **except `claude-home`** (Claude's login and memory), which is kept |
+| State directory (`claude_incus_sandbox_state_dir`): managed Claude Code configuration, test-vm state, SSH key of work-vm | Deleted, **except `claude-home`** (Claude's login and memory), and the directories of the tickets that hold secrets: `forgejo` (admin password, secrets; with `forgejo-bin`) and `forgejo-mirror` (the token of the mirror) |
 | Packages `pciutils`, `usbutils`, `kmod`, `tinyproxy` | **Not reverted** |
 | Incus daemon proxy settings (`core.proxy_*`, when `claude_incus_sandbox_upstream_proxy` is set) | **Not reverted by default**. `-e claude_incus_sandbox_teardown_unset_daemon_proxy=true` unsets them |
 | `net.ipv4.ip_forward=1` (persisted) | **Not reverted** |
@@ -440,7 +440,7 @@ The defaults and their descriptions are in `roles/claude_incus_sandbox/defaults/
 | `claude_incus_sandbox_state_dir` | `/var/lib/claude-incus-sandbox/<project>` | Host directory of the environment (Claude's state, managed configuration, test-vm state). Outside the workspace |
 | `claude_incus_sandbox_skills_src` | `""` | Reviewed skills, mounted read-only at `~/.claude/skills`. Outside the workspace |
 | `claude_incus_sandbox_work_cpu` / `_memory` / `_disk_size` | none (**required**) | Resources of work-vm (e.g. `8` / `16GiB` / `100GiB`). The disk can only grow |
-| `claude_incus_sandbox_work_timezone` | `""` (the host's) | Time zone of work-vm, e.g. `Asia/Tokyo`. The clock follows the host |
+| `claude_incus_sandbox_work_timezone` | `""` (the host's) | Time zone of work-vm, e.g. `Asia/Tokyo`. The clock follows the host's through the KVM PTP clock (chrony, `ptp_kvm`), as NTP does not get out. KVM offers that clock only when the host's clock source is the TSC; otherwise the playbook warns |
 | `claude_incus_sandbox_work_data_size` | `""` (none) | Build data disk at `/build` (see above); `_data_path`, `_data_pool`, `_data_volume`, `_data_mount_options`, `_data_io_cache` |
 | `claude_incus_sandbox_work_incus_pool_path` | `""` (`/var/lib/incus`) | Directory of the storage pool of Incus in work-vm, directly in `/build`, e.g. `/build/incus` (see above) |
 | `claude_incus_sandbox_work_extra_config` / `claude_incus_sandbox_test_extra_config` | `{}` | Extra Incus config keys of work-vm / test-vm |

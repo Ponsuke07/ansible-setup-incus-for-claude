@@ -127,6 +127,11 @@ save_base() {
 MAKE_ARGS="$*"
 
 trap cleanup EXIT
+# Stopped by a signal (e.g. make interrupted): fail with 128 + the signal, so that cleanup neither
+# reports "passed" nor saves an unfinished VM as the base
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 wait_for_vm() {
   for _ in $(seq 1 100); do

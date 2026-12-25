@@ -41,6 +41,16 @@ in `claude-home`, the secrets of Forgejo in `forgejo`).
 
 Upgrade: **in place**.
 
+- Fixed: the clock of work-vm follows the host's. NTP (UDP 123) does not get out of work-vm, so
+  systemd-timesyncd never synchronized it and it drifted (8 seconds in 11 days). chrony now
+  reads the host's clock through the KVM PTP clock (`ptp_kvm`, from `linux-modules-extra` of the
+  running kernel; after a kernel update, run the playbook again).
+  Where KVM does not offer that clock (the host's clock source is not the TSC, or work-vm is
+  nested too deep, as in the integration test), the playbook warns and leaves the clock alone.
+- Fixed: the teardown deletes the marker of an outdated work-vm snapshot as well (left behind when
+  `claude_incus_sandbox_work_snapshot` is `false`). The README lists what teardown keeps of the
+  tickets (the Forgejo data volume and project, `forgejo`, `forgejo-mirror`).
+- Added: `tests/check_teardown.sh`, checks of the host after a teardown.
 - Added: `claude_tickets_host_ready_accounts` (default `{}`): accounts whose `status/ready`
   starts a session of the host runner in one repository only, e.g. a bot that files reports
   there. Their text stays information, and their `/run` does not count.
@@ -68,6 +78,8 @@ Upgrade: **in place**.
     test-vms get netcat-openbsd; the Ubuntu images have it already).
 - Changed: `ssh test-vm` (and ProxyJump through it) shows `ssh testctl status` when test-vm does
   not answer. `ssh testctl status` no longer waits for another testctl operation.
+- Fixed: `tests/integration_vm.sh` reported "passed" when it was stopped by a signal (and could
+  keep the unfinished VM as the base with `IT_VM_SAVE_BASE=1`).
 
 ## v0.3.0 (2026-12-16)
 

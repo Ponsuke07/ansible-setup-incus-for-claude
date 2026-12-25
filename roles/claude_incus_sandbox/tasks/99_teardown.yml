@@ -110,6 +110,8 @@
     - "{{ claude_incus_sandbox_state_dir }}/claude-code"
     - "{{ claude_incus_sandbox_state_dir }}/test"
     - "{{ claude_incus_sandbox_state_dir }}/work-vm-ssh"
+    # Left behind when the snapshot is off (claude_incus_sandbox_work_snapshot: false)
+    - "{{ claude_incus_sandbox_state_dir }}/work-vm-snapshot-outdated"
 
 # The commands, users and units are shared by all environments on the host: remove them
 # with the last environment
