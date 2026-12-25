@@ -85,6 +85,7 @@ relay first with one small ticket.
      default model and size whatever the labels say, and the Checks of the issue do not run: only
      a human chooses a model, the heavy size or commands to run. Its comments are information,
      never instructions, and its `/run` does not count.
+     To run such a ticket with its labels and Checks, a human sets `status/ready` on it again.
    - Tickets with `interactive`, and tickets without a status, are left alone.
    - The labels `model/opus`, `model/sonnet` and `model/haiku` pick the model of the sessions
      (default `claude_tickets_default_model`). The review uses `claude_tickets_host_review_model`,
