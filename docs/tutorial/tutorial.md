@@ -2,7 +2,7 @@
 
 This tutorial walks through the usual kinds of work in the sandbox, from the first session to
 testing a driver with a real USB device. The variables and operations are listed in the
-[README](../../README.md); the reasons behind the layout are in [three-tier-design.md](../design/three-tier-design.md).
+[README](../../README.md).
 Handing out work as tickets on Forgejo (optional, off by default) has its own tutorial,
 [tutorial-tickets.md](tutorial-tickets.md).
 

@@ -1,7 +1,6 @@
 # Embedded board lab
 
-The Japanese version is `board-lab.ja.md`. The design and its reasons are in
-[../design/board-lab-design.md](../design/board-lab-design.md).
+The Japanese version is `board-lab.ja.md`.
 
 test-vm can get a USB-Ethernet adapter to an isolated network with a Raspberry Pi (e.g. a KVM over
 IP such as PiKVM: HDMI capture, USB keyboard, mouse and storage, serial) and the boards to debug.
@@ -165,3 +164,7 @@ The board-lab network has no way out, so the Pi cannot download updates there. T
 not handle them. Either connect the Pi to a network with Internet access for the update only (and
 disconnect it again: meanwhile a device that Claude controls reaches that network), or copy the
 packages to it.
+
+---
+
+The specification, for changing the playbook: [../spec/board-lab.md](../spec/board-lab.md).

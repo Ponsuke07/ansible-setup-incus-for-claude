@@ -1,9 +1,9 @@
-# Design memo: the embedded board lab (board-lab)
+# Specification: the embedded board lab (board-lab)
 
-The Japanese version is `board-lab-design.ja.md`. The setup is in
+The Japanese version is `board-lab.ja.md`. The setup is in
 [../reference/board-lab.md](../reference/board-lab.md).
 
-It covers the part of a board lab (test-vm and a Raspberry Pi that debug an embedded board) that
+An optional extension of the [three-tier sandbox](three-tier.md), off by default. It covers the part of a board lab (test-vm and a Raspberry Pi that debug an embedded board) that
 this playbook provides. The Pi itself (e.g. a KVM over IP such as PiKVM, serial, capture) is set up
 outside the playbook.
 
@@ -98,7 +98,7 @@ claude_incus_sandbox_test_links:
   read the files that `netplan generate` makes.
 - The file survives a reboot inside test-vm (`restart`). `reset` removes it, and testctl writes it
   again.
-- Putting the file into the `clean` snapshot is rejected. 05_test_vm.yml does not touch test-vm
+- The file is not put into the `clean` snapshot. 05_test_vm.yml does not touch test-vm
   after the first provisioning, and retaking `clean` would discard the stopped state that `start`
   resumes.
 
@@ -195,7 +195,7 @@ claude_incus_sandbox_test_power_cycle_seconds: 5
   reaches the PDU from test-vm like any device on that network (`ssh test-vm curl ...`, or an
   entry with `via: test-vm` for a PDU with SSH).
 - Moving the switching into test-vm (testctl pushing a script and running it there before a stop)
-  was rejected: it would put the credentials into test-vm anyway, and it could not switch off a
+  is not done: it would put the credentials into test-vm anyway, and it could not switch off a
   test-vm that stopped by itself. With (B), switching off is the job of the session.
 
 ## 6. Updates of the Pi
@@ -205,7 +205,7 @@ change this.
 
 - A temporary link of the Pi to a network with Internet access, only for an update, is the
   simplest. Meanwhile a device where Claude has a shell reaches that network; keep it short.
-- Rejected:
+- Alternatives not taken:
   - A permanent link with restricted commands for Claude: Claude is root on the Pi (needed to
     apply its configuration) and could undo any restriction there; the Pi would also reach the
     devices of that network.

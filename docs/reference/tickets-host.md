@@ -16,8 +16,7 @@ Besides the disposable VMs, it adds an entry check, roles (implementation, draft
 machine checks, a review session, pull requests by AGit and the preparation of dependencies by a
 script per repository, kept on the host. The runner in work-vm, described in
 [tickets.md](tickets.md), stays the default (`claude_tickets_runner: work-vm`). This page is the
-setup and the behaviour; the design is in "The runner on the host" of
-[tickets-design.md](../design/tickets-design.md#the-runner-on-the-host-claude_tickets_runner-host).
+setup and the behaviour.
 
 **Tried on a real host with small tickets only.** See [Verified and not yet verified](#verified-and-not-yet-verified).
 
@@ -454,3 +453,7 @@ unit of the host runner and removes it, as the teardown of the environment does.
 - delete the Incus project of the VMs, the bridge, the ACL and its UFW rules,
 - unset the HTTPS address of Incus if the playbook set it,
 - keep the results, the state and the tokens.
+
+---
+
+The specification, for changing the playbook: [../spec/tickets.md](../spec/tickets.md#7-the-runner-on-the-host-claude_tickets_runner-host).

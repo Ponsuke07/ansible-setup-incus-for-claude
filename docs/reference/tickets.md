@@ -9,9 +9,8 @@ worktree next to the project (`/workspace/<project>-t<n>`) and reports on the ti
 and merge on the host, just as you do with work from an interactive session.
 
 It is off by default (`claude_tickets_forgejo_mode: none`), and the playbook then builds the
-sandbox without it. [tickets-design.md](../design/tickets-design.md#what-changes-when-it-is-on) explains
-what turning it on changes in the sandbox, along with the design and the reasons behind it. This
-page covers the setup.
+sandbox without it. What turning it on changes in the sandbox is summed up in the
+[README](../../README.md#tickets-optional). This page covers the setup.
 
 The playbook builds the Forgejo server for the tickets, either in an Incus container of the
 environment with `claude_tickets_forgejo_mode: host` (the simplest; see "Forgejo in a container"),
@@ -298,3 +297,7 @@ the simplest way. To let the playbook run Forgejo instead (`host` or `server`):
 
 The claude-tickets repository is not needed afterwards: its runner, `tix-op` and mirror script are
 in this playbook (roles `claude_tickets` and `claude_tickets_mirror`), and it is no longer maintained.
+
+---
+
+The specification, for changing the playbook: [../spec/tickets.md](../spec/tickets.md).

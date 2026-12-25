@@ -1,6 +1,6 @@
 # 組み込みボードの検証環境
 
-英語版は `board-lab.md` です。設計とその理由は [../design/board-lab-design.ja.md](../design/board-lab-design.ja.md) にあります。
+英語版は `board-lab.md` です。
 
 test-vm に USB-Ethernet アダプタを渡し、隔離したネットワークで Raspberry Pi (たとえば PiKVM のような KVM over IP。HDMI キャプチャ、USB のキーボード・マウス・ストレージ、シリアル) とボードにつなげます。Claude は test-vm を経由して Pi に入ります。どれも既定では無効です。
 
@@ -127,3 +127,7 @@ Host pi-board-lab
 ## Pi の更新
 
 board-lab ネットワークは外へ出られないので、Pi はそこでは更新をダウンロードできません。playbook は更新を扱いません。更新のときだけ Pi をインターネットにつながるネットワークにつなぐ (終わったら外します。その間は Claude が操作できる機器がそのネットワークに届きます) か、パッケージを Pi にコピーします。
+
+---
+
+仕様 (playbook を直すとき向け): [../spec/board-lab.ja.md](../spec/board-lab.ja.md)

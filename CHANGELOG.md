@@ -62,7 +62,7 @@ Upgrade: **in place**.
   check. A ticket whose Done when field asks for a note no longer gets "changes" because the
   review could not see it.
 - Added: a board lab behind test-vm (all off by default; [docs/reference/board-lab.md](docs/reference/board-lab.md),
-  design in [docs/design/board-lab-design.md](docs/design/board-lab-design.md)):
+  specification in [docs/spec/board-lab.md](docs/spec/board-lab.md)):
   - `claude_incus_sandbox_test_links`: test-vm's wired links through USB-Ethernet adapters;
     testctl writes their netplan file after `start`, `reset` and `attach-usb`.
   - `attach: auto` in `claude_incus_sandbox_test_usb_devices`: `start` / `reset` attach the
@@ -82,6 +82,11 @@ Upgrade: **in place**.
   not answer. `ssh testctl status` no longer waits for another testctl operation.
 - Fixed: `tests/integration_vm.sh` reported "passed" when it was stopped by a signal (and could
   keep the unfinished VM as the base with `IT_VM_SAVE_BASE=1`).
+- Changed: the design documents are specifications now, in `docs/spec/` (`three-tier.md`,
+  `tickets.md`, `board-lab.md`, and the Japanese versions): what the playbook builds and how it
+  behaves, with the reasons, without the history of the decisions. The README lists them under
+  "Specifications (for development)"; using the playbook needs only the README, the reference
+  and the tutorials.
 
 ## v0.3.0 (2026-12-16)
 
@@ -173,7 +178,7 @@ playbook stops while its `tix-runner.service` exists.
   the host repositories to Forgejo (`claude_tickets_mirror_enabled`). See
   [docs/reference/tickets.md](docs/reference/tickets.md), the walkthrough
   [docs/tutorial/tutorial-tickets.md](docs/tutorial/tutorial-tickets.md), and what turning them on changes in
-  [docs/design/tickets-design.md](docs/design/tickets-design.md#what-changes-when-it-is-on).
+  [docs/spec/tickets.md](docs/spec/tickets.md#3-what-changes-when-it-is-on).
 - Added to the defaults of `claude_incus_sandbox`, for the Forgejo of the tickets:
   `claude_tickets_forgejo_bridge`, `_cidr`, `_ip`, `_host_url` (`host` only) and `_port` (`host`
   and `server`). The other defaults of `claude_incus_sandbox` do not change.

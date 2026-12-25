@@ -1,8 +1,8 @@
-# 組み込みボードの検証環境 (board-lab) の設計メモ
+# 仕様: 組み込みボードの検証環境 (board-lab)
 
-英語版は `board-lab-design.md` です。使い方は [../reference/board-lab.ja.md](../reference/board-lab.ja.md) にあります。
+英語版は `board-lab.md` です。使い方は [../reference/board-lab.ja.md](../reference/board-lab.ja.md) にあります。
 
-test-vm と Raspberry Pi で組み込みボードをデバッグする環境のうち、この playbook が受け持つ部分の設計です。Pi 自体の設定 (PiKVM のような KVM over IP、シリアル、キャプチャ) は playbook の外で行います。
+[3 層構成](three-tier.ja.md) の任意の拡張で、既定では無効です。test-vm と Raspberry Pi で組み込みボードをデバッグする環境のうち、この playbook が受け持つ部分の仕様です。Pi 自体の設定 (PiKVM のような KVM over IP、シリアル、キャプチャ) は playbook の外で行います。
 
 ## 構成
 

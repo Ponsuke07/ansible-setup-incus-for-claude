@@ -6,7 +6,7 @@ An Ansible playbook that builds a sandbox for Claude Code on an Incus host, for 
 - **test-vm** (VM): a disposable VM for kernel and driver tests, normally stopped. It has no outbound traffic at all; work-vm reaches it over SSH, and the host controls it (`ssh testctl`), including passing allowed USB devices and stopping it at a deadline.
 - **hostdiag**: read-only diagnostics of the host (`ssh hostdiag`), e.g. kernel log, PCI, USB, sound.
 
-It combines a VM boundary, a domain allowlist on the host, read-only agent configuration and a disposable test VM with real devices. General-purpose agent sandboxes cover the first three but not kernel and driver work; kernel test tools cover the last one but do not confine an agent. See [Comparison with other approaches](#comparison-with-other-approaches) below, and the design and its reasons in [docs/design/three-tier-design.md](docs/design/three-tier-design.md) ([日本語](docs/design/three-tier-design.ja.md)).
+It combines a VM boundary, a domain allowlist on the host, read-only agent configuration and a disposable test VM with real devices. General-purpose agent sandboxes cover the first three but not kernel and driver work; kernel test tools cover the last one but do not confine an agent. See [Comparison with other approaches](#comparison-with-other-approaches) below.
 
 ## Documentation
 
@@ -17,8 +17,6 @@ It combines a VM boundary, a domain allowlist on the host, read-only agent confi
 | [docs/tutorial/tutorial-tickets.md](docs/tutorial/tutorial-tickets.md) ([日本語](docs/tutorial/tutorial-tickets.ja.md)) | Optional, off by default: a walkthrough of handing out work as tickets, with Forgejo in a container |
 | [docs/reference/tickets.md](docs/reference/tickets.md) ([日本語](docs/reference/tickets.ja.md)) | Optional: hand out work as Forgejo issues, worked on by a ticket runner in work-vm (role `claude_tickets`); setup and variables |
 | [docs/reference/tickets-host.md](docs/reference/tickets-host.md) ([日本語](docs/reference/tickets-host.ja.md)) | Optional, tried on a real host with small tickets only: run each ticket in a disposable VM from a runner on the host (`claude_tickets_runner: host`, role `claude_tickets_host`): entry check, roles, machine checks, review, pull requests, dependencies prepared by a script on the host |
-| [docs/design/three-tier-design.md](docs/design/three-tier-design.md) ([日本語](docs/design/three-tier-design.ja.md)) | To understand why the sandbox is built this way, and how it compares with other tools |
-| [docs/design/tickets-design.md](docs/design/tickets-design.md) ([日本語](docs/design/tickets-design.ja.md)) | To understand why the tickets are built this way: what turning them on changes, the runner on work-vm and the runner on the host |
 | [CHANGELOG.md](CHANGELOG.md) | Before an upgrade: what changed in each version and how to upgrade; how to release |
 | [docs/reference/migrating-from-claude-dev.md](docs/reference/migrating-from-claude-dev.md) | Only if your host still runs an environment created with commit `8655355` or older (claude-dev / build-vm layout). Most users can skip it |
 
@@ -59,7 +57,7 @@ Host
 | Kernel test tools (virtme-ng, kdevops, KernelCI / LAVA) | Not an agent sandbox | Not covered | Yes: boot a kernel in QEMU, VM fleets for test suites, real boards | Complementary: test-vm is a place to run them; this playbook confines the agent that drives them |
 | Plain VMs (libvirt / virt-manager, Vagrant, Multipass, Lima) | A VM | Up to you | Possible | This playbook is that VM plus the glue: allowlist proxy, Network ACLs, read-only Claude configuration, snapshots, testctl / hostdiag |
 
-Incus is used because one tool provides what the layout needs: VMs and containers, restricted projects (dev can create build containers but not privileged ones), Network ACLs, virtiofs shares, USB passthrough and snapshots. Details and the reasons for each choice are in [docs/design/three-tier-design.md](docs/design/three-tier-design.md#comparison-with-other-approaches).
+Incus is used because one tool provides what the layout needs: VMs and containers, restricted projects (dev can create build containers but not privileged ones), Network ACLs, virtiofs shares, USB passthrough and snapshots. The reasons for each choice are in the [specifications](#specifications-for-development).
 
 ## Requirements
 
@@ -228,10 +226,9 @@ runner on the host runs each ticket in a disposable VM instead (tried on a real 
 - Setup and all variables: [docs/reference/tickets.md](docs/reference/tickets.md) ([日本語](docs/reference/tickets.ja.md))
 - A walkthrough with Forgejo in a container (`claude_tickets_forgejo_mode: host`):
   [docs/tutorial/tutorial-tickets.md](docs/tutorial/tutorial-tickets.md) ([日本語](docs/tutorial/tutorial-tickets.ja.md))
-- The design: [docs/design/tickets-design.md](docs/design/tickets-design.md)
 
 The rest of this README describes the sandbox without the tickets. **Turning them on changes it**
-(details: [What changes when it is on](docs/design/tickets-design.md#what-changes-when-it-is-on)):
+(details: [What changes when it is on](docs/spec/tickets.md#3-what-changes-when-it-is-on)):
 
 - **Egress**: work-vm can reach Forgejo. In `host` mode through one additional ACL rule (tcp 3000
   to the Forgejo container, not through tinyproxy); in `server` (or `external`) mode through
@@ -546,6 +543,15 @@ The host resolves and reaches the internal servers; work-vm does not resolve the
 ├── roles/claude_tickets_forgejo/ # optional Forgejo of the tickets in an Incus container (mode host)
 └── roles/claude_tickets_mirror/  # optional mirror of the host repositories to Forgejo (script, units)
 ```
+
+## Specifications (for development)
+
+What the playbook builds and how it behaves, with the reasons for each choice: read them before
+changing the playbook. Using it needs only this README, the reference and the tutorials.
+
+- [docs/spec/three-tier.md](docs/spec/three-tier.md) ([日本語](docs/spec/three-tier.ja.md)): the three-tier sandbox, and how it compares with other tools in detail
+- [docs/spec/tickets.md](docs/spec/tickets.md) ([日本語](docs/spec/tickets.ja.md)): the tickets (optional)
+- [docs/spec/board-lab.md](docs/spec/board-lab.md) ([日本語](docs/spec/board-lab.ja.md)): the embedded board lab (optional)
 
 ## License
 

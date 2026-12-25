@@ -198,7 +198,7 @@
       {% endif %}
 
 # The host user's way to devices on the links of test-vm (e.g. the Pi of a board lab): a
-# ProxyCommand that relays through test-vm with incus exec (docs/design/board-lab-design.md)
+# ProxyCommand that relays through test-vm with incus exec (docs/spec/board-lab.md)
 - name: Deploy the relay of the host to the links of test-vm
   become: true
   ansible.builtin.template:
