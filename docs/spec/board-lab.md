@@ -122,6 +122,8 @@ Use a range of its own, not the one of the home or office LAN.
 - It must not overlap the bridges of the playbook: work bridge `10.10.130.0/24`, test bridge
   `10.10.140.0/24`, and with the tickets `10.10.150.0/24` (Forgejo in a container) and
   `10.10.160.0/24` (VMs of the host runner).
+- The playbook stops when a link overlaps the work or the test bridge: test-vm would send its
+  answers to work-vm, or to its own bridge, through the adapter.
 - The examples use `10.10.170.0/24`: test-vm `.1`, Pi `.2`, PDU `.3`, boards from `.10`.
 - The range is a variable value; there is no default.
 
@@ -156,14 +158,14 @@ ssh testctl power <name> cycle [<seconds>]   off, a pause (1 to 60 s; default: t
 claude_incus_sandbox_test_power_command: ""
 # Outlets that may be operated (names only; the script's own configuration maps them to outlets)
 claude_incus_sandbox_test_power_outlets: []        # e.g. [{name: board1, desc: "the board under test"}]
-claude_incus_sandbox_test_power_cycle_seconds: 5
+claude_incus_sandbox_test_power_cycle_seconds: 5     # 1 to 60
 ```
 
 ### (A) Calling the host script
 
 - testctl (root) runs `<command> <name> on|off|status`. `<name>` is always an allowed outlet.
-- It runs the script only if root owns it and nobody else can write it (the same check as for
-  the configuration).
+- It runs the script only if root owns it and every directory above it, and nobody else can
+  write them, on the configured path and where a symlink leads.
 - Exit status 0 means success; anything else is a failure. `status` prints `on` or `off` as one
   line.
 - It is killed after 30 seconds.

@@ -445,13 +445,15 @@
           - claude_incus_sandbox_test_links | rejectattr('address', 'match', '^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$') | list | length == 0
           - claude_incus_sandbox_test_power_command == '' or claude_incus_sandbox_test_power_command is match('^/[A-Za-z0-9._/-]+$')
           - claude_incus_sandbox_test_power_outlets | rejectattr('name', 'match', '^[a-z0-9][a-z0-9_-]{0,31}$') | list | length == 0
-          - claude_incus_sandbox_test_power_cycle_seconds | string is match('^[0-9]{1,3}$')
+          - claude_incus_sandbox_test_power_cycle_seconds | string is match('^[0-9]{1,2}$')
+          - claude_incus_sandbox_test_power_cycle_seconds | int >= 1
+          - claude_incus_sandbox_test_power_cycle_seconds | int <= 60
         fail_msg: >-
           Invalid test-vm settings: claude_incus_sandbox_test_usb_devices (vid and pid as 4 lowercase
           hex digits, attach only "auto"), claude_incus_sandbox_test_links (mac, address as
           a.b.c.d/n), claude_incus_sandbox_test_power_command (absolute path or empty),
           claude_incus_sandbox_test_power_outlets (name: a-z 0-9 _ -) or
-          claude_incus_sandbox_test_power_cycle_seconds (0-999).
+          claude_incus_sandbox_test_power_cycle_seconds (1-60).
         quiet: true
 
     - name: 00. Initialize dedicated Incus project and profile

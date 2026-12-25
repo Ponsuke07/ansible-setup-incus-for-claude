@@ -109,7 +109,8 @@ claude_incus_sandbox_test_links: []
 claude_incus_sandbox_test_power_command: ""
 # Outlets that may be switched: {name: board1, desc: "the board under test"}. Other names are refused.
 claude_incus_sandbox_test_power_outlets: []
-# Pause between off and on of "power <name> cycle" ("cycle <seconds>" gives another, 1 to 60)
+# Pause between off and on of "power <name> cycle", 1 to 60 seconds ("cycle <seconds>" gives
+# another for one call)
 claude_incus_sandbox_test_power_cycle_seconds: 5
 # test-vm stops automatically this many hours after "ssh testctl start" / "reset"
 # (a systemd timer on the host); "ssh testctl extend <hours>" moves the deadline, up to

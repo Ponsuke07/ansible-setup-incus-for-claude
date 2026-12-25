@@ -80,7 +80,7 @@ while IFS= read -r line || [ -n "$line" ]; do
       fi
       ;;
     POWER_COMMAND) [[ "$value" =~ ^/[A-Za-z0-9._/-]+$ ]] && POWER_COMMAND=$value ;;
-    POWER_CYCLE_SECONDS) [[ "$value" =~ ^[0-9]{1,3}$ ]] && POWER_CYCLE_SECONDS=$value ;;
+    POWER_CYCLE_SECONDS) [[ "$value" =~ ^[1-9][0-9]?$ ]] && [ "$value" -le 60 ] && POWER_CYCLE_SECONDS=$value ;;
     POWER_OUTLET)
       if [[ "$value" =~ ^([a-z0-9][a-z0-9_-]{0,31})(\ (.*))?$ ]]; then
         OUTLETS+=("${BASH_REMATCH[1]}")
@@ -137,14 +137,25 @@ outlet_allowed() {
   return 1
 }
 
-# The user's script: owned by root and writable only by root (also its directory)
-power_command_ok() {
-  local p
-  [ -n "$POWER_COMMAND" ] && [ -f "$POWER_COMMAND" ] && [ -x "$POWER_COMMAND" ] || return 1
-  for p in "$POWER_COMMAND" "$(dirname "$POWER_COMMAND")"; do
-    [ "$(stat -L -c %u "$p")" = 0 ] || return 1
-    [ $(( 0$(stat -L -c %a "$p") & 022 )) -eq 0 ] || return 1
+# root_only <path>: the path and every directory above it are owned by root and writable only
+# by root (a symlink is checked where it is, not followed)
+root_only() {
+  local p=$1
+  while :; do
+    [ "$(stat -c %u "$p")" = 0 ] || return 1
+    [ -L "$p" ] || [ $(( 0$(stat -c %a "$p") & 022 )) -eq 0 ] || return 1
+    [ "$p" = / ] && return 0
+    p=$(dirname "$p")
   done
+}
+
+# The user's script: owned by root and writable only by root, and so is every directory above
+# it, both on the configured path and on the path a symlink leads to
+power_command_ok() {
+  local real
+  [ -n "$POWER_COMMAND" ] && [ -f "$POWER_COMMAND" ] && [ -x "$POWER_COMMAND" ] || return 1
+  real=$(realpath -e "$POWER_COMMAND") || return 1
+  root_only "$POWER_COMMAND" && root_only "$real"
 }
 
 # power_run <outlet> on|off|status: run the script with a clean environment and a time limit

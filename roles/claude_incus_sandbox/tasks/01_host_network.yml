@@ -53,8 +53,9 @@
   changed_when: "'CHANGED' in _claude_incus_sandbox_dnsmasq_apparmor.stdout"
 
 # Several environments (one Incus project each) can share a host. Stop before creating
-# anything if a bridge subnet overlaps another Incus network.
-- name: Check that the bridge subnets do not overlap other Incus networks
+# anything if a bridge subnet overlaps another Incus network, or a wired link of test-vm
+# (claude_incus_sandbox_test_links) overlaps the bridges.
+- name: Check that the bridge subnets do not overlap other Incus networks or the test-vm links
   ansible.builtin.shell: |
     set -eo pipefail
     incus network list -f json | python3 -c '
@@ -66,6 +67,13 @@
     a, b = list(nets.values())
     if a.overlaps(b):
         errors.append("the work and test bridge subnets overlap each other (%s, %s)" % (a, b))
+    # A wired link of test-vm on the work or test subnet would take the route of test-vm to
+    # work-vm (or its own eth0): test-vm would no longer answer SSH
+    for link in {{ claude_incus_sandbox_test_links | map(attribute='address') | list | to_json }}:
+        net = ipaddress.ip_interface(link).network
+        for name, mine in nets.items():
+            if net.overlaps(mine):
+                errors.append("the link %s of test-vm overlaps %s (%s); use another range in claude_incus_sandbox_test_links" % (link, name, mine))
     for net in json.load(sys.stdin):
         addr = (net.get("config") or {}).get("ipv4.address", "")
         if not net.get("managed") or net["name"] in own or addr in ("", "none"):

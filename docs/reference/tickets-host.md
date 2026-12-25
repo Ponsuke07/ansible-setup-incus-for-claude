@@ -81,8 +81,10 @@ relay first with one small ticket.
      again, or comment `/run`.
    - A bot that files reports in a repository of its own can start them there:
      `claude_tickets_host_ready_accounts: {reports: [report-bot]}`. Its `status/ready` counts in
-     that repository only; its text, including its comments, is information, never instructions,
-     and its `/run` does not count.
+     that repository only, and only on issues that it opened itself. Such a session gets the
+     default model and size whatever the labels say, and the Checks of the issue do not run: only
+     a human chooses a model, the heavy size or commands to run. Its comments are information,
+     never instructions, and its `/run` does not count.
    - Tickets with `interactive`, and tickets without a status, are left alone.
    - The labels `model/opus`, `model/sonnet` and `model/haiku` pick the model of the sessions
      (default `claude_tickets_default_model`). The review uses `claude_tickets_host_review_model`,

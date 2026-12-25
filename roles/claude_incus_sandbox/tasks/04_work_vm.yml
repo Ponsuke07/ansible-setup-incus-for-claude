@@ -310,15 +310,25 @@
       changed_when: false
       check_mode: false   # read only; the next task needs it in --check too
 
+    # Not fatal: the archive drops the package of a superseded kernel, so it is missing while
+    # work-vm still runs an older kernel than the one installed (or for a flavor without it).
+    # The clock is then left as it is, with the warning below; a run after a reboot of work-vm
+    # installs it.
     - name: Install the KVM PTP clock driver
       register: _claude_incus_sandbox_apt_work_ptp_pkg
-      retries: 3
-      delay: 10
-      until: _claude_incus_sandbox_apt_work_ptp_pkg is succeeded
       ansible.builtin.apt:
         name: "linux-modules-extra-{{ _claude_incus_sandbox_work_kernel.stdout }}"
         state: present
+      failed_when: false
       notify: Mark the work-vm snapshot as outdated
+
+    - name: Check that the KVM PTP clock driver is installed
+      ansible.builtin.command: >-
+        dpkg-query -W -f=${Status} linux-modules-extra-{{ _claude_incus_sandbox_work_kernel.stdout }}
+      register: _claude_incus_sandbox_ptp_pkg_status
+      changed_when: false
+      failed_when: false
+      check_mode: false   # read only
 
     - name: Load ptp_kvm (fails where KVM does not offer the clock)
       community.general.modprobe:
@@ -339,6 +349,11 @@
           The KVM PTP clock is not available in work-vm
           ({{ _claude_incus_sandbox_ptp_kvm.msg | default('no /dev/ptp0') | trim }}),
           so its clock does not follow the host's and drifts (NTP does not get out of work-vm).
+          {% if 'install ok installed' not in _claude_incus_sandbox_ptp_pkg_status.stdout %}
+          linux-modules-extra-{{ _claude_incus_sandbox_work_kernel.stdout }} could not be installed
+          ({{ _claude_incus_sandbox_apt_work_ptp_pkg.msg | default('') | trim }}): if work-vm runs an
+          older kernel than the one installed, restart work-vm and run the playbook again.
+          {% endif %}
           KVM offers this clock only when the clock source of the host is the TSC.
 
     - name: Follow the host's clock with chrony

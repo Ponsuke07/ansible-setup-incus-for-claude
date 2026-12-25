@@ -92,7 +92,8 @@ The playbook does not install it: it depends on the switch. testctl runs it as r
 - `<name>` is always an allowed outlet; the script maps it to the switch's outlet.
 - Exit status 0 on success. `status` prints `on` or `off`.
 - It is killed after 30 seconds and runs with an empty environment (PATH only).
-- It and its directory must be owned by root and writable only by root; otherwise testctl refuses
+- It and every directory above it (also where a symlink leads) must be owned by root and
+  writable only by root; otherwise testctl refuses
   to run it.
 - Keep the switch's address and credentials in a file that only root can read, never in work-vm.
 

@@ -46,14 +46,18 @@ Upgrade: **in place**.
   reads the host's clock through the KVM PTP clock (`ptp_kvm`, from `linux-modules-extra` of the
   running kernel; after a kernel update, run the playbook again).
   Where KVM does not offer that clock (the host's clock source is not the TSC, or work-vm is
-  nested too deep, as in the integration test), the playbook warns and leaves the clock alone.
+  nested too deep, as in the integration test), or the package of the running kernel is no
+  longer in the archive (work-vm not restarted after a kernel update), the playbook warns and
+  leaves the clock alone.
 - Fixed: the teardown deletes the marker of an outdated work-vm snapshot as well (left behind when
   `claude_incus_sandbox_work_snapshot` is `false`). The README lists what teardown keeps of the
   tickets (the Forgejo data volume and project, `forgejo`, `forgejo-mirror`).
 - Added: `tests/check_teardown.sh`, checks of the host after a teardown.
 - Added: `claude_tickets_host_ready_accounts` (default `{}`): accounts whose `status/ready`
-  starts a session of the host runner in one repository only, e.g. a bot that files reports
-  there. Their text stays information, and their `/run` does not count.
+  starts a session of the host runner in one repository only, on issues that they opened
+  themselves, e.g. a bot that files reports there. Such a session gets the default model and
+  size whatever the labels say, and the Checks of the issue do not run. Their comments stay
+  information, and their `/run` does not count.
 - Fixed: the review of the host runner gets the cache of the preparation script read-only at
   `/cache`, as the session does. It could not run the checks that read it.
 - Fixed: `tix-note --help` shows the usage, and an unknown option is refused. Both were posted
@@ -64,12 +68,15 @@ Upgrade: **in place**.
 - Added: a board lab behind test-vm (all off by default; [docs/reference/board-lab.md](docs/reference/board-lab.md),
   specification in [docs/spec/board-lab.md](docs/spec/board-lab.md)):
   - `claude_incus_sandbox_test_links`: test-vm's wired links through USB-Ethernet adapters;
-    testctl writes their netplan file after `start`, `reset` and `attach-usb`.
+    testctl writes their netplan file after `start`, `reset` and `attach-usb`. The playbook
+    stops when a link overlaps the work or the test bridge.
   - `attach: auto` in `claude_incus_sandbox_test_usb_devices`: `start` / `reset` attach the
     device (not when the host has more than one device with that ID).
   - `ssh testctl power <name> on|off|status`, `power <name> cycle [<seconds>]` (off, a pause of
-    1 to 60 seconds, on) and `power-list`, through a script of the user on the host (`claude_incus_sandbox_test_power_command`,
-    `claude_incus_sandbox_test_power_outlets`, `claude_incus_sandbox_test_power_cycle_seconds`).
+    1 to 60 seconds, on) and `power-list`, through a script of the user on the host
+    (`claude_incus_sandbox_test_power_command`, `claude_incus_sandbox_test_power_outlets`,
+    `claude_incus_sandbox_test_power_cycle_seconds`). testctl runs the script only when it and
+    every directory above it (also behind a symlink) are owned and writable by root only.
     `stop`, `reset`, the automatic stop and the teardown switch the outlets off, and so does the
     timer when test-vm stopped by itself; `on` and `cycle` need a running test-vm. A PDU on
     the board-lab network, which only the boards are plugged into, can instead be switched by

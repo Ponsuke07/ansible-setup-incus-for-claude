@@ -297,8 +297,10 @@ A second runner, on the host. How to set it up, a ticket's life and what has bee
   work session as a claim to check), and optionally a pull request by AGit.
 - **Who starts a session**: a human's `status/ready` (`claude_tickets_host_humans`), or that of an
   account listed for the repository in `claude_tickets_host_ready_accounts` (for example a bot
-  that files reports there). The text of such accounts stays information, and their `/run` does
-  not count.
+  that files reports there) on an issue that it opened itself. Such a session gets the default
+  model and size whatever the labels say, and the Checks of the issue do not run: only a human
+  chooses a model, the heavy size or commands for the host to run. The comments of such accounts
+  stay information, and their `/run` does not count.
 - **The interactive session** (`claude_tickets_tixctl`): work-vm keeps no token and no way to
   Forgejo. `ssh tixctl` goes through the dedicated sshd of the sandbox, like `testctl` and
   `hostdiag`, and the host runs one fixed operation as the runner user (create a draft, list,

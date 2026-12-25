@@ -35,9 +35,11 @@ claude_tickets_host_anthropic_token_file: "/etc/claude-tix-host/{{ claude_incus_
 # Accounts whose status/ready (or "/run" comment) starts a session; only their comments are
 # instructions to the sessions. Required.
 claude_tickets_host_humans: []
-# Accounts that may start sessions in one repository only, by setting status/ready: a bot that
-# files reports there (e.g. {reports: [report-bot]}). Their text is never an instruction, their
-# "/run" does not count, and they are not humans anywhere else.
+# Accounts that may start sessions in one repository only, by setting status/ready on issues
+# that they opened themselves: a bot that files reports there (e.g. {reports: [report-bot]}).
+# Such a session gets the default model and size whatever the labels say, and the Checks of the
+# issue do not run. Their comments are never instructions, their "/run" does not count, and they
+# are not humans anywhere else.
 claude_tickets_host_ready_accounts: {}
 
 # Host user of the runner (it owns the state and the results repositories)

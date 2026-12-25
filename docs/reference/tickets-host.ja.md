@@ -64,7 +64,7 @@ VM には資格情報を置きません。Forgejo のトークンも GitHub の�
 
 1. **始まり。** `claude_tickets_host_humans` の人が `status/ready` を付けます。誰が付けたかは、ランナーが issue のタイムラインで確かめます。
    - ほかの人が付けた場合は、一度だけコメントして始めません。人が付け直すか、`/run` とコメントすると始まります。
-   - 専用のリポジトリに報告を書くボットには、そのリポジトリでだけ始めさせられます: `claude_tickets_host_ready_accounts: {reports: [report-bot]}`。そのアカウントの `status/ready` は、そのリポジトリでだけ有効です。本文やコメントは情報として扱い、指示にはしません。`/run` も効きません。
+   - 専用のリポジトリに報告を書くボットには、そのリポジトリでだけ始めさせられます: `claude_tickets_host_ready_accounts: {reports: [report-bot]}`。そのアカウントの `status/ready` は、そのリポジトリの、そのアカウント自身が作った issue でだけ有効です。そのセッションは、ラベルにかかわらず既定のモデルと大きさで動き、issue の Checks は実行しません (モデル、heavy の大きさ、実行するコマンドを選べるのは人だけです)。コメントは情報として扱い、指示にはしません。`/run` も効きません。
    - `interactive` のチケットと、ステータスのないチケットには触りません。
    - ラベル `model/opus`、`model/sonnet`、`model/haiku` で、セッションのモデルを選べます（既定は `claude_tickets_default_model`）。レビューのモデルは `claude_tickets_host_review_model` で、空（既定）のときはチケットのモデルを使います。
 2. **入口確認**（始めるたびに）。実装のチケットには issue テンプレートの必須欄（`claude_tickets_host_required_fields`、既定は目的と完了条件）が、下書きと提案には本文が要ります。足りなければ `status/blocked` にして、足りないものを書きます。確認するのは本文だけです。チケットの最初の投稿を編集してから（コメントで足しても数えません）、`status/ready` を付け直します。

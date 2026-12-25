@@ -95,6 +95,7 @@ claude_incus_sandbox_test_links:
 
 - 理由: ほかの LAN と同じ範囲だと、Pi をその LAN につないだままにしたときや、アドレスを打ち間違えたときに気づきにくいからです。
 - playbook のブリッジと重ねないでください。work ブリッジ `10.10.130.0/24`、test ブリッジ `10.10.140.0/24`、チケットを使うなら `10.10.150.0/24` (コンテナの Forgejo) と `10.10.160.0/24` (ホストのランナーの VM) です。
+- link が work ブリッジか test ブリッジと重なると、playbook は止まります。test-vm が work-vm (または自分のブリッジ) への返事を、アダプタから出してしまうからです。
 - 例では `10.10.170.0/24` を使います。test-vm は `.1`、Pi は `.2`、PDU は `.3`、ボードは `.10` からです。
 - 範囲は変数の値で、既定値はありません。
 
@@ -127,13 +128,13 @@ ssh testctl power <name> cycle [<seconds>]   切る、待つ (1〜60 秒。既�
 claude_incus_sandbox_test_power_command: ""
 # 操作してよいコンセント (名前だけ。どのコンセントかはスクリプト側の設定で対応付ける)
 claude_incus_sandbox_test_power_outlets: []        # 例: [{name: board1, desc: "the board under test"}]
-claude_incus_sandbox_test_power_cycle_seconds: 5
+claude_incus_sandbox_test_power_cycle_seconds: 5     # 1〜60
 ```
 
 ### (A) ホストのスクリプトの呼び方
 
 - testctl (root) が `<command> <name> on|off|status` を呼びます。`<name>` は許可したコンセントの名前だけです。
-- スクリプトが root の持ち物で、ほかの誰も書けないときだけ呼びます (設定ファイルと同じ確認です)。
+- スクリプトと、その上のすべてのディレクトリ (シンボリックリンクの先も) が root の持ち物で、ほかの誰も書けないときだけ呼びます。
 - 終了コード 0 が成功、それ以外は失敗です。`status` は `on` か `off` を 1 行で出します。
 - 30 秒で打ち切ります。
 - `cycle` は testctl が `off`、待つ、`on` の順に呼んで実現します。スクリプトに `cycle` は要りません。切っておく時間はボードによって違うので、待つ秒数は呼ぶたびに指定できます。待つ間は testctl のロックを持つので、上限は 60 秒にします。
