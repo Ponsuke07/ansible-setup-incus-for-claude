@@ -270,7 +270,7 @@ class Runner:
         self.author = rc.get("git_author", "")
         self.trailer = rc.get("commit_trailer", "")
         # --model alias -> name written in {model_name} of commit_trailer
-        self.model_names = {"sonnet": "Claude Sonnet 5.5", "opus": "Claude Opus 5.5",
+        self.model_names = {"sonnet": "Claude Sonnet 5.6", "opus": "Claude Opus 5.6",
                             "haiku": "Claude Haiku 5.5", **rc.get("model_names", {})}
         self.state_dir = rel(cfg, rc.get("state_dir", "state"))
         self.projects = cfg.get("projects", {})

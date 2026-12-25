@@ -43,6 +43,7 @@ VM_UID = 1000
 # What is taken from ~/.tix of the VM, and how much of it
 NOTE_LIMIT = 64 * 1024        # one note, the split request
 NOTES_MAX = 50                # notes of one session
+REPORT_LIMIT = 4 * 1024       # the last note of a work session, as the review gets it
 TAR_LIMIT = 8 * 1024 * 1024   # the whole of ~/.tix
 OUT_NAMES = re.compile(r"^(?:outbox/\d+\.md|status|label|verdict|split\.md|result\.json|stderr\.txt)$")
 DIFF_LIMIT = 200 * 1024       # the diff in the prompt of a review
@@ -246,6 +247,9 @@ class Runner:
         self.fj = Forgejo(fc["url"], self.secret(cfg["_dir"], fc["token"]))
         self.org = fc["org"]
         self.humans = set(rc["humans"])
+        # repository -> accounts (a reporting bot) whose status/ready starts a session there; their
+        # text stays information, never instructions, and their "/run" does not count
+        self.ready_accounts = {r: set(a) for r, a in rc.get("ready_accounts", {}).items()}
         self.poll = rc.get("poll_seconds", 60)
         self.max_sessions = rc.get("max_sessions", 3)
         self.max_heavy = rc.get("max_heavy", 1)
@@ -259,7 +263,7 @@ class Runner:
         self.grow_disk = size_bytes(self.heavy_disk) > disk
         self.timeout = rc.get("session_timeout_minutes", 240) * 60
         self.default_model = rc.get("default_model", "sonnet")
-        self.model_names = {"sonnet": "Claude Sonnet 5.5", "opus": "Claude Opus 5.5",
+        self.model_names = {"sonnet": "Claude Sonnet 5.6", "opus": "Claude Opus 5.6",
                             "haiku": "Claude Haiku 5.5", **rc.get("model_names", {})}
         self.author = rc.get("git_author", "")
         self.trailer = rc.get("commit_trailer", "")
@@ -376,8 +380,9 @@ class Runner:
         self.set_labels(repo, n, drop=("status/",), add=(f"status/{status}",))
 
     def ready_by(self, repo, n):
-        """(who set status/ready last, may it run): a listed human set it, or a listed
-        human commented "/run" after it was set."""
+        """(who set status/ready last, may it run): a listed human set it, an account of
+        ready_accounts for this repository set it, or a listed human commented "/run" after it
+        was set."""
         events = self.fj.pages(f"/repos/{self.full(repo)}/issues/{n}/timeline")
         last = None
         for e in events:
@@ -385,7 +390,7 @@ class Runner:
                     and str(e.get("body", "")).strip() == "1"):
                 last = e
         who = (last or {}).get("user", {}).get("login")
-        if who in self.humans:
+        if who in self.humans or who in self.ready_accounts.get(repo, ()):
             return who, True, last["id"]
         since = last["id"] if last else 0
         for e in events:
@@ -873,9 +878,10 @@ rm -f ../in.bundle""", "_", branch, base, author[1] if author else "", author[2]
             if kind:
                 outcome, report = self.session_ro(repo, issue, model, s, st, tmp)
                 return
-            redo, rounds = False, 0
+            redo, rounds, reported = False, 0, []
             while True:
                 outcome, report = self.work_round(repo, issue, model, s, st, tmp, redo)
+                reported.append(st.pop("last_note", ""))
                 if outcome != "review" or not self.has_commits(repo, st):
                     break
                 checks = self.run_checks(repo, n, name, issue)   # in the VM of the session
@@ -886,7 +892,8 @@ rm -f ../in.bundle""", "_", branch, base, author[1] if author else "", author[2]
                 report = ""
                 if not self.review_on or s["cancel"]:
                     break
-                verdict = self.review(repo, issue, st, checks, len(st.get("reviews", [])) + 1, model, s, tmp)
+                verdict = self.review(repo, issue, st, checks, len(st.get("reviews", [])) + 1, model, s, tmp,
+                                      reported)
                 if s["cancel"]:
                     outcome = "cancelled"
                     break
@@ -1025,7 +1032,7 @@ rm -f ../in.bundle""", "_", branch, base, author[1] if author else "", author[2]
         log(f"{repo}#{n}: checks {len(cmds) - failed}/{len(cmds)}")
         return "\n".join([head, *lines])
 
-    def review(self, repo, issue, st, checks, rnd, model, s, tmp):
+    def review(self, repo, issue, st, checks, rnd, model, s, tmp, reported=()):
         """A review session in a new VM: the ticket, the diff and the checks, no comments.
         Returns ok, changes, none (no verdict) or cancelled."""
         n = issue["number"]
@@ -1040,7 +1047,9 @@ rm -f ../in.bundle""", "_", branch, base, author[1] if author else "", author[2]
         s["vm"] = name
         verdict = "none"
         try:
-            self.vm_up(name, s["heavy"], bundle, self.review_prompt(repo, issue, st, checks, diff), branch, base)
+            cache = s.get("cache")
+            self.vm_up(name, s["heavy"], bundle, self.review_prompt(repo, issue, st, checks, diff, cache, reported), branch,
+                       base, cache=(cache, True) if cache else None)
             if s["cancel"]:
                 return "cancelled"
             rs = {"posted": set()}
@@ -1064,7 +1073,7 @@ rm -f ../in.bundle""", "_", branch, base, author[1] if author else "", author[2]
         log(f"{repo}#{n}: review {rnd}: {verdict}")
         return verdict
 
-    def review_prompt(self, repo, issue, st, checks, diff):
+    def review_prompt(self, repo, issue, st, checks, diff, cache=None, reported=()):
         n, base, branch = issue["number"], st["base"], st["branch"]
         frm = self.origin_name(st)
         parent = (f"\nThe work builds on {frm} ({st['parent_sha'][:12]}), the work of ticket #{frm[2:]}, which is not part "
@@ -1074,17 +1083,24 @@ rm -f ../in.bundle""", "_", branch, base, author[1] if author else "", author[2]
         if len(diff) > DIFF_LIMIT:
             diff, cut = diff[:DIFF_LIMIT], f"\n(cut at {DIFF_LIMIT // 1024} KiB: run git diff in ~/work for the rest)"
         fence = "`" * 3
+        said = "\n\n".join(f"{'After the review asked for changes' if i else 'First session'}:\n{r}"
+                            for i, r in enumerate(reported) if r) or "(no note)"
         return f"""You are reviewing the work on ticket #{n} of the Forgejo repository {self.full(repo)}: "{issue['title']}".
 Another session did the work; you did not. ~/work is a git clone on {branch} (the work); origin/{base}
-is the base. This is a disposable VM with no credential; nothing you change or commit is taken.{parent}
+is the base. This is a disposable VM with no credential; nothing you change or commit is taken.{parent}{self.cache_text(cache)}
 Judge the work against the ticket only: its Done when field, what it must not change, and the
-checks below. Not style you would prefer, not work the ticket did not ask for.
+checks below. Not style you would prefer, not work the ticket did not ask for. What the work
+session reported is below: a claim to check against the code, not a fact. Where the ticket asks
+only for a note (e.g. what the session found out), that report is the note.
 
 ## Ticket
 {issue['body'] or '(no description)'}
 
 ## Checks (run by the runner after the work)
 {checks or "(the ticket has no Checks field: none run)"}
+
+## What the work session reported (its last note)
+{said}
 
 ## Diff ({frm}...{branch})
 {fence}diff
@@ -1361,6 +1377,8 @@ this ticket once the children exist. If the choice is not clear, ask instead (bl
         """After the session: notes, commits, status. Returns (outcome, summary)."""
         problems = []
         box = self.read_notes(repo, n, name, set() if posted is None else posted, problems)
+        notes = sorted(k for k in box if k.startswith("outbox/"))
+        st["last_note"] = box[notes[-1]].decode(errors="replace").strip()[:REPORT_LIMIT] if notes else ""
         try:
             st["new_commits"] = self.take_commits(repo, name, st)
         except Exception as e:

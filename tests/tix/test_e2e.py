@@ -158,9 +158,9 @@ check(r.returncode == 0, "runner round 1 exits 0")
 ev = events()
 check(next(e for e in ev if e.get("n") == 1 and "start" in e)["model"] == "opus", "#1 runs with model/opus")
 p1 = next(e for e in ev if e.get("n") == 1 and "start" in e)["prompt"]
-check('"Co-Authored-By: Claude Opus 5.5 <n@x>"' in p1, "model/opus: trailer names Claude Opus 5.5")
+check('"Co-Authored-By: Claude Opus 5.6 <n@x>"' in p1, "model/opus: trailer names Claude Opus 5.6")
 p4 = next(e for e in ev if e.get("n") == 4 and "start" in e)["prompt"]
-check('"Co-Authored-By: Claude Sonnet 5.5 <n@x>"' in p4, "default sonnet: trailer names Claude Sonnet 5.5")
+check('"Co-Authored-By: Claude Sonnet 5.6 <n@x>"' in p4, "default sonnet: trailer names Claude Sonnet 5.6")
 check(status(1) == ["status/blocked"], "#1 blocked by the session")
 c1 = [c["body"] for c in st.comments[("demo", 1)]]
 check(any("progress: looked" in c for c in c1) and any("Question" in c for c in c1), "#1 notes posted as comments")
@@ -196,7 +196,7 @@ res = [e for e in ev if e.get("n") == 1 and "start" in e]
 check(len(res) == 2 and res[1]["resume"] == "s-1", "#1 resumed with its session id")
 check("answer: yes" in res[1]["prompt"] and "progress: looked" not in res[1]["prompt"],
       "resume prompt holds only the new human comment")
-check(res[1]["model"] == "sonnet" and '"Co-Authored-By: Claude Sonnet 5.5 <n@x>"' in res[1]["prompt"],
+check(res[1]["model"] == "sonnet" and '"Co-Authored-By: Claude Sonnet 5.6 <n@x>"' in res[1]["prompt"],
       "resume with another model uses that model's name")
 check("tix-note --status done" in res[1]["prompt"], "resume prompt restates the current rules")
 check(status(1) == ["status/review"], "#1 review after resume (set by the runner)")
@@ -637,6 +637,18 @@ release.touch()
 wait_for(lambda: any(e.get("n") in gap and "end" in e for e in events()[n_before:]))
 for g in gap:
     st.issues[("demo", g)]["state"] = "closed"   # keep them out of later rounds
+
+# --- tix-note: --help shows the usage, an unknown option is refused; a note may start with "- "
+box = work / "note-box"
+note_sh = str(HERE.parent.parent / "roles/claude_tickets/files/tix/tix-note")
+nenv = dict(os.environ, TIX_OUTBOX=str(box))
+h = subprocess.run([note_sh, "--help"], env=nenv, capture_output=True, text=True)
+u = subprocess.run([note_sh, "--helpx"], env=nenv, capture_output=True, text=True)
+k = subprocess.run([note_sh, "- a finding"], env=nenv, capture_output=True, text=True)
+notes = [p.read_text() for p in sorted((box / "outbox").glob("*.md"))] if box.exists() else []
+check(h.returncode == 0 and "tix-note --verdict ok|changes" in h.stdout and u.returncode == 2
+      and "unknown option --helpx" in u.stderr and k.returncode == 0 and notes == ["- a finding\n"],
+      f"tix-note: --help and unknown options post nothing ({notes})")
 
 srv.shutdown()
 print(f"\n{len(fails)} failed" if fails else "\nall passed")

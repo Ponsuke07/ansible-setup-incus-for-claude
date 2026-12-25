@@ -80,6 +80,10 @@ relay first with one small ticket.
    from the issue's timeline who set it.
    - If someone else set it, the runner comments once and does not start. A human can set it
      again, or comment `/run`.
+   - A bot that files reports in a repository of its own can start them there:
+     `claude_tickets_host_ready_accounts: {reports: [report-bot]}`. Its `status/ready` counts in
+     that repository only; its text, including its comments, is information, never instructions,
+     and its `/run` does not count.
    - Tickets with `interactive`, and tickets without a status, are left alone.
    - The labels `model/opus`, `model/sonnet` and `model/haiku` pick the model of the sessions
      (default `claude_tickets_default_model`). The review uses `claude_tickets_host_review_model`,
@@ -112,7 +116,8 @@ relay first with one small ticket.
    `claude_tickets_host_checks_timeout` minutes. The output goes to the ticket. Then the runner
    deletes the VM.
 7. **Review.** A review session runs in a new VM (`tix-<repo>-<n>-r`). It gets the ticket, the
-   diff and the check results, but not the comments of the work. It ends with
+   diff, the check results and the last note of each work session (as a claim to check, and as
+   the note where the ticket asks for one), but not the other comments of the work. It ends with
    `tix-note --verdict ok|changes`, and its notes are posted as `Review 1: ...`.
    - On `changes`, one more implementation session addresses the findings
      (`claude_tickets_host_redo_max`, default 1), followed by the checks and a second review.
@@ -262,7 +267,7 @@ claude_tickets_host_prepare:
      without any Anthropic setting, within `claude_tickets_host_prepare_timeout` minutes,
    - deletes that VM.
 3. **Session.** The session's VM (and its checks) gets the volume read-only at `/cache`, and the
-   prompt says so. Writes there do not reach the volume.
+   prompt says so; so does the VM of the review. Writes there do not reach the volume.
 4. **Failure.** A failed or timed-out preparation sets the ticket `failed`, with the end of its
    output, and the volume is deleted. Fix the script (or the files it reads on the base branch),
    run the playbook, and set `ready` again.
@@ -323,7 +328,8 @@ writer. The managed settings allow `ssh tixctl` and ask the user before `ssh tix
 | `comment <repo> <n> < text` | A comment |
 | `close <repo> <n> [< text]` | Comments (the text, or a line of its own) and closes. Refused for `running` |
 
-- No operation sets `status/ready`: only the humans of `claude_tickets_host_humans` start a ticket. The text the bot
+- No operation sets `status/ready`: only the humans of `claude_tickets_host_humans` (and the accounts of
+  `claude_tickets_host_ready_accounts`, in their repository) start a ticket. The text the bot
   writes this way ends with a mark.
 - The arguments are plain words (letters, digits, `. _ / = -`); the text goes on stdin (at most 64
   KiB, the title at most 200 characters).
@@ -390,9 +396,8 @@ in its build VM, `tests/check_tickets_host.sh`): the restricted project and cert
 bridge and its ACL, the template VM, and a VM made from it and driven with the certificate of the
 runner. The UFW rules are checked only where UFW is active, which it is not in the build VM.
 
-**Run on a real host** (Forgejo `external`, December 2026), with one small
-implementation ticket of a repository without a preparation script and without a Checks field,
-`model/haiku`, the review on and pull requests off:
+**Run on a real host** (Forgejo `external`, December 2026), with small implementation tickets,
+the review on and pull requests off:
 
 - The restricted project and certificate, the bridge and its ACL, building the template VM, and
   `incus exec` and `file push` into a VM copied from it. The VM was ready 25 seconds after the
@@ -405,16 +410,19 @@ implementation ticket of a repository without a preparation script and without a
 - `tix-base`: a ticket started on the branch of a ticket in review, and a ticket set ready with
   its parent waited until the parent was in review. Both summaries and reviews showed the
   ticket's own commit only.
+- The Checks field: the commands ran in the session's VM and their results came in the ticket.
+- A preparation script (a `git clone` from GitHub through the second tinyproxy): the cache
+  volume was made and filled in the restricted project, and two tickets at a time got it
+  read-only at `/cache` (a write failed with "Read-only file system").
+- A review that asked for changes, one more session and a second review.
 
 **Not yet run on a real host:**
 
 - The UFW rules, and giving a copy the heavy size and growing its root file system.
-- A session that fetches through the second tinyproxy.
-- The Checks field, and a review that asks for changes.
+- A session that fetches through the second tinyproxy (the preparation did).
 - Whether the bot may open a pull request by AGit, and how Forgejo answers the push.
 - How Forgejo shows the example issue forms.
-- Custom volumes in the restricted project: create, copy, attach read-only to a VM, and `chown`
-  of `/cache` by root in the VM.
+- A cache volume made as a copy of an older one.
 - What real sessions and reviews cost.
 
 **An order to try it on a real host**, one step at a time:
@@ -422,9 +430,9 @@ implementation ticket of a repository without a preparation script and without a
 1. One implementation ticket of a repository without a preparation script, with
    `claude_tickets_host_open_pr: false`. Check that the VM comes up, the session runs, the
    commits come back on `t/<n>`, and the VM is gone. (Done, with the review on.)
-2. The same with a Checks field.
+2. The same with a Checks field. (Done.)
 3. `claude_tickets_host_open_pr: true`: does the bot open the pull request?
-4. A small preparation script (e.g. `pip download`), then a ticket that uses `/cache`.
+4. A small preparation script (e.g. `pip download`), then a ticket that uses `/cache`. (Done.)
 5. A `kind/spec` and a `kind/proposal` ticket, with the example issue forms.
 
 ## Not done yet

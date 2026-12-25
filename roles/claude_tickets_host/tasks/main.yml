@@ -9,6 +9,12 @@
       - claude_tickets_host_humans | length > 0
       - claude_tickets_host_humans | reject('match', '^[A-Za-z0-9_.-]+$') | list | length == 0
       - claude_tickets_bot not in claude_tickets_host_humans
+      - claude_tickets_host_ready_accounts is mapping
+      - claude_tickets_host_ready_accounts.keys() | list | difference(claude_tickets_projects | map(attribute='name')) | list | length == 0
+      # Lists only: a string would pass flatten whole, and tix_host.py would take its letters
+      - claude_tickets_host_ready_accounts.values() | map('type_debug') | reject('equalto', 'list') | list | length == 0
+      - claude_tickets_host_ready_accounts.values() | list | flatten | reject('match', '^[A-Za-z0-9_.-]+$') | list | length == 0
+      - claude_tickets_bot not in (claude_tickets_host_ready_accounts.values() | list | flatten)
       - claude_tickets_host_anthropic_auth in ['relay', 'env']
       - claude_tickets_host_anthropic_token_file is match('^/[A-Za-z0-9._/-]+$')
       - claude_tickets_projects | selectattr('kind', 'defined') | selectattr('kind', '!=', 'git') | list | length == 0
@@ -20,6 +26,7 @@
       claude_tickets_runner host needs: a Forgejo (claude_tickets_forgejo_mode host, server or external);
       the mirror (claude_tickets_mirror_enabled: true), because the runner takes the code from its copy;
       claude_tickets_host_humans, Forgejo account names other than the bot;
+      claude_tickets_host_ready_accounts, a mapping of project names to account names other than the bot;
       claude_tickets_host_anthropic_auth relay or env; an absolute claude_tickets_host_anthropic_token_file;
       projects of kind git only; a bridge name of at most 15 characters; an Incus project name of lower-case
       letters, digits and hyphens; a user name of at most 32 characters; and claude_tickets_host_max_sessions

@@ -37,6 +37,21 @@ in `claude-home`, the secrets of Forgejo in `forgejo`).
    test a fresh install.
 4. Tag the commit that passed both, on the host: `git tag -a v0.x.y -m "..."`, and push it.
 
+## Unreleased
+
+Upgrade: **in place**.
+
+- Added: `claude_tickets_host_ready_accounts` (default `{}`): accounts whose `status/ready`
+  starts a session of the host runner in one repository only, e.g. a bot that files reports
+  there. Their text stays information, and their `/run` does not count.
+- Fixed: the review of the host runner gets the cache of the preparation script read-only at
+  `/cache`, as the session does. It could not run the checks that read it.
+- Fixed: `tix-note --help` shows the usage, and an unknown option is refused. Both were posted
+  to the ticket as a note.
+- Changed: the review of the host runner gets the last note of each work session, as a claim to
+  check. A ticket whose Done when field asks for a note no longer gets "changes" because the
+  review could not see it.
+
 ## v0.3.0 (2026-12-16)
 
 Upgrade: **in place**. work-vm takes the time zone of the host (set

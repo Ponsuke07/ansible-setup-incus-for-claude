@@ -44,6 +44,10 @@ if role == "review":                # ok, unless the ticket asks for changes unt
     if ("review-changes-test" in prompt and not os.path.exists("fixed")) or stubborn:
         note("- fixed is missing: add it")
         note("--verdict", "changes")
+    elif "cache-test" in prompt:      # the review reads the cache too
+        cache = os.getcwd().rsplit("/home/dev", 1)[0] + os.environ["TIX_CACHE"]
+        note("review dep: " + " ".join(open(os.path.join(cache, "dep.txt")).read().split()))
+        note("--verdict", "ok")
     else:
         note("looks fine; checked: " + ("diff seen" if "+++ b/" in prompt else "no diff"))
         note("--verdict", "ok")
@@ -51,8 +55,11 @@ if role == "review":                # ok, unless the ticket asks for changes unt
 if "review-changes-test" in prompt or "review-stubborn-test" in prompt:
     if "asked for changes" in prompt:
         commit("fixed")
+        note("result: added fixed")
     else:
         commit("work")
+        note("halfway: started")
+        note("result: did the work")
     note("--status", "review")
     done()
 if "plain-test" in prompt:          # a commit, a note, review; also a branch and a tag that must stay
@@ -121,6 +128,8 @@ if "cache-test" in prompt:          # reads the cache; a write must not reach th
         note("Needs libbar: added to deps.txt")
         note("--status", "blocked")
         done()
+    if "commit-it" in prompt:
+        commit("cached-work")
     note("dep: " + " ".join(dep))
     note("--status", "review")
     done()

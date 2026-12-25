@@ -8,6 +8,14 @@
 #   tix-note --split < file    propose child tickets (format: see the session prompt)
 #   tix-note --verdict ok|changes  the verdict of a review session (runner on the host)
 set -eu
+case "${1:-}" in
+  -h|--help) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 0 ;;
+esac
+# an unknown option is a mistake, not a note (a note may start with "- ")
+if [[ ${1:-} =~ ^--?[A-Za-z][A-Za-z-]*$ ]]; then
+  case "$1" in --status|--label|--verdict|--split) ;;
+    *) echo "tix-note: unknown option $1 (tix-note --help)" >&2; exit 2 ;; esac
+fi
 box=${TIX_OUTBOX:?TIX_OUTBOX is not set: tix-note works only in a session started by tix.py}
 mkdir -p "$box/outbox"
 case "${1:-}" in
