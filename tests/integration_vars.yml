@@ -49,6 +49,17 @@ claude_incus_sandbox_work_snapshot: false
 # configuration only; any other device is refused
 claude_incus_sandbox_test_usb_devices:
   - {vid: "ffff", pid: "0001", name: "test device (absent)"}
+  # attach: auto, absent too: start / reset warn and go on
+  - {vid: "ffff", pid: "0002", name: "auto device (absent)", attach: auto}
+# Board lab (docs/reference/board-lab.md): a link whose adapter does not exist (testctl writes
+# the netplan file anyway), and the power of a fake board through a fake script that
+# tests/check_sandbox.sh installs on the host
+claude_incus_sandbox_test_links:
+  - {mac: "02:00:00:00:00:01", address: 10.99.0.1/24}
+claude_incus_sandbox_test_power_command: /usr/local/sbin/claude-it-power
+claude_incus_sandbox_test_power_outlets:
+  - {name: board1, desc: "fake board"}
+claude_incus_sandbox_test_power_cycle_seconds: 1
 
 # Exercise the settings for internal servers (nothing in the test connects to them):
 # SSH through tinyproxy, an extra CONNECT port, and a host the upstream proxy is bypassed for
@@ -59,6 +70,8 @@ claude_incus_sandbox_ssh_via_proxy_hosts:
   - "*.example.invalid"
 claude_incus_sandbox_ssh_hosts:
   - {alias: it-alias, hostname: host.debian.org, port: 22, user: tester, identity_file: /build/it-key}
+  # Through test-vm (ProxyJump) to its own sshd: needs no allowlist entry
+  - {alias: it-via, hostname: 127.0.0.1, port: 22, user: dev, identity_file: /home/dev/.ssh/id_ed25519_sandbox, via: test-vm}
 claude_incus_sandbox_upstream_bypass_domains:
   - ".example.invalid"
 

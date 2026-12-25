@@ -133,7 +133,27 @@ as_dev "incus delete --force it-mount" >/dev/null 2>&1
 section "4. test-vm through ssh testctl and ssh test-vm"
 st=$(as_dev "ssh testctl status" 2>&1)
 echo "$st" | grep -q "$TEST_VM: STOPPED" && pass "test-vm is stopped by default" || fail "ssh testctl status: $st"
+out=$(as_dev "ssh test-vm true" 2>&1)
+echo "$out" | grep -q "ssh testctl status:" && echo "$out" | grep -q "$TEST_VM: STOPPED" \
+  && pass "ssh test-vm shows ssh testctl status when test-vm is stopped" || fail "ssh test-vm while stopped: $out"
+out=$(as_dev "ssh it-via true" 2>&1)
+echo "$out" | grep -q "ssh testctl status:" && pass "ssh through test-vm (via) shows the hint too" \
+  || fail "ssh it-via while test-vm is stopped: $out"
+# The fake power script of the board lab: the state of each outlet in a file
+$SUDO tee /usr/local/sbin/claude-it-power >/dev/null << 'POWER'
+#!/bin/bash
+f=/var/tmp/claude-it-power-$1
+case "$2" in
+  on | off) echo "$2" > "$f"; echo "$(date +%s) $1 $2" >> /var/tmp/claude-it-power.log ;;
+  status) cat "$f" 2>/dev/null || echo off ;;
+  *) exit 2 ;;
+esac
+POWER
+$SUDO chmod 0755 /usr/local/sbin/claude-it-power
+$SUDO rm -f /var/tmp/claude-it-power-board1 /var/tmp/claude-it-power.log
 out=$(as_dev "ssh testctl reset" 2>&1)
+echo "$out" | grep -q "ffff:0002 is not on the host" && pass "reset warns about a missing attach: auto device" \
+  || fail "ssh testctl reset (attach: auto): $out"
 if wait_test_ssh; then
   pass "ssh testctl reset started test-vm and ssh test-vm works"
 else
@@ -148,6 +168,35 @@ as_dev "ssh test-vm 'sudo touch /root/dirty'" >/dev/null 2>&1
 as_dev "ssh testctl reset" >/dev/null 2>&1
 wait_test_ssh >/dev/null
 dev_ok "ssh testctl reset restored the clean snapshot" "ssh test-vm 'sudo test ! -e /root/dirty'"
+
+# Board lab: the link, the way through test-vm, the relay of the host, the power
+dev_ok "testctl wrote the netplan file of the links into test-vm" \
+  "ssh test-vm 'sudo grep -q 10.99.0.1/24 /etc/netplan/60-claude-test-links.yaml'"
+# it-via goes to the sshd of test-vm itself (127.0.0.1): pin its key under that name
+as_dev "sed -n 's/^$TEST_VM /127.0.0.1 /p' ~/.ssh/known_hosts_sandbox >> ~/.ssh/known_hosts" >/dev/null 2>&1
+dev_ok "ssh it-via reaches a host through test-vm (ProxyJump)" "ssh it-via 'test \$(hostname) = $TEST_VM'"
+dev_fails "ssh refuses -J after the host" "ssh testctl -J test-vm status"
+RELAY=/usr/local/bin/claude-test-vm-relay-$PROJECT
+out=$(echo | $SUDO timeout 10 "$RELAY" 127.0.0.1 22 2>&1 | head -n 1)
+[[ "$out" == SSH-2.0-* ]] && pass "the host relay reaches a port inside test-vm" || fail "$RELAY 127.0.0.1 22: $out"
+for bad in "x;id 22" "127.0.0.1 99999" "127.0.0.1 22 extra"; do
+  # shellcheck disable=SC2086 # split on purpose
+  if $SUDO timeout 10 "$RELAY" $bad < /dev/null > /dev/null 2>&1; then fail "the relay accepted: $bad"; else pass "the relay refused: $bad"; fi
+done
+out=$(as_dev "ssh testctl power-list" 2>&1)
+echo "$out" | grep -q "board1 fake board: off" && pass "ssh testctl power-list: $out" || fail "ssh testctl power-list: $out"
+dev_ok "ssh testctl power board1 on" "ssh testctl power board1 on"
+[ "$($SUDO cat /var/tmp/claude-it-power-board1)" = on ] && pass "the power script switched board1 on" \
+  || fail "board1 is not on"
+out=$(as_dev "ssh testctl power board1 status" 2>&1)
+[ "$out" = "power board1: on" ] && pass "ssh testctl power board1 status: on" || fail "power status: $out"
+dev_ok "ssh testctl power board1 cycle" "ssh testctl power board1 cycle"
+[ "$($SUDO tail -n 2 /var/tmp/claude-it-power.log | awk '{ print $3 }' | tr '\n' ' ')" = "off on " ] \
+  && pass "cycle switched off, then on" || fail "cycle: $($SUDO cat /var/tmp/claude-it-power.log)"
+dev_fails "ssh testctl power refuses an outlet that is not allowed" "ssh testctl power board2 on"
+dev_fails "ssh testctl power refuses an unknown action" "ssh testctl power board1 reboot"
+$SUDO journalctl -t claude-testctl --since -10min | grep -q "power $PROJECT board1 on: exit 0" \
+  && pass "power operations are in the journal" || fail "no power operation in the journal (claude-testctl)"
 out=$(as_dev "ssh testctl extend 2" 2>&1)
 echo "$out" | grep -q "in 2 h" && pass "ssh testctl extend 2: $out" || fail "ssh testctl extend 2: $out"
 dev_fails "ssh testctl extend refuses more than the maximum" "ssh testctl extend 1000"
@@ -168,6 +217,8 @@ echo $(( $(date +%s) - 60 )) | $SUDO tee "$STATE_DIR/test/deadline" >/dev/null
 $SUDO systemctl start "claude-sandbox-test-autostop@$PROJECT.service"
 [ "$(testvm_state)" = STOPPED ] && pass "the timer stopped test-vm after its deadline" \
   || fail "test-vm is $(testvm_state) after its deadline"
+[ "$($SUDO cat /var/tmp/claude-it-power-board1)" = off ] && pass "the automatic stop switched board1 off" \
+  || fail "board1 is still on after the automatic stop"
 inc config device list "$TEST_VM" | grep -q '^usb-' && fail "the USB device stayed attached after the automatic stop" \
   || pass "the automatic stop detached the USB device"
 st=$(as_dev "ssh testctl status" 2>&1)
@@ -176,8 +227,21 @@ echo "$st" | grep -q "stopped by the time limit" && pass "ssh testctl status rep
 as_dev "ssh testctl start" >/dev/null 2>&1
 wait_test_ssh >/dev/null
 dev_ok "ssh testctl start kept the results written before the automatic stop" "ssh test-vm 'grep -q result ~/result'"
+as_dev "ssh testctl power board1 on" >/dev/null 2>&1
 dev_ok "ssh testctl stop" "ssh testctl stop"
 [ "$(testvm_state)" = STOPPED ] && pass "test-vm is stopped again" || fail "test-vm is $(testvm_state)"
+[ "$($SUDO cat /var/tmp/claude-it-power-board1)" = off ] && pass "ssh testctl stop switched board1 off" \
+  || fail "board1 is still on after ssh testctl stop"
+dev_fails "ssh testctl power refuses on while test-vm is stopped" "ssh testctl power board1 on"
+# A script that fails: stop goes on and last stop tells
+as_dev "ssh testctl start" >/dev/null 2>&1
+$SUDO sed -i '2i exit 3' /usr/local/sbin/claude-it-power
+as_dev "ssh testctl stop" >/dev/null 2>&1
+[ "$(testvm_state)" = STOPPED ] && pass "stop goes on when the power script fails" || fail "test-vm is $(testvm_state)"
+st=$(as_dev "ssh testctl status" 2>&1)
+echo "$st" | grep -q "board power off failed: board1" && pass "last stop reports the failed power off" \
+  || fail "ssh testctl status after a failed power off: $st"
+$SUDO rm -f /usr/local/sbin/claude-it-power /var/tmp/claude-it-power-board1 /var/tmp/claude-it-power.log
 
 section "5. hostdiag: read-only diagnostics of the host"
 for d in info dmesg "dmesg 0" journal failed modules pci usb sound input net block drm iommu firmware "kstack 1" hung; do

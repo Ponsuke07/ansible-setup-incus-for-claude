@@ -27,6 +27,9 @@ usage: ssh testctl <operation> [arg]
   usb-list                 allowed USB devices: present on the host? attached?
   attach-usb <vid:pid>     pass an allowed USB device to test-vm
   detach-usb <vid:pid>     take it back
+  power-list               outlets that may be switched, and their state
+  power <name> on|off|cycle|status
+                           switch the power of a device in front of test-vm (e.g. a board)
 EOF
   exit 2
 }
@@ -48,7 +51,8 @@ CONF=/etc/claude-incus-sandbox/$PROJECT.conf
   || die "$CONF must be owned by root and writable only by root"
 
 TEST_VM="" STATE_DIR="" DEFAULT_HOURS="" MAX_HOURS=""
-USB_IDS=() USB_NAMES=()
+USB_IDS=() USB_NAMES=() USB_AUTO=() LINK_MACS=() LINK_ADDRS=()
+POWER_COMMAND="" POWER_CYCLE_SECONDS=5 OUTLETS=() OUTLET_DESCS=()
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
     ''|'#'*) continue ;;
@@ -66,6 +70,21 @@ while IFS= read -r line || [ -n "$line" ]; do
         USB_NAMES+=("${BASH_REMATCH[3]}")
       fi
       ;;
+    USB_AUTO) [[ "$value" =~ ^[0-9a-f]{4}:[0-9a-f]{4}$ ]] && USB_AUTO+=("$value") ;;
+    LINK)
+      if [[ "$value" =~ ^(([0-9a-f]{2}:){5}[0-9a-f]{2})\ (([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2})$ ]]; then
+        LINK_MACS+=("${BASH_REMATCH[1]}")
+        LINK_ADDRS+=("${BASH_REMATCH[3]}")
+      fi
+      ;;
+    POWER_COMMAND) [[ "$value" =~ ^/[A-Za-z0-9._/-]+$ ]] && POWER_COMMAND=$value ;;
+    POWER_CYCLE_SECONDS) [[ "$value" =~ ^[0-9]{1,3}$ ]] && POWER_CYCLE_SECONDS=$value ;;
+    POWER_OUTLET)
+      if [[ "$value" =~ ^([a-z0-9][a-z0-9_-]{0,31})(\ (.*))?$ ]]; then
+        OUTLETS+=("${BASH_REMATCH[1]}")
+        OUTLET_DESCS+=("${BASH_REMATCH[3]}")
+      fi
+      ;;
   esac
 done < "$CONF"
 [ -n "$TEST_VM" ] && [ -n "$STATE_DIR" ] && [ -n "$DEFAULT_HOURS" ] && [ -n "$MAX_HOURS" ] \
@@ -75,9 +94,14 @@ DEADLINE_FILE=$STATE_DIR/deadline
 LAST_STOP_FILE=$STATE_DIR/last-stop
 mkdir -p "$STATE_DIR"
 
-# One operation at a time (the timer and work-vm may run concurrently)
-exec 9> "$STATE_DIR/.lock"
-flock -w 300 9 || die "another testctl operation is still running"
+POWER_OFF_MARK=$STATE_DIR/power-off
+
+# One operation at a time (the timer and work-vm may run concurrently). status only reads, so it
+# does not wait (claude-test-vm-connect calls it when test-vm does not answer).
+if [ "$AUTOSTOP" = true ] || [ "${SSH_ORIGINAL_COMMAND:-}" != status ]; then
+  exec 9> "$STATE_DIR/.lock"
+  flock -w 300 9 || die "another testctl operation is still running"
+fi
 
 # ---- helpers -------------------------------------------------------------------------
 inc() { incus --project "$PROJECT" "$@"; }
@@ -102,15 +126,123 @@ detach_all_usb() {
   done
 }
 
+# ---- power of the devices in front of test-vm --------------------------------------------
+outlet_allowed() {
+  local o
+  for o in "${OUTLETS[@]}"; do
+    [ "$o" = "$1" ] && return 0
+  done
+  return 1
+}
+
+# The user's script: owned by root and writable only by root (also its directory)
+power_command_ok() {
+  local p
+  [ -n "$POWER_COMMAND" ] && [ -f "$POWER_COMMAND" ] && [ -x "$POWER_COMMAND" ] || return 1
+  for p in "$POWER_COMMAND" "$(dirname "$POWER_COMMAND")"; do
+    [ "$(stat -L -c %u "$p")" = 0 ] || return 1
+    [ $(( 0$(stat -L -c %a "$p") & 022 )) -eq 0 ] || return 1
+  done
+}
+
+# power_run <outlet> on|off|status: run the script with a clean environment and a time limit
+power_run() {
+  local out rc=0
+  out=$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin timeout 30 "$POWER_COMMAND" "$1" "$2" 2>&1) || rc=$?
+  logger -t claude-testctl "power $PROJECT $1 $2: exit $rc${out:+: ${out//$'\n'/ }}" || true
+  printf '%s' "$out"
+  return "$rc"
+}
+
+# Switch every outlet off (stop, reset, automatic stop). Prints a note on failures.
+power_off_all() {
+  local o failed=""
+  [ -n "$POWER_COMMAND" ] && [ "${#OUTLETS[@]}" -gt 0 ] || return 0
+  if ! power_command_ok; then
+    echo "WARNING: power command $POWER_COMMAND is missing or not owned and writable by root only" >&2
+    POWER_NOTE=" (board power: the power command is not usable)"
+    return 0
+  fi
+  for o in "${OUTLETS[@]}"; do
+    if power_run "$o" off >/dev/null; then
+      echo "power $o: off"
+    else
+      echo "WARNING: could not switch $o off" >&2
+      failed+=" $o"
+    fi
+  done
+  [ -z "$failed" ] || POWER_NOTE=" (board power off failed:$failed)"
+  # The outlets are off (or were tried) since the last "power on": the timer does not try again
+  : > "$POWER_OFF_MARK"
+}
+POWER_NOTE=""
+
+# ---- USB-Ethernet links and automatic USB devices -------------------------------------------
+attach_auto_usb() {
+  local id dev n
+  for id in "${USB_AUTO[@]}"; do
+    dev="usb-${id/:/-}"
+    usb_devices | grep -qx "$dev" && continue
+    # lsusb -d exits with 1 when no device matches: under pipefail, that would end testctl
+    n=$({ lsusb -d "$id" 2>/dev/null || true; } | wc -l)
+    if [ "$n" -eq 0 ]; then
+      echo "WARNING: $id is not on the host, not attached" >&2
+    elif [ "$n" -gt 1 ]; then
+      # Incus would take whichever matches: maybe a device of the host (e.g. a dock's NIC)
+      echo "WARNING: $n devices $id on the host, not attached (use ssh testctl attach-usb)" >&2
+    elif inc config device add "$TEST_VM" "$dev" usb vendorid="${id%:*}" productid="${id#*:}" >/dev/null; then
+      echo "attached $id to $TEST_VM"
+    else
+      echo "WARNING: could not attach $id" >&2
+    fi
+  done
+}
+
+# Give the adapters their addresses: a netplan file inside test-vm (no gateway, no DNS)
+write_links() {
+  local i yaml
+  [ "${#LINK_MACS[@]}" -gt 0 ] || return 0
+  for i in $(seq 1 60); do
+    inc exec "$TEST_VM" -- true >/dev/null 2>&1 && break
+    sleep 2
+  done
+  yaml="# Written by ssh testctl (claude-testctl): links of test-vm
+network:
+  version: 2
+  ethernets:"
+  for i in "${!LINK_MACS[@]}"; do
+    yaml+="
+    claude-link$i:
+      match:
+        macaddress: \"${LINK_MACS[$i]}\"
+      addresses: [${LINK_ADDRS[$i]}]
+      dhcp4: false
+      dhcp6: false
+      link-local: []
+      optional: true"
+  done
+  # umask 077 only for the netplan file (netplan wants 0600): under it, "netplan generate" would
+  # write networkd files that systemd-network cannot read, and networkd would drop test-vm's own
+  # link. Reloading networkd keeps that link up (no restart as with "netplan apply").
+  if printf '%s\n' "$yaml" | inc exec "$TEST_VM" -- sh -c \
+      '(umask 077 && cat > /etc/netplan/60-claude-test-links.yaml) && netplan generate && networkctl reload' \
+      >/dev/null 2>&1; then
+    echo "links of $TEST_VM: ${LINK_ADDRS[*]}"
+  else
+    echo "WARNING: could not configure the links of $TEST_VM (netplan)" >&2
+  fi
+}
+
 do_stop() {
   local reason=$1
+  power_off_all
   detach_all_usb
   if [ "$(state)" = RUNNING ]; then
     inc stop "$TEST_VM" --timeout 60 2>/dev/null || inc stop "$TEST_VM" --force
   fi
   rm -f "$DEADLINE_FILE"
-  echo "$(fmt_time "$(now)"): $reason" > "$LAST_STOP_FILE"
-  echo "$TEST_VM stopped ($reason)"
+  echo "$(fmt_time "$(now)"): $reason$POWER_NOTE" > "$LAST_STOP_FILE"
+  echo "$TEST_VM stopped ($reason)$POWER_NOTE"
 }
 
 usb_allowed() {
@@ -125,7 +257,15 @@ inc info "$TEST_VM" >/dev/null 2>&1 || die "$TEST_VM does not exist in project $
 
 # ---- automatic stop (systemd timer) ------------------------------------------------------
 if [ "$AUTOSTOP" = true ]; then
-  [ "$(state)" = RUNNING ] || exit 0
+  if [ "$(state)" != RUNNING ]; then
+    # Stopped from inside (poweroff, a crashed kernel), or a board switched on while test-vm was
+    # stopped: switch the outlets off once
+    if [ ! -e "$POWER_OFF_MARK" ] && [ -n "$POWER_COMMAND" ] && [ "${#OUTLETS[@]}" -gt 0 ]; then
+      power_off_all
+      logger -t claude-testctl "power $PROJECT: outlets off, $TEST_VM is not running$POWER_NOTE" || true
+    fi
+    exit 0
+  fi
   if [ ! -s "$DEADLINE_FILE" ]; then
     # Started without testctl (e.g. by Incus after a host reboot): give it the default time
     set_deadline "$DEFAULT_HOURS"
@@ -137,9 +277,11 @@ fi
 
 # ---- operations from work-vm ----------------------------------------------------------------
 read -r -a ARGS <<< "${SSH_ORIGINAL_COMMAND:-}"
-[ "${#ARGS[@]}" -ge 1 ] && [ "${#ARGS[@]}" -le 2 ] || usage
+[ "${#ARGS[@]}" -ge 1 ] && [ "${#ARGS[@]}" -le 3 ] || usage
 op=${ARGS[0]}
 arg=${ARGS[1]:-}
+arg2=${ARGS[2]:-}
+[ -z "$arg2" ] || [ "$op" = power ] || usage
 no_arg() { [ -z "$arg" ] || { echo "ERROR: $op takes no argument" >&2; usage; }; }
 usb_arg() {
   [[ "$arg" =~ ^[0-9a-f]{4}:[0-9a-f]{4}$ ]] || { echo "ERROR: give the USB ID as vid:pid (lowercase hex)" >&2; usage; }
@@ -169,18 +311,23 @@ case "$op" in
       inc start "$TEST_VM"
       echo "$TEST_VM started (state kept from its last stop)"
       set_deadline "$DEFAULT_HOURS"
+      attach_auto_usb
+      write_links
     fi
     ;;
   reset)
     no_arg
+    power_off_all
     detach_all_usb
     if [ "$(state)" = RUNNING ]; then
       inc stop "$TEST_VM" --force
     fi
     inc snapshot restore "$TEST_VM" clean
     inc start "$TEST_VM"
-    echo "$TEST_VM restored to the clean snapshot and started"
+    echo "$TEST_VM restored to the clean snapshot and started$POWER_NOTE"
     set_deadline "$DEFAULT_HOURS"
+    attach_auto_usb
+    write_links
     ;;
   stop)
     no_arg
@@ -224,6 +371,8 @@ case "$op" in
       inc config device add "$TEST_VM" "$dev" usb vendorid="${arg%:*}" productid="${arg#*:}" >/dev/null
       echo "attached $arg to $TEST_VM"
     fi
+    # Only the adapters of the links (attach: auto) need the netplan file
+    if [ "$(state)" = RUNNING ] && printf '%s\n' "${USB_AUTO[@]}" | grep -qx "$arg"; then write_links; fi
     ;;
   detach-usb)
     usb_arg
@@ -234,6 +383,43 @@ case "$op" in
     else
       echo "$arg is not attached"
     fi
+    ;;
+  power-list)
+    no_arg
+    [ -n "$POWER_COMMAND" ] && [ "${#OUTLETS[@]}" -gt 0 ] || { echo "no power outlet is configured for $TEST_VM"; exit 0; }
+    power_command_ok || die "power command $POWER_COMMAND is missing or not owned and writable by root only"
+    for i in "${!OUTLETS[@]}"; do
+      st=$(power_run "${OUTLETS[$i]}" status) || st="unknown (the power command failed)"
+      echo "${OUTLETS[$i]} ${OUTLET_DESCS[$i]:-}: $st"
+    done
+    ;;
+  power)
+    [ -n "$POWER_COMMAND" ] || die "no power command is configured for $TEST_VM"
+    [[ "$arg" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] && outlet_allowed "$arg" \
+      || die "outlet '$arg' is not allowed (ssh testctl power-list)"
+    case "$arg2" in on | off | status | cycle) ;; *) usage ;; esac
+    power_command_ok || die "power command $POWER_COMMAND is missing or not owned and writable by root only"
+    # A board must not run behind a stopped test-vm (nothing would switch it off)
+    if [ "$arg2" = on ] || [ "$arg2" = cycle ]; then
+      [ "$(state)" = RUNNING ] || die "$TEST_VM is not running: start it first (ssh testctl start)"
+      rm -f "$POWER_OFF_MARK"
+    fi
+    case "$arg2" in
+      cycle)
+        power_run "$arg" off >/dev/null || die "could not switch $arg off"
+        sleep "$POWER_CYCLE_SECONDS"
+        power_run "$arg" on >/dev/null || die "could not switch $arg on"
+        echo "power $arg: cycled (off, ${POWER_CYCLE_SECONDS} s, on)"
+        ;;
+      status)
+        st=$(power_run "$arg" status) || die "the power command failed: $st"
+        echo "power $arg: $st"
+        ;;
+      *)
+        out=$(power_run "$arg" "$arg2") || die "could not switch $arg $arg2: $out"
+        echo "power $arg: $arg2"
+        ;;
+    esac
     ;;
   *)
     echo "ERROR: operation not allowed: $op" >&2

@@ -21,6 +21,18 @@
     - "{{ claude_incus_sandbox_sshd_service }}"
     - "{{ claude_incus_sandbox_tinyproxy_service }}"
 
+# The configuration of testctl goes away below: switch the boards off while it still can
+- name: 1a. Switch the power outlets of test-vm off (claude_incus_sandbox_test_power_command)
+  become: true
+  ansible.builtin.command:
+    argv: [timeout, "30", "{{ claude_incus_sandbox_test_power_command }}", "{{ item.name }}", "off"]
+  loop: "{{ claude_incus_sandbox_test_power_outlets }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: claude_incus_sandbox_test_power_command | length > 0
+  failed_when: false
+  changed_when: true
+
 # Before the bridges and the shared tinyproxy parts: the runner, its VMs and its network
 - name: 1b. Remove the ticket runner on the host and its Incus project (claude_tickets_runner host)
   ansible.builtin.include_role:
@@ -94,6 +106,7 @@
     - "{{ claude_incus_sandbox_tinyproxy_conf_dir }}/{{ claude_incus_sandbox_incus_project }}.filter"
     - "/etc/ssh/claude-sandbox/{{ claude_incus_sandbox_incus_project }}"
     - "/etc/claude-incus-sandbox/{{ claude_incus_sandbox_incus_project }}.conf"
+    - "/usr/local/bin/claude-test-vm-relay-{{ claude_incus_sandbox_incus_project }}"
     - "{{ claude_incus_sandbox_state_dir }}/claude-code"
     - "{{ claude_incus_sandbox_state_dir }}/test"
     - "{{ claude_incus_sandbox_state_dir }}/work-vm-ssh"

@@ -1,0 +1,21 @@
+#!/bin/bash
+# Managed by Ansible (Claude sandbox)
+# Relay of the host to a device on a link of test-vm (claude_incus_sandbox_test_links), e.g. the
+# Raspberry Pi of a board lab:
+#   ssh_config:  ProxyCommand /usr/local/bin/claude-test-vm-relay %h %p
+# It runs "nc" inside test-vm, where Claude is root: pin the device's SSH host key, and use
+# SSH port forwarding for other services (e.g. ssh -N -L 18443:localhost:443 <device>).
+set -u
+PROJECT={{ claude_incus_sandbox_incus_project }}
+TEST_VM={{ claude_incus_sandbox_test_vm }}
+die() { echo "claude-test-vm-relay: $*" >&2; exit 255; }
+[ "$#" -eq 2 ] || die "usage: claude-test-vm-relay <address> <port>"
+[[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die "give an IPv4 address: $1"
+[[ "$2" =~ ^[0-9]{1,5}$ ]] && [ "$2" -ge 1 ] && [ "$2" -le 65535 ] || die "bad port: $2"
+st=$(incus --project "$PROJECT" list -c ns -f csv 2>/dev/null | awk -F, -v n="$TEST_VM" '$1 == n { print $2 }')
+if [ "$st" != RUNNING ]; then
+  echo "claude-test-vm-relay: $TEST_VM is ${st:-missing} (start it with ssh testctl start from work-vm)" >&2
+  last=$(cat "{{ claude_incus_sandbox_state_dir }}/test/last-stop" 2>/dev/null) && echo "  last stop: $last" >&2
+  exit 255
+fi
+exec incus --project "$PROJECT" exec "$TEST_VM" -- nc "$1" "$2"

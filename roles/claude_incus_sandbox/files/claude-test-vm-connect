@@ -1,0 +1,23 @@
+#!/bin/bash
+# Managed by Ansible. ProxyCommand of "Host test-vm" in work-vm (ssh test-vm, and the hosts
+# that use "ProxyJump test-vm"). Relays to test-vm; when the connection cannot be made, it shows
+# "ssh testctl status", so a stopped test-vm is not mistaken for a network or device fault.
+#
+# No probe connection first: sshd counts a connection without authentication against the
+# source (PerSourcePenalties noauth), and many probes in a row would get work-vm refused.
+set -u
+host=$1 port=$2
+err=$(mktemp) || exit 255
+trap 'rm -f "$err"' EXIT
+# -v: nc tells a failed connect ("connect to ... failed: ...") only with it
+/usr/bin/nc -v "$host" "$port" 2> "$err"
+rc=$?
+grep -v 'succeeded!$' "$err" >&2
+if [ "$rc" -ne 0 ] && grep -q '^nc: connect to .* failed' "$err"; then
+  {
+    echo "test-vm ($host:$port) does not answer. ssh testctl status:"
+    timeout 15 /usr/bin/ssh -n testctl status 2>&1 | sed 's/^/  /'
+  } >&2
+  exit 255
+fi
+exit "$rc"

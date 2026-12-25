@@ -182,7 +182,39 @@
       MAX_HOURS={{ claude_incus_sandbox_test_max_hours }}
       {% for dev in claude_incus_sandbox_test_usb_devices %}
       USB={{ dev.vid }}:{{ dev.pid }} {{ dev.name | default('') | regex_replace('[^A-Za-z0-9 ._()-]', '') }}
+      {% if dev.attach | default('') == 'auto' %}
+      USB_AUTO={{ dev.vid }}:{{ dev.pid }}
+      {% endif %}
       {% endfor %}
+      {% for link in claude_incus_sandbox_test_links %}
+      LINK={{ link.mac | lower }} {{ link.address }}
+      {% endfor %}
+      {% if claude_incus_sandbox_test_power_command | length > 0 %}
+      POWER_COMMAND={{ claude_incus_sandbox_test_power_command }}
+      POWER_CYCLE_SECONDS={{ claude_incus_sandbox_test_power_cycle_seconds }}
+      {% for o in claude_incus_sandbox_test_power_outlets %}
+      POWER_OUTLET={{ o.name }} {{ o.desc | default('') | regex_replace('[^A-Za-z0-9 ._()-]', '') }}
+      {% endfor %}
+      {% endif %}
+
+# The host user's way to devices on the links of test-vm (e.g. the Pi of a board lab): a
+# ProxyCommand that relays through test-vm with incus exec (docs/design/board-lab-design.md)
+- name: Deploy the relay of the host to the links of test-vm
+  become: true
+  ansible.builtin.template:
+    src: claude-test-vm-relay.j2
+    dest: "/usr/local/bin/claude-test-vm-relay-{{ claude_incus_sandbox_incus_project }}"
+    owner: root
+    group: root
+    mode: "0755"
+  when: claude_incus_sandbox_test_links | length > 0
+
+- name: Remove the relay of the host (no links)
+  become: true
+  ansible.builtin.file:
+    path: "/usr/local/bin/claude-test-vm-relay-{{ claude_incus_sandbox_incus_project }}"
+    state: absent
+  when: claude_incus_sandbox_test_links | length == 0
 
 # Kept as long as it is valid (the host key is pinned in work-vm); a broken key is replaced
 - name: Generate the host key of the dedicated sshd

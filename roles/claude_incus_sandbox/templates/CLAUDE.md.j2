@@ -29,6 +29,16 @@ These rules are managed by the user on the host (/etc/claude-code is read-only h
 - test-vm stops automatically {{ claude_incus_sandbox_test_default_hours }} hours after `start` / `reset`. For a longer test (e.g. an aging test), explain why to the user and run `ssh testctl extend <hours>` (at most {{ claude_incus_sandbox_test_max_hours }}; the user approves it). Run long tests detached inside test-vm (e.g. `systemd-run`) and write their results to its disk, so they survive the end of the session and an automatic stop.
 - If `ssh test-vm` fails (e.g. a timeout or "No route to host"), run `ssh testctl status` before looking for another cause: test-vm may have been stopped (automatically, or by someone else), and `last stop` shows when and why. If it was stopped, tell the user, or run `ssh testctl start` to resume.
 - When a test is done, copy the logs you need (e.g. `dmesg`) to this VM, then run `ssh testctl stop`.
+{% if claude_incus_sandbox_test_links | length > 0 %}
+- test-vm has wired links to an isolated network ({{ claude_incus_sandbox_test_links | map(attribute='address') | join(', ') }}; `ssh testctl start` / `reset` attach their USB adapters and set the addresses). Devices there have no network except through test-vm.
+{% endif %}
+{% set _via = claude_incus_sandbox_ssh_hosts | selectattr('via', 'defined') | selectattr('via', 'equalto', 'test-vm') | list %}
+{% if _via | length > 0 %}
+- {{ _via | map(attribute='alias') | map('regex_replace', '^(.*)$', '`ssh \\1`') | join(', ') }} reach{{ 'es' if _via | length == 1 else '' }} a device on that network through test-vm (ProxyJump in the SSH configuration; it works only while test-vm runs). This is the only relaying through test-vm that is allowed: do not forward other ports or build other tunnels through it.
+{% endif %}
+{% if claude_incus_sandbox_test_power_command | length > 0 and claude_incus_sandbox_test_power_outlets | length > 0 %}
+- Power of the devices in front of test-vm (e.g. boards): `ssh testctl power-list`, `ssh testctl power <name> on|off|cycle|status` ({{ claude_incus_sandbox_test_power_outlets | map(attribute='name') | map('regex_replace', '^(.*)$', '`\\1`') | join(', ') }}). `stop`, `reset` and the automatic stop switch them all off; switch a board on again after `reset` when the test needs it.
+{% endif %}
 
 ## Diagnosing the host: hostdiag
 - `ssh hostdiag <name> [arg]` shows read-only diagnostics of the host (run `ssh hostdiag` alone for the list): kernel log and hardware-related system services of this or an earlier boot, PCI, USB, sound, input, network, block, DRM, IOMMU, firmware, udev properties, modules, kernel stacks of a process (`kstack <pid>`) and of hung processes (`hung`).
@@ -42,12 +52,14 @@ This environment is built by the ansible-setup-incus-for-claude playbook on the 
 | Allow a domain (a regex as in the list below) | `claude_incus_sandbox_allowed_domains` | the list below |
 | Ports for HTTPS / SSH through the proxy | `claude_incus_sandbox_connect_ports` | `{{ claude_incus_sandbox_connect_ports | join(', ') }}` |
 | SSH through the proxy (e.g. an internal git server; its port must be in the ports above) | `claude_incus_sandbox_ssh_via_proxy_hosts` | {{ (claude_incus_sandbox_ssh_via_proxy_hosts | map('regex_replace', '^(.*)$', '`\\1`') | join(', ')) or 'none' }} |
-| SSH destinations usable without a confirmation (`{alias: ..., hostname: ..., port: ..., user: ..., identity_file: ...}`; hostname and port must be allowed above) | `claude_incus_sandbox_ssh_hosts` | {{ (claude_incus_sandbox_ssh_hosts | map(attribute='alias') | map('regex_replace', '^(.*)$', '`\\1`') | join(', ')) or 'none' }} |
+| SSH destinations usable without a confirmation (`{alias: ..., hostname: ..., port: ..., user: ..., identity_file: ..., via: test-vm}`; without `via`, hostname and port must be allowed above) | `claude_incus_sandbox_ssh_hosts` | {{ (claude_incus_sandbox_ssh_hosts | map(attribute='alias') | map('regex_replace', '^(.*)$', '`\\1`') | join(', ')) or 'none' }} |
 | CPU / memory / root disk of this VM | `claude_incus_sandbox_work_cpu` / `_work_memory` / `_work_disk_size` | {{ claude_incus_sandbox_work_cpu }} / {{ claude_incus_sandbox_work_memory }} / {{ claude_incus_sandbox_work_disk_size }} |
 | Fast build disk at `{{ claude_incus_sandbox_work_data_path }}` | `claude_incus_sandbox_work_data_size` | {{ claude_incus_sandbox_work_data_size or 'none' }} |
 | Disks of the build containers and VMs on the fast build disk instead of the root disk (needs the fast build disk; set only before the first containers are created) | `claude_incus_sandbox_work_incus_pool_path` (e.g. `{{ claude_incus_sandbox_work_data_path.rstrip('/') }}/incus`) | {{ claude_incus_sandbox_work_incus_pool_path or 'the root disk' }} |
 | CPU / memory / root disk of test-vm | `claude_incus_sandbox_test_cpu` / `_test_memory` / `_test_disk_size` | {{ claude_incus_sandbox_test_cpu }} / {{ claude_incus_sandbox_test_memory }} / {{ claude_incus_sandbox_test_disk_size }} |
 | USB devices for test-vm | `claude_incus_sandbox_test_usb_devices` (`{vid: "1234", pid: "abcd", name: "..."}`) | {{ (claude_incus_sandbox_test_usb_devices | map(attribute='vid') | zip(claude_incus_sandbox_test_usb_devices | map(attribute='pid')) | map('join', ':') | join(', ')) or 'none' }} |
+| Wired links of test-vm (USB-Ethernet adapters; `{mac: ..., address: ...}`) | `claude_incus_sandbox_test_links` | {{ (claude_incus_sandbox_test_links | map(attribute='address') | join(', ')) or 'none' }} |
+| Power outlets that `ssh testctl power` may switch (`{name: ..., desc: ...}`; the host script `claude_incus_sandbox_test_power_command` knows the switch) | `claude_incus_sandbox_test_power_outlets` | {{ (claude_incus_sandbox_test_power_outlets | map(attribute='name') | join(', ')) or 'none' }} |
 | Automatic stop of test-vm / longest `extend` (hours) | `claude_incus_sandbox_test_default_hours` / `_test_max_hours` | {{ claude_incus_sandbox_test_default_hours }} / {{ claude_incus_sandbox_test_max_hours }} |
 | A newer Claude Code | `-e claude_incus_sandbox_claude_code_update=true` on the command line | |
 

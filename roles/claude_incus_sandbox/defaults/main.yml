@@ -90,7 +90,27 @@ claude_incus_sandbox_test_extra_config: {}
 # USB devices that work-vm may pass to test-vm (ssh testctl attach-usb <vid:pid>), e.g.
 #   - {vid: "1234", pid: "abcd", name: "USB headset"}
 # Devices not on the list are refused. Keep the list in the uncommitted group_vars.
+# With "attach: auto", "ssh testctl start" and "reset" attach the device (e.g. the USB-Ethernet
+# adapter of a board lab, see claude_incus_sandbox_test_links).
 claude_incus_sandbox_test_usb_devices: []
+# Wired links of test-vm through USB-Ethernet adapters that it gets with attach-usb, e.g. to the
+# isolated network of a board lab. Each item: mac (of the adapter), address (CIDR). After start,
+# reset and attach-usb, testctl writes a netplan file into test-vm that gives the adapter this
+# address: no gateway, no DNS. Keep the network isolated (cabled to nothing else).
+#   - {mac: "00:11:22:33:44:55", address: 10.10.150.1/24}
+claude_incus_sandbox_test_links: []
+# Power of the devices in front of test-vm (e.g. the boards of a board lab), switched by
+# "ssh testctl power <name> on|off|cycle|status". testctl (root) runs
+#   <claude_incus_sandbox_test_power_command> <name> on|off|status
+# with a 30 s limit: exit 0 on success, "status" prints "on" or "off". The command is the
+# user's (it knows the switch, its address and credentials); it must be owned by root and
+# writable only by root. Empty: no power operations. stop, reset and the automatic stop switch
+# every outlet off.
+claude_incus_sandbox_test_power_command: ""
+# Outlets that may be switched: {name: imx8, desc: "i.MX8MP EVK"}. Other names are refused.
+claude_incus_sandbox_test_power_outlets: []
+# Pause between off and on of "power <name> cycle"
+claude_incus_sandbox_test_power_cycle_seconds: 5
 # test-vm stops automatically this many hours after "ssh testctl start" / "reset"
 # (a systemd timer on the host); "ssh testctl extend <hours>" moves the deadline, up to
 # claude_incus_sandbox_test_max_hours from now.
@@ -164,6 +184,11 @@ claude_incus_sandbox_ssh_via_proxy_hosts: []
 # claude_incus_sandbox_allowed_domains and the port must be in claude_incus_sandbox_connect_ports.
 # The playbook does not create the key: put it where identity_file says (e.g. under /build).
 # Example: {alias: myserver, hostname: server.example.lan, port: 22, user: claude, identity_file: /build/myserver-ssh/id_ed25519}
+# With "via: test-vm" the destination is reached through test-vm (ProxyJump), not tinyproxy: a
+# device on a network that only test-vm reaches (claude_incus_sandbox_test_links), such as the
+# Raspberry Pi of a board lab. Its hostname needs no allowlist entry and its port need not be
+# in claude_incus_sandbox_connect_ports. It works only while test-vm runs.
+# Example: {alias: pi-board-lab, hostname: 10.10.150.2, port: 4022, user: pi, identity_file: /build/pi-ssh/id_ed25519, via: test-vm}
 claude_incus_sandbox_ssh_hosts: []
 
 # If the workspace mount source of an existing work-vm differs from claude_incus_sandbox_project_src,

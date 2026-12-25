@@ -416,18 +416,43 @@
           - item.hostname is defined and item.hostname is match('^[A-Za-z0-9.-]+$')
           - item.port | default(22) | string is match('^[0-9]+$')
           - item.port | default(22) | int >= 1 and item.port | default(22) | int <= 65535
-          - item.port | default(22) | int in claude_incus_sandbox_connect_ports | map('int') | list
           - item.user | default('dev') is match('^[A-Za-z0-9._-]+$')
           - item.identity_file | default('/') is match('^/[A-Za-z0-9._/-]+$')
-          - item.hostname is search('(?:' ~ ((claude_incus_sandbox_allowed_domains + claude_tickets_allowed_domains) | join(')|(?:')) ~ ')')
+          - item.alias not in ['test-vm', 'testctl', 'hostdiag', 'tixctl']
+          - item.via | default('') in ['', 'test-vm']
+          # Through tinyproxy: an allowed port and host. Through test-vm: neither
+          - >-
+            item.via | default('') == 'test-vm' or
+            (item.port | default(22) | int in claude_incus_sandbox_connect_ports | map('int') | list and
+             item.hostname is search('(?:' ~ ((claude_incus_sandbox_allowed_domains + claude_tickets_allowed_domains) | join(')|(?:')) ~ ')'))
         fail_msg: >-
           claude_incus_sandbox_ssh_hosts item {{ item }} is invalid: alias, hostname, port, user and
-          identity_file (absolute path) must use plain characters, the port must be in
-          claude_incus_sandbox_connect_ports, and the hostname must match claude_incus_sandbox_allowed_domains.
+          identity_file (absolute path) must use plain characters, the alias must not be test-vm,
+          testctl, hostdiag or tixctl, via may only be test-vm, and without via the port must be in
+          claude_incus_sandbox_connect_ports and the hostname must match claude_incus_sandbox_allowed_domains.
         quiet: true
       loop: "{{ claude_incus_sandbox_ssh_hosts }}"
       loop_control:
         label: "{{ item.alias | default('?') }}"
+
+    - name: Check the USB devices, links and power outlets of test-vm
+      ansible.builtin.assert:
+        that:
+          - claude_incus_sandbox_test_usb_devices | rejectattr('vid', 'match', '^[0-9a-f]{4}$') | list | length == 0
+          - claude_incus_sandbox_test_usb_devices | rejectattr('pid', 'match', '^[0-9a-f]{4}$') | list | length == 0
+          - claude_incus_sandbox_test_usb_devices | selectattr('attach', 'defined') | rejectattr('attach', 'equalto', 'auto') | list | length == 0
+          - claude_incus_sandbox_test_links | rejectattr('mac', 'match', '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$') | list | length == 0
+          - claude_incus_sandbox_test_links | rejectattr('address', 'match', '^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$') | list | length == 0
+          - claude_incus_sandbox_test_power_command == '' or claude_incus_sandbox_test_power_command is match('^/[A-Za-z0-9._/-]+$')
+          - claude_incus_sandbox_test_power_outlets | rejectattr('name', 'match', '^[a-z0-9][a-z0-9_-]{0,31}$') | list | length == 0
+          - claude_incus_sandbox_test_power_cycle_seconds | string is match('^[0-9]{1,3}$')
+        fail_msg: >-
+          Invalid test-vm settings: claude_incus_sandbox_test_usb_devices (vid and pid as 4 lowercase
+          hex digits, attach only "auto"), claude_incus_sandbox_test_links (mac, address as
+          a.b.c.d/n), claude_incus_sandbox_test_power_command (absolute path or empty),
+          claude_incus_sandbox_test_power_outlets (name: a-z 0-9 _ -) or
+          claude_incus_sandbox_test_power_cycle_seconds (0-999).
+        quiet: true
 
     - name: 00. Initialize dedicated Incus project and profile
       ansible.builtin.import_tasks: 00_project.yml

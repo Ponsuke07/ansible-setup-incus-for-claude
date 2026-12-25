@@ -34,6 +34,8 @@
               - openssh-server
               - sudo
               - ca-certificates
+              # The relay of the host to devices on the links of test-vm (claude-test-vm-relay)
+              - netcat-openbsd
             state: present
             update_cache: true
 

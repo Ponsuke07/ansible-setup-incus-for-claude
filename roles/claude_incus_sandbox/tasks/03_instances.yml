@@ -160,6 +160,8 @@
       if incus --project "$P" snapshot list "$VM" -f csv | grep '^clean,' >/dev/null; then
         echo provisioned
       fi
+      # USB devices that ssh testctl attached (usb-<vid>-<pid>): kept below
+      incus --project "$P" config device list "$VM" | sed -n 's/^\(usb-[0-9a-f]\{4\}-[0-9a-f]\{4\}\)$/attached=\1/p'
     fi
   args:
     executable: /bin/bash
@@ -169,6 +171,18 @@
 - name: Set whether test-vm still needs its first provisioning
   ansible.builtin.set_fact:
     _claude_incus_sandbox_test_bootstrap: "{{ 'provisioned' not in _claude_incus_sandbox_test_state.stdout }}"
+
+# The module sets the devices exactly: without these, each run would take the USB devices that
+# ssh testctl attached (e.g. the adapter of a board lab) away from a running test
+- name: Keep the USB devices that ssh testctl attached to test-vm
+  ansible.builtin.set_fact:
+    _claude_incus_sandbox_test_usb_keep: >-
+      {{ _claude_incus_sandbox_test_usb_keep | default({})
+         | combine({item: {'type': 'usb', 'vendorid': item[4:8], 'productid': item[9:13]}}) }}
+  loop: >-
+    {{ _claude_incus_sandbox_test_state.stdout_lines
+       | select('match', '^attached=usb-[0-9a-f]{4}-[0-9a-f]{4}$')
+       | map('regex_replace', '^attached=', '') | list }}
 
 # A provisioned test-vm is normally stopped (it runs only while a test needs it): the
 # playbook keeps its current state (it neither starts it nor stops a running test).
@@ -193,14 +207,11 @@
           'limits.memory': claude_incus_sandbox_test_memory | string,
           'security.secureboot': 'false'}
          | combine(claude_incus_sandbox_test_extra_config) }}
-    devices:
-      eth0: >-
-        {{ {'type': 'nic', 'network': claude_incus_sandbox_work_bridge}
-           if _claude_incus_sandbox_test_bootstrap else
-           {'type': 'nic', 'network': claude_incus_sandbox_test_bridge,
-            'ipv4.address': claude_incus_sandbox_test_vm_ip} }}
-      root:
-        type: disk
-        path: /
-        pool: "{{ claude_incus_sandbox_storage_pool }}"
-        size: "{{ claude_incus_sandbox_test_disk_size }}"
+    devices: >-
+      {{ {'eth0': ({'type': 'nic', 'network': claude_incus_sandbox_work_bridge}
+                   if _claude_incus_sandbox_test_bootstrap else
+                   {'type': 'nic', 'network': claude_incus_sandbox_test_bridge,
+                    'ipv4.address': claude_incus_sandbox_test_vm_ip}),
+          'root': {'type': 'disk', 'path': '/', 'pool': claude_incus_sandbox_storage_pool,
+                   'size': claude_incus_sandbox_test_disk_size}}
+         | combine(_claude_incus_sandbox_test_usb_keep | default({})) }}

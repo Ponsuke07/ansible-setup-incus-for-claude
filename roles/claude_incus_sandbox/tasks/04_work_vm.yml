@@ -251,7 +251,12 @@
             IdentityFile {{ h.identity_file }}
             IdentitiesOnly yes
           {% endif %}
+          {% if h.via | default('') == 'test-vm' %}
+            # Through test-vm (a network that only test-vm reaches), not tinyproxy
+            ProxyJump test-vm
+          {% else %}
             ProxyCommand /usr/bin/nc -X connect -x {{ _claude_incus_sandbox_work_gw }}:{{ claude_incus_sandbox_proxy_port }} %h %p
+          {% endif %}
           {% endfor %}
       when: claude_incus_sandbox_ssh_hosts | length > 0
       notify: Mark the work-vm snapshot as outdated
@@ -273,6 +278,14 @@
       loop:
         - ssh
         - scp
+      notify: Mark the work-vm snapshot as outdated
+
+    # ProxyCommand of test-vm: shows "ssh testctl status" when test-vm does not answer
+    - name: Install the connection helper of test-vm
+      ansible.builtin.copy:
+        src: claude-test-vm-connect
+        dest: /usr/local/bin/claude-test-vm-connect
+        mode: "0755"
       notify: Mark the work-vm snapshot as outdated
 
     - name: Set the time zone of work-vm
@@ -775,6 +788,8 @@
             HostKeyAlias {{ claude_incus_sandbox_test_vm }}
             User dev
             ConnectTimeout 10
+            # Relays to test-vm, or shows "ssh testctl status" when it does not answer
+            ProxyCommand /usr/local/bin/claude-test-vm-connect %h %p
           Host testctl hostdiag tixctl test-vm
             IdentityFile ~/.ssh/id_ed25519_sandbox
             IdentitiesOnly yes

@@ -51,6 +51,23 @@ Upgrade: **in place**.
 - Changed: the review of the host runner gets the last note of each work session, as a claim to
   check. A ticket whose Done when field asks for a note no longer gets "changes" because the
   review could not see it.
+- Added: a board lab behind test-vm (all off by default; [docs/reference/board-lab.md](docs/reference/board-lab.md),
+  design in [docs/design/board-lab-design.md](docs/design/board-lab-design.md)):
+  - `claude_incus_sandbox_test_links`: test-vm's wired links through USB-Ethernet adapters;
+    testctl writes their netplan file after `start`, `reset` and `attach-usb`.
+  - `attach: auto` in `claude_incus_sandbox_test_usb_devices`: `start` / `reset` attach the
+    device (not when the host has more than one device with that ID).
+  - `ssh testctl power <name> on|off|cycle|status` and `power-list`, through a script of the
+    user on the host (`claude_incus_sandbox_test_power_command`,
+    `claude_incus_sandbox_test_power_outlets`, `claude_incus_sandbox_test_power_cycle_seconds`).
+    `stop`, `reset`, the automatic stop and the teardown switch the outlets off, and so does the
+    timer when test-vm stopped by itself; `on` and `cycle` need a running test-vm.
+  - `via: test-vm` in `claude_incus_sandbox_ssh_hosts`: SSH through test-vm (ProxyJump), with
+    no allowlist entry.
+  - The host relay `/usr/local/bin/claude-test-vm-relay-<project>` (needs `nc` in test-vm: new
+    test-vms get netcat-openbsd; the Ubuntu images have it already).
+- Changed: `ssh test-vm` (and ProxyJump through it) shows `ssh testctl status` when test-vm does
+  not answer. `ssh testctl status` no longer waits for another testctl operation.
 
 ## v0.3.0 (2026-12-16)
 
