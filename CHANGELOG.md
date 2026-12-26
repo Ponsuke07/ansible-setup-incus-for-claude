@@ -41,6 +41,12 @@ in `claude-home`, the secrets of Forgejo in `forgejo`).
 
 Upgrade: **in place**.
 
+- Added: a tutorial for the board lab, [docs/tutorial/tutorial-board-lab.md](docs/tutorial/tutorial-board-lab.md)
+  ([日本語](docs/tutorial/tutorial-board-lab.ja.md)): a Raspberry Pi 4 with Raspberry Pi OS Lite, from
+  the hardware and the first setup of the Pi to a boot log of a board, with the power switched
+  through the host or through a PDU on the board-lab network. One chapter gathers the settings that
+  keep the network isolated (Wi-Fi off, no gateway, SSH keys only, optionally no passwordless sudo,
+  rules for the wiring), and Claude checks them on its first login.
 - Fixed: the clock of work-vm follows the host's. NTP (UDP 123) does not get out of work-vm, so
   systemd-timesyncd never synchronized it and it drifted (8 seconds in 11 days). chrony now
   reads the host's clock through the KVM PTP clock (`ptp_kvm`, from `linux-modules-extra` of the

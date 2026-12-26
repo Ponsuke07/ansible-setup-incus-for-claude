@@ -2,7 +2,7 @@
 
 英語版は `board-lab.md` です。
 
-test-vm に USB-Ethernet アダプタを渡し、隔離したネットワークで Raspberry Pi (たとえば PiKVM のような KVM over IP。HDMI キャプチャ、USB のキーボード・マウス・ストレージ、シリアル) とボードにつなげます。Claude は test-vm を経由して Pi に入ります。どれも既定では無効です。
+test-vm に USB-Ethernet アダプタを渡し、隔離したネットワークで Raspberry Pi (たとえば PiKVM のような KVM over IP。HDMI キャプチャ、USB のキーボード・マウス・ストレージ、シリアル) とボードにつなげます。Claude は test-vm を経由して Pi に入ります。どれも既定では無効です。Raspberry Pi 4 を使い、機材の用意から順に組む手順は [tutorial-board-lab.ja.md](../tutorial/tutorial-board-lab.ja.md) にあります。
 
 ボードの電源は、次のどちらかで操作します (「ボードの電源」)。
 

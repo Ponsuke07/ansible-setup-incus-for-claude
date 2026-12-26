@@ -4,7 +4,8 @@ The Japanese version is `board-lab.ja.md`.
 
 test-vm can get a USB-Ethernet adapter to an isolated network with a Raspberry Pi (e.g. a KVM over
 IP such as PiKVM: HDMI capture, USB keyboard, mouse and storage, serial) and the boards to debug.
-Claude reaches the Pi through test-vm. Everything is off by default.
+Claude reaches the Pi through test-vm. Everything is off by default. A walkthrough with a
+Raspberry Pi 4, from the hardware on, is in [tutorial-board-lab.md](../tutorial/tutorial-board-lab.md).
 
 The power of the boards can be switched in one of two ways (see "Board power"):
 
